@@ -1,0 +1,109 @@
+# Panels of the admin console. Only the console calls these functions.
+namespace eval app::kanban {
+    # @Admin(group: "Dashboard", type: "stats", title: "Project Metrics & WIP", order: 2)
+    proc admin_project_metrics {{project:string SFL}} { return [project_metrics_jval $project] }
+
+    # @Admin(group: "Dashboard", type: "chart", title: "Tasks by Column", order: 3)
+    proc admin_column_chart {} {
+        set bars [list]
+        foreach r [::lyn::db::query {SELECT c.name, c.color, COUNT(t.id) AS n FROM columns c JOIN projects p ON p.id = c.project_id LEFT JOIN tasks t ON t.column_id = c.id
+            WHERE p.code = 'SFL' GROUP BY c.id ORDER BY c.position}] {
+            lappend bars [dict create label [dict get $r name] value [dict get $r n] color [dict get $r color]]
+        }
+        return [::lyn::json::from_rows $bars {value}]
+    }
+
+    # @Admin(group: "Team & Projects", type: "table", title: "Workspace Users", order: 1, columns: "id,name,email,role,title,capacity_pts")
+    proc admin_list_users {} {
+        return [::lyn::json::from_rows [::lyn::db::query {SELECT id, name, email, role, title, capacity_pts FROM users ORDER BY id}] {id capacity_pts}]
+    }
+
+    # A new account, with a password that is shown once
+    proc _add_member {name email role title points} {
+        ::lyn::validator::validate [dict create name $name email $email role $role title $title capacity_pts $points] \
+            {name required|min:2|max:80 email required|email role in:admin,lead,member title max:80 capacity_pts integer|min:0|max:100}
+        if {[::lyn::db::query {SELECT id FROM users WHERE lower(email) = lower(?)} [list $email]] ne ""} { ::lyn::throw_http 422 "$email has an account already" }
+        set password [::lyn::crypto::random_hex 6]
+        ::lyn::db::execute {INSERT INTO users (name, email, password_hash, role, title, capacity_pts) VALUES (?, ?, ?, ?, ?, ?)} \
+            [list $name $email [::lyn::auth::hash $password] $role $title $points]
+        return $password
+    }
+
+    # @Admin(group: "Team & Projects", type: "form", title: "Invite Member", order: 2, submitLabel: "Invite")
+    proc admin_invite_member {name:string email:string {role:string member} {title:string Engineer}} {
+        return [::lyn::json::obj email [::lyn::json::jstr $email] password [::lyn::json::jstr [_add_member $name $email $role $title 20]]]
+    }
+
+    # @Admin(group: "Team & Projects", type: "form", title: "Update Member Role", order: 3)
+    proc admin_update_user_role {userId:int role:string} {
+        ::lyn::validator::validate [dict create role $role] {role required|in:admin,lead,member}
+        if {![::lyn::db::execute {UPDATE users SET role = ? WHERE id = ?} [list $role $userId]]} { ::lyn::throw_http 404 "There is no member #$userId" }
+        return "Member #$userId is now $role"
+    }
+
+    # Hands each row of a CSV text to a command: how many it took, and what is wrong with the others
+    proc _import {csv command} {
+        set n 0; set line 1
+        set problems [list]
+        foreach given [dict get [::lyn::csv::parse $csv] rows] {
+            incr line
+            set row {name {} email {} title {} role member capacity_pts 20 priority medium type feature story_points 3 labels {}}
+            dict for {k v} $given { if {$v ne ""} { dict set row $k $v } }
+            if {[catch {{*}$command $row} err]} { lappend problems [dict create row $line problem $err] } else { incr n }
+        }
+        return [::lyn::json::obj imported [::lyn::json::jint $n] problems [::lyn::json::from_rows $problems {row}]]
+    }
+
+    proc _import_member {row} { _add_member [dict get $row name] [dict get $row email] [dict get $row role] [dict get $row title] [dict get $row capacity_pts] }
+
+    proc _import_task {project projectId columnId row} {
+        ::lyn::validator::validate $row {title required|min:2|max:180 priority in:low,medium,high,urgent type max:20 story_points integer|min:0|max:100 labels max:200}
+        set seq [dict get [lindex [::lyn::db::query {SELECT next_seq FROM projects WHERE id = ?} [list $projectId]] 0] next_seq]
+        ::lyn::db::execute {UPDATE projects SET next_seq = next_seq + 1 WHERE id = ?} [list $projectId]
+        set now [clock seconds]
+        ::lyn::db::execute {INSERT INTO tasks (project_id, column_id, code, title, priority, type, story_points, labels, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 999, ?, ?)} \
+            [list $projectId $columnId "$project-$seq" [dict get $row title] [dict get $row priority] [dict get $row type] [dict get $row story_points] [dict get $row labels] $now $now]
+    }
+
+    # @Admin(group: "Team & Projects", type: "import", title: "Bulk Import Members (CSV)", order: 4, columns: "name,email,role,title,capacity_pts")
+    proc admin_import_users {csv:string} {
+        return [_import $csv _import_member]
+    }
+
+    # @Admin(group: "Tasks & Audit", type: "table", title: "Project Tasks", order: 1, columns: "code,title,priority,story_points,due_date")
+    proc admin_list_tasks {{project:string SFL}} {
+        return [::lyn::json::from_rows [::lyn::db::query {SELECT t.code, t.title, t.priority, t.type, t.story_points, t.due_date, c.name AS status, u.name AS assignee
+            FROM tasks t JOIN projects p ON p.id = t.project_id JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE p.code = ? ORDER BY t.id} [list $project]] {story_points}]
+    }
+
+    # @Admin(group: "Tasks & Audit", type: "import", title: "Bulk Import Tasks (CSV)", order: 2, columns: "title,priority,type,story_points,labels")
+    proc admin_import_tasks {csv:string {project:string SFL}} {
+        set p [lindex [::lyn::db::query {SELECT p.id, c.id AS column_id FROM projects p JOIN columns c ON c.project_id = p.id WHERE p.code = ? ORDER BY c.position LIMIT 1} [list $project]] 0]
+        if {$p eq ""} { ::lyn::throw_http 404 "There is no project $project" }
+        set result [_import $csv [list _import_task $project [dict get $p id] [dict get $p column_id]]]
+        ::lyn::live::publish tasks
+        log_activity [dict get $p id] __LYN_NULL__ "Admin Console" imported_tasks "Imported [::lyn::json::jget_int $result imported 0] task(s) from CSV"
+        return $result
+    }
+
+    # @Admin(group: "Tasks & Audit", type: "log", title: "Audit Activity Log", order: 3, columns: "at,actor,action,summary")
+    proc admin_list_activities {} {
+        return [::lyn::json::from_rows [::lyn::db::query {SELECT datetime(created_at, 'unixepoch') AS at, actor_name AS actor, action, summary FROM activities ORDER BY id DESC LIMIT 100}]]
+    }
+
+    # @Admin(group: "Operations", type: "action", title: "Process Background Jobs", order: 1, submitLabel: "Run Worker")
+    proc admin_run_queue_worker {} {
+        return [::lyn::json::obj processed [::lyn::json::jint [::lyn::queue::work default 10]]]
+    }
+
+    # @Admin(group: "Operations", type: "action", title: "Run Overdue Task Audit", order: 2, submitLabel: "Run Audit Now")
+    proc admin_run_overdue_audit {} {
+        _cron_overdue_audit
+        return [dict get [lindex [::lyn::db::query {SELECT summary FROM activities ORDER BY id DESC LIMIT 1}] 0] summary]
+    }
+
+    # @Admin(group: "Operations", type: "action", title: "Prune Realtime Live Events", order: 3, confirm: "Prune expired live() cursor events?", danger: true, submitLabel: "Prune Live Events")
+    proc admin_prune_live_events {} {
+        return [::lyn::json::obj pruned [::lyn::json::jint [::lyn::live::prune 3600]]]
+    }
+}

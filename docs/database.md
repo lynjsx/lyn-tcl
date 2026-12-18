@@ -1,0 +1,140 @@
+# Database
+
+SQLite, through Tcl's `sqlite3` package. `DB_DSN` in `.env` names the file, counted from the app's folder:
+
+```text
+DB_DSN=sqlite:database/app.sqlite
+```
+
+```tcl
+# ui/pages/teas.lynt
+namespace eval shop::pages {
+    proc cheap {limit} {
+        set rows [::lyn::db::query {SELECT id, name, price FROM teas WHERE price < ? ORDER BY name} [list $limit]]
+        return [::lyn::json::from_rows $rows {id} {price}]
+    }
+
+    # @Server
+    proc add_tea {name:string price:double} {
+        return [jint [::lyn::db::insert_get_id {INSERT INTO teas (name, price) VALUES (?, ?)} [list $name $price]]]
+    }
+
+    proc Teas {} {
+        set teas [state [cheap 20]]
+        return (
+            <main>
+                <ul>{$teas.map(t => <li key={t.id}>{t.name}: {t.price}</li>)}</ul>
+                <button onClick={() => $teas = [...$teas, { id: add_tea("Oolong", 7.5), name: "Oolong", price: 7.5 }]}>Add Oolong</button>
+            </main>
+        )
+    }
+}
+```
+
+Values always go through `?`, never into the text.
+
+| Command | Gives |
+| --- | --- |
+| `::lyn::db::query sql values` | All rows, each a dict |
+| `::lyn::db::execute sql values` | How many rows changed |
+| `::lyn::db::insert_get_id sql values` | The new id |
+| `::lyn::db::tables`, `::lyn::db::columns teas` | What is there |
+| `::lyn::db::connect sqlite:/srv/data/log.sqlite log` | A second database. Name it as the last argument of the others: `::lyn::db::query $sql {} log` |
+
+`[::lyn::json::jnull]` as a value is `NULL`. A `NULL` in a row reads as an empty text.
+
+## Without writing SQL
+
+```tcl
+# models/lists.tcl
+namespace eval shop {
+    proc latest {{word ""}} {
+        set q [::lyn::db::qb teas]
+        set q [::lyn::db::qb_where $q price < 20]
+        if {$word ne ""} { set q [::lyn::db::qb_where $q name LIKE "%$word%"] }
+        set q [::lyn::db::qb_limit [::lyn::db::qb_order $q id DESC] 10]
+        return [::lyn::db::qb_get $q]
+    }
+
+    proc rename {id name} {
+        return [::lyn::db::qb_update [::lyn::db::qb_where [::lyn::db::qb teas] id $id] [dict create name $name]]
+    }
+}
+```
+
+| Command | |
+| --- | --- |
+| `qb_where q column ?operator? value` | `=` when left out; `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `IS`, `IS NOT`. Several are joined with `AND` |
+| `qb_order q column ?ASC\|DESC?`, `qb_limit q n`, `qb_offset q n` | |
+| `qb_get q`, `qb_first q`, `qb_count q` | All rows, the first or an empty text, how many |
+| `qb_insert q dict` | The new id |
+| `qb_update q dict`, `qb_delete q` | How many rows |
+
+Table and column names are checked: only letters, digits and `_`.
+
+## Transactions
+
+```tcl
+# models/transfer.tcl
+namespace eval shop {
+    proc move_money {from to cents} {
+        ::lyn::db::transaction {
+            set changed [::lyn::db::execute {UPDATE accounts SET cents = cents - ? WHERE id = ? AND cents >= ?} [list $cents $from $cents]]
+            if {!$changed} { ::lyn::throw_http 422 "There isn't enough in the account" }
+            ::lyn::db::execute {UPDATE accounts SET cents = cents + ? WHERE id = ?} [list $cents $to]
+            ::lyn::db::after_commit { ::lyn::live::publish accounts }
+        }
+    }
+}
+```
+
+An error undoes everything. A transaction inside another is a savepoint. `after_commit` runs when the outermost one is written.
+
+## Migrations
+
+```sql
+-- database/migrations/20260101_120000_create_teas.sql
+-- UP
+CREATE TABLE teas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price REAL NOT NULL);
+CREATE INDEX teas_price ON teas (price);
+
+-- DOWN
+DROP TABLE teas;
+```
+
+```bash
+lynt make:migration create_teas
+lynt migrate
+lynt migrate:rollback
+lynt migrate:status
+```
+
+Files run in the order of their names, each once and in a transaction. `migrate:rollback` undoes those of the last `migrate`.
+
+## Models
+
+```tcl
+# models/Member.tcl
+::lyn::model::define Member {table members fillable {name email}}
+
+namespace eval shop {
+    # What a form sends, whatever is in it: only name and email are written
+    proc sign_up {form} { return [::lyn::model::create Member $form] }
+}
+```
+
+`::lyn::model::find Member 7` gives one row, `::lyn::model::all Member` every row. `guarded {role}` instead of `fillable` names the columns
+that a form can't set, `hidden {password}` those that `find` and `all` leave out, `primaryKey` another key than `id`.
+
+Source the files in `models/` from the [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file):
+
+```tcl
+# bootstrap.tcl
+foreach file [glob -directory [file join [file dirname [info script]] models] *.tcl] { source $file }
+```
+
+## Good to know
+
+- Readers and one writer work side by side (WAL mode); a second writer waits up to 5 seconds.
+- Foreign keys are checked, if you declare `REFERENCES`.
+- A query holds up the server while it runs: [Limits](limits.md#one-process).

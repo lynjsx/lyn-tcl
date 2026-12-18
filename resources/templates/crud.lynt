@@ -1,0 +1,43 @@
+# %Model%: list, add and delete. The table is in database/migrations: run `lynt migrate`.
+%open%namespace eval app::%lower%s {
+    proc rows {} {
+        set out [list]
+        foreach row [::lyn::db::query {SELECT id, title FROM %lower%s ORDER BY id DESC}] {
+            lappend out [::lyn::json::from_dict $row {id}]
+        }
+        return [::lyn::json::jarr $out]
+    }
+
+%auth%    # @Server
+    proc %lower%_add {title:string} {
+        set title [string trim $title]
+        if {$title eq "" || [string length $title] > 200} { ::lyn::throw_http 422 "Give a title of 1 to 200 characters" }
+        ::lyn::db::execute {INSERT INTO %lower%s (title) VALUES (?)} [list $title]
+        return [rows]
+    }
+
+%auth%    # @Server
+    proc %lower%_delete {id:int} {
+        ::lyn::db::execute {DELETE FROM %lower%s WHERE id = ?} [list $id]
+        return [rows]
+    }
+
+%auth%    # @Route("/%lower%s")
+    proc %Model%Index {} {
+        Page::title "%Model%s"
+        set items [state [rows]]
+        set title [state ""]
+        return (
+            <section>
+                <h1>%Model%s</h1>
+                <form onSubmit={e => { e.preventDefault(); $items = %lower%_add($title); $title = ""; }}>
+                    <input value={$title} onInput={e => $title = e.target.value} placeholder="Title" />
+                    <button>Add</button>
+                </form>
+                <ul>
+                    {$items.map(it => <li key={it.id}>{it.title} <button type="button" onClick={() => $items = %lower%_delete(it.id)}>Delete</button></li>)}
+                </ul>
+            </section>
+        )
+    }
+}

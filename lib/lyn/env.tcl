@@ -1,0 +1,192 @@
+# lib/lyn/env.tcl — .env Loader, Production Guard (H-02), Secret Length Check (H-03), Redaction & Config Store
+
+namespace eval ::lyn::env {
+    variable overrides [dict create]
+    variable unset_keys [dict create]
+
+    proc reset {} {
+        variable overrides
+        variable unset_keys
+        set overrides [dict create]
+        set unset_keys [dict create]
+    }
+
+    proc parse {content} {
+        set out [dict create]
+        foreach rawLine [split $content "\n"] {
+            set line [string trim $rawLine]
+            if {$line eq "" || [string index $line 0] eq "#"} { continue }
+            if {[string match "export *" $line]} {
+                set line [string trim [string range $line 7 end]]
+            }
+            set eq [string first "=" $line]
+            if {$eq <= 0} { continue }
+            set key [string trim [string range $line 0 [expr {$eq - 1}]]]
+            set val [string trim [string range $line [expr {$eq + 1}] end]]
+            if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $key]} { continue }
+            set first [string index $val 0]
+            set last [string index $val end]
+            if {[string length $val] >= 2 && (($first eq "\"" && $last eq "\"") || ($first eq "'" && $last eq "'"))} {
+                set inner [string range $val 1 end-1]
+                if {$first eq "\""} {
+                    set inner [string map {"\\n" "\n" "\\r" "\r" "\\t" "\t" "\\\"" "\"" "\\\\" "\\"} $inner]
+                }
+                set val $inner
+            } else {
+                # Strip inline unquoted comment (` #...`)
+                set cidx [string first " #" $val]
+                if {$cidx >= 0} { set val [string trim [string range $val 0 [expr {$cidx - 1}]]] }
+            }
+            dict set out $key $val
+        }
+        return $out
+    }
+
+    proc load {path {overrideExisting 0}} {
+        variable overrides
+        if {![file isfile $path]} { return [dict create] }
+        set fh [open $path r]
+        fconfigure $fh -encoding utf-8
+        set content [read $fh]
+        close $fh
+        set parsed [parse $content]
+        dict for {k v} $parsed {
+            if {$overrideExisting || [get $k ""] eq ""} {
+                dict set overrides $k $v
+            }
+        }
+        return $parsed
+    }
+
+    proc set_var {key val} {
+        variable overrides
+        variable unset_keys
+        dict unset unset_keys $key
+        dict set overrides $key $val
+    }
+
+    proc unset_var {key} {
+        variable overrides
+        variable unset_keys
+        dict unset overrides $key
+        dict set unset_keys $key 1
+    }
+
+    proc get {key {default ""}} {
+        variable overrides
+        variable unset_keys
+        if {[dict exists $unset_keys $key]} { return $default }
+        if {[dict exists $overrides $key]} { return [dict get $overrides $key] }
+        if {[info exists ::env($key)]} { return $::env($key) }
+        return $default
+    }
+
+    proc bool {key {default 0}} {
+        set v [string tolower [string trim [get $key ""]]]
+        if {$v eq ""} { return $default }
+        if {$v in {1 true yes on}} { return 1 }
+        if {$v in {0 false no off}} { return 0 }
+        return $default
+    }
+
+    proc int {key {default 0}} {
+        set v [string trim [get $key ""]]
+        if {[string is integer -strict $v]} { return [expr {int($v)}] }
+        return $default
+    }
+
+    # H-02: fail-closed production detection
+    proc is_production {} {
+        foreach k {APP_ENV LYN_ENV} {
+            set v [string tolower [string trim [get $k ""]]]
+            if {$v in {production prod}} { return 1 }
+        }
+        return 0
+    }
+
+    # H-03: require >= 32 bytes for cryptographic signing secrets
+    proc check_secret {secret {what "APP_KEY"}} {
+        if {$secret eq "" || [string length [::lyn::util::utf8 $secret]] < 32} {
+            return -code error -errorcode {LYN_WEAK_SECRET} "$what must be at least 32 bytes long (H-03)"
+        }
+        return $secret
+    }
+
+    proc _is_sensitive_key {key} {
+        set u [string toupper $key]
+        foreach pat {SECRET KEY TOKEN PASS PWD CREDENTIAL AUTH PRIVATE DSN DATABASE_URL SMTP COOKIE SESSION} {
+            if {[string first $pat $u] >= 0} { return 1 }
+        }
+        return 0
+    }
+
+    # Masked env map for Studio (H-01: never expose secrets in Studio)
+    proc masked_dict {} {
+        variable overrides
+        variable unset_keys
+        set all [dict create]
+        foreach k [array names ::env] {
+            if {![dict exists $unset_keys $k]} { dict set all $k $::env($k) }
+        }
+        dict for {k v} $overrides { dict set all $k $v }
+        set out [dict create]
+        foreach k [lsort [dict keys $all]] {
+            if {[_is_sensitive_key $k]} {
+                dict set out $k "••••••••"
+            } else {
+                dict set out $k [dict get $all $k]
+            }
+        }
+        return $out
+    }
+
+    # H-03 private permissions
+    proc ensure_private_dir {dir} {
+        file mkdir $dir
+        catch {file attributes $dir -permissions 0700}
+    }
+
+    proc write_private_file {path content} {
+        ensure_private_dir [file dirname $path]
+        set fh [open $path w]
+        fconfigure $fh -encoding utf-8
+        puts -nonewline $fh $content
+        close $fh
+        catch {file attributes $path -permissions 0600}
+    }
+}
+
+namespace eval ::lyn::config {
+    variable store [dict create]
+
+    proc reset {} {
+        variable store
+        set store [dict create]
+    }
+
+    proc set_val {dotPath val} {
+        variable store
+        dict set store $dotPath $val
+    }
+
+    proc get {dotPath {default ""}} {
+        variable store
+        if {[dict exists $store $dotPath]} { return [dict get $store $dotPath] }
+        return $default
+    }
+
+    proc has {dotPath} {
+        variable store
+        return [dict exists $store $dotPath]
+    }
+
+    proc load {dictVal} {
+        variable store
+        set store $dictVal
+    }
+
+    proc merge {dictVal} {
+        variable store
+        dict for {k v} $dictVal { dict set store $k $v }
+    }
+}

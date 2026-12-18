@@ -1,0 +1,9 @@
+{
+  "sources": { "ui": "Coop" },
+  "pages": "ui/pages",
+  "bootstrap": "bootstrap.tcl",
+  "boot": "::app::coop::boot",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

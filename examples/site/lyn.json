@@ -1,0 +1,9 @@
+{
+  "sources": { "ui": "Site" },
+  "pages": "ui/pages",
+  "bootstrap": "bootstrap.tcl",
+  "boot": "::app::site::boot",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

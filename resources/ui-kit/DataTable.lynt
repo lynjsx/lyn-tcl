@@ -1,0 +1,21 @@
+namespace eval ui {
+    # rows: a list of objects; columns: the keys to show. A click on a heading sorts, the field filters.
+    proc DataTable {columns rows} {
+        set order [state ""]
+        set find [state ""]
+        return (
+            <div>
+                <input value={$find} placeholder="Filter" onInput={e => $find = e.target.value} />
+                <table>
+                    <thead><tr>{$columns.map(c => <th key={c}><button type="button" onClick={() => $order = c}>{c}</button></th>)}</tr></thead>
+                    <tbody>
+                        {$rows
+                            .filter(r => $columns.some(c => String(r[c]).toLowerCase().includes($find.toLowerCase())))
+                            .sort((a, b) => $order === "" ? 0 : (a[$order] > b[$order] ? 1 : (a[$order] < b[$order] ? -1 : 0)))
+                            .map((r, i) => <tr key={i}>{$columns.map(c => <td key={c}>{r[c]}</td>)}</tr>)}
+                    </tbody>
+                </table>
+            </div>
+        )
+    }
+}

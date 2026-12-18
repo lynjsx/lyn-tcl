@@ -1,0 +1,9 @@
+{
+  "sources": { "ui": "Roster" },
+  "pages": "ui/pages",
+  "bootstrap": "bootstrap.tcl",
+  "boot": "::app::roster::boot",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

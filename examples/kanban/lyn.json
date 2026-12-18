@@ -1,0 +1,9 @@
+{
+  "sources": { "ui": "Kanban" },
+  "pages": "ui/pages",
+  "bootstrap": "bootstrap.tcl",
+  "boot": "::app::kanban::boot",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

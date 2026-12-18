@@ -1,0 +1,25 @@
+# examples/coop/ui/pages/pending.lynt — Membership Application Pending
+namespace eval app::coop::pages {
+    proc CoopPending {} {
+        Page::title "Application Pending — BayaniCoop"
+        set data [context "coopData" [::app::coop::full_state_jval]]
+
+        fn switchChair {} {
+            const dest = switchDemo("elena@coop.local");
+            navigate(dest || "/", { reload: true });
+        }
+
+        return (
+            <div class="auth-page">
+                <div class="auth-card">
+                    <h1 style="margin-top:0;">Membership Application Pending</h1>
+                    <p>{"Hello " + (($data.member && $data.member.name) || "Applicant") + " (" + (($data.member && $data.member.memberCode) || "") + "). Your BayaniCoop membership is awaiting officer approval."}</p>
+                    <div class="row-actions">
+                        <button type="button" class="btn btn-primary" onClick={switchChair}>Switch to Board Chair to Approve</button>
+                        <a class="btn" href="/login">Sign In</a>
+                    </div>
+                </div>
+            </div>
+        )
+    }
+}

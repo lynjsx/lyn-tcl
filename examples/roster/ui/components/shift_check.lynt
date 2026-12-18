@@ -1,0 +1,30 @@
+# Shift length check on the staff page
+namespace eval app::roster::shift {
+    # @Server
+    proc check_shift_length {hours:int} {
+        return [expr {$hours >= 9 ? "Too long: split this shift" : "Allowed, with a 30-minute break"}]
+    }
+
+    # Asks the server with check_shift_length() and shows the answer: the if follows the state in the browser.
+    proc ShiftCheck {} {
+        set hours [state 4]
+        set answer [state ""]
+
+        if {$answer ne ""} {
+            return (
+                <div class="card" style="display:block;margin-top:16px;padding:16px">
+                    <strong>{$answer}</strong>
+                    {" "}<button type="button" class="btn btn-sm" onClick={() => $answer = ""}>Change</button>
+                </div>
+            )
+        }
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>Shift length:</strong> {$hours} hours
+                {" "}<button type="button" class="btn btn-sm" disabled={$hours <= 4} onClick={() => $hours = $hours - 1}>Less</button>
+                {" "}<button type="button" class="btn btn-sm" onClick={() => $hours = $hours + 1}>More</button>
+                {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => $answer = check_shift_length($hours)}>Check the rules</button>
+            </div>
+        )
+    }
+}

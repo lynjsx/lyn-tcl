@@ -1,0 +1,291 @@
+# Server functions of SprintFlow. The database and what they share is in bootstrap.tcl.
+namespace eval app::kanban {
+    # @Auth
+    # @Server
+    proc list_projects {} { return [list_projects_jval] }
+
+    # @Auth
+    # @Server
+    proc load_kanban_board {{projectCode:string SFL}} { return [load_board_jval $projectCode] }
+
+    # @Server
+    proc switch_user {userId:int} {
+        if {![demo_login]} { ::lyn::throw_http 403 "Sign in with your password" }
+        set rows [::lyn::db::query {SELECT * FROM users WHERE id = ?} [list $userId]]
+        if {[llength $rows] == 0} { ::lyn::throw_http 404 "User not found" }
+        ::lyn::auth::login [dict create id $userId]
+        return [::lyn::json::from_dict [::lyn::auth::strip_password [lindex $rows 0]] {id capacity_pts}]
+    }
+
+    # @RateLimit(20, 60)
+    # @Server
+    proc sign_in_user {email:string password:string} {
+        set email [string trim $email]
+        ::lyn::validator::validate [dict create email $email password $password] {email required|email password required|min:4}
+        set rows [::lyn::db::query {SELECT * FROM users WHERE LOWER(email) = LOWER(?)} [list $email]]
+        if {[llength $rows] == 0 || ![::lyn::auth::verify $password [dict get [lindex $rows 0] password_hash]]} {
+            ::lyn::throw_http 401 "Invalid email or password."
+        }
+        set row [lindex $rows 0]
+        ::lyn::auth::login $row
+        return [::lyn::json::from_dict [::lyn::auth::strip_password $row] {id capacity_pts}]
+    }
+
+    # @Server
+    proc sign_out_user {} {
+        ::lyn::auth::logout
+        return [::lyn::json::jbool 1]
+    }
+
+    # @Auth
+    # @Server
+    proc quick_create_task {projectId:int columnId:int title:string {sprintId:int 0}} {
+        set u [current_user]
+        set title [string trim $title]
+        ::lyn::validator::validate [dict create title $title] {title required|min:2|max:180}
+        set proj [lindex [::lyn::db::query {SELECT code, next_seq FROM projects WHERE id = ?} [list $projectId]] 0]
+        if {$proj eq "" || [::lyn::db::query {SELECT id FROM columns WHERE id = ? AND project_id = ?} [list $columnId $projectId]] eq ""} { ::lyn::throw_http 404 "Project or column not found" }
+        set seq [dict get $proj next_seq]
+        set code "[dict get $proj code]-${seq}"
+        ::lyn::db::execute {UPDATE projects SET next_seq = ? WHERE id = ?} [list [expr {$seq + 1}] $projectId]
+        set now [clock seconds]
+        set tid [::lyn::db::insert_get_id {INSERT INTO tasks (project_id, column_id, sprint_id, code, title, priority, type, story_points, reporter_id, position, checklist_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'medium', 'feature', 3, ?, 999, '[]', ?, ?)} \
+            [list $projectId $columnId [expr {$sprintId > 0 ? $sprintId : "__LYN_NULL__"}] $code $title [dict get $u id] $now $now]]
+        log_activity $projectId $tid [dict get $u name] created_task "Created $code: $title"
+        ::lyn::live::publish tasks
+        return [::lyn::json::obj id [::lyn::json::jint $tid] code [::lyn::json::jstr $code]]
+    }
+
+    # @Auth
+    # @Server
+    proc move_kanban_task {taskId:int targetColumnId:int {beforeTaskId:int 0}} {
+        set u [current_user]
+        set t [lindex [::lyn::db::query {SELECT * FROM tasks WHERE id = ?} [list $taskId]] 0]
+        set c [lindex [::lyn::db::query {SELECT * FROM columns WHERE id = ?} [list $targetColumnId]] 0]
+        if {$t eq "" || $c eq ""} { ::lyn::throw_http 404 "Task or column not found" }
+        if {[dict get $t project_id] != [dict get $c project_id]} { ::lyn::throw_http 422 "The column belongs to another project" }
+        ::lyn::db::transaction {
+            ::lyn::db::execute {UPDATE tasks SET column_id = ?, updated_at = ? WHERE id = ?} [list $targetColumnId [clock seconds] $taskId]
+            set siblings [::lyn::db::query {SELECT id FROM tasks WHERE column_id = ? AND id <> ? ORDER BY position ASC, id ASC} [list $targetColumnId $taskId]]
+            set order [list]; set inserted 0
+            foreach s $siblings {
+                set sid [dict get $s id]
+                if {$beforeTaskId > 0 && $sid == $beforeTaskId} { lappend order $taskId; set inserted 1 }
+                lappend order $sid
+            }
+            if {!$inserted} { lappend order $taskId }
+            set pos 10
+            foreach oid $order { ::lyn::db::execute {UPDATE tasks SET position = ? WHERE id = ?} [list $pos $oid]; incr pos 10 }
+        }
+        set cnt [::lyn::db::qb_count [::lyn::db::qb_where [::lyn::db::qb tasks] column_id "=" $targetColumnId]]
+        set wip [dict get $c wip_limit]
+        log_activity [dict get $t project_id] $taskId [dict get $u name] moved_task "Moved [dict get $t code] to [dict get $c name]"
+        ::lyn::live::publish tasks
+        ::lyn::live::publish sprints
+        return [::lyn::json::obj columnName [::lyn::json::jstr [dict get $c name]] columnCount [::lyn::json::jint $cnt] wipLimit [::lyn::json::jint $wip] wipExceeded [::lyn::json::jbool [expr {$wip > 0 && $cnt > $wip}]]]
+    }
+
+    # @Auth
+    # @Server
+    proc get_task_detail {taskId:int} {
+        set t [lindex [::lyn::db::query {SELECT * FROM tasks WHERE id = ?} [list $taskId]] 0]
+        if {$t eq ""} { ::lyn::throw_http 404 "Task not found" }
+        set ckVal [expr {![catch {::lyn::json::parse [dict get $t checklist_json]} cv] ? $cv : [::lyn::json::jarr [list]]}]
+        set cmts [list]
+        foreach r [::lyn::db::query {SELECT c.*, u.name AS user_name FROM task_comments c JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.created_at ASC} [list $taskId]] {
+            lappend cmts [::lyn::json::obj id [::lyn::json::jint [dict get $r id]] user_name [::lyn::json::jstr [dict get $r user_name]] body [::lyn::json::jstr [dict get $r body]] created_label [::lyn::json::jstr [::lyn::util::short_dt [dict get $r created_at]]]]
+        }
+        set atts [list]
+        foreach r [::lyn::db::query {SELECT * FROM task_attachments WHERE task_id = ? ORDER BY created_at DESC} [list $taskId]] {
+            lappend atts [::lyn::json::obj id [::lyn::json::jint [dict get $r id]] file_name [::lyn::json::jstr [dict get $r file_name]] size_label [::lyn::json::jstr "[dict get $r size_bytes] B"] download_url [::lyn::json::jstr "/api/attachments/[dict get $r id]/download"]]
+        }
+        set obj [::lyn::json::from_dict $t {id project_id column_id sprint_id story_points assignee_id reporter_id position}]
+        set od [::lyn::json::jval $obj]
+        dict set od checklist $ckVal
+        dict set od comments [::lyn::json::jarr $cmts]
+        dict set od attachments [::lyn::json::jarr $atts]
+        return [::lyn::json::jobj $od]
+    }
+
+    # @Auth
+    # @Server
+    proc update_kanban_task {taskId:int title:string desc:string colId:int sprintId:int priority:string type:string points:int assigneeId:int dueDate:string labels:string} {
+        set u [current_user]
+        set title [string trim $title]
+        ::lyn::validator::validate [dict create title $title priority $priority type $type] {title required|min:2|max:180 priority in:low,medium,high,urgent type max:20}
+        ::lyn::db::execute {UPDATE tasks SET title=?, description=?, column_id=?, sprint_id=?, priority=?, type=?, story_points=?, assignee_id=?, due_date=?, labels=?, updated_at=? WHERE id=?} \
+            [list $title $desc $colId [expr {$sprintId > 0 ? $sprintId : "__LYN_NULL__"}] $priority $type $points [expr {$assigneeId > 0 ? $assigneeId : "__LYN_NULL__"}] $dueDate $labels [clock seconds] $taskId]
+        ::lyn::live::publish tasks
+        return [::lyn::json::jbool 1]
+    }
+
+    # @Auth("manage_board")
+    # @Server
+    proc delete_kanban_task {taskId:int} {
+        set u [current_user]
+        ::lyn::db::execute {DELETE FROM tasks WHERE id = ?} [list $taskId]
+        ::lyn::live::publish tasks
+        return [::lyn::json::jbool 1]
+    }
+
+    # @Auth
+    # @Server
+    proc add_checklist_item {taskId:int text:string} {
+        set txt [string trim $text]
+        set t [lindex [::lyn::db::query {SELECT checklist_json FROM tasks WHERE id = ?} [list $taskId]] 0]
+        if {$t eq ""} { ::lyn::throw_http 404 "Task not found" }
+        set items [::lyn::json::jval [::lyn::json::parse [dict get $t checklist_json]]]
+        lappend items [::lyn::json::obj text [::lyn::json::jstr $txt] done [::lyn::json::jbool 0]]
+        set arr [::lyn::json::jarr $items]
+        ::lyn::db::execute {UPDATE tasks SET checklist_json = ? WHERE id = ?} [list [::lyn::json::encode $arr] $taskId]
+        ::lyn::live::publish tasks
+        return $arr
+    }
+
+    # @Auth
+    # @Server
+    proc toggle_checklist_item {taskId:int index:int} {
+        set t [lindex [::lyn::db::query {SELECT checklist_json FROM tasks WHERE id = ?} [list $taskId]] 0]
+        if {$t eq ""} { ::lyn::throw_http 404 "Task not found" }
+        set items [::lyn::json::jval [::lyn::json::parse [dict get $t checklist_json]]]
+        if {$index >= 0 && $index < [llength $items]} {
+            set it [lindex $items $index]
+            set cur [::lyn::json::jget_bool $it done 0]
+            lset items $index [::lyn::json::obj text [::lyn::json::jstr [::lyn::json::jget_str $it text ""]] done [::lyn::json::jbool [expr {!$cur}]]]
+        }
+        set arr [::lyn::json::jarr $items]
+        ::lyn::db::execute {UPDATE tasks SET checklist_json = ? WHERE id = ?} [list [::lyn::json::encode $arr] $taskId]
+        ::lyn::live::publish tasks
+        return $arr
+    }
+
+    # @Auth
+    # @Server
+    proc add_task_comment {taskId:int body:string} {
+        set u [current_user]
+        set body [string trim $body]
+        ::lyn::validator::validate [dict create body $body] {body required|min:1|max:1000}
+        ::lyn::db::execute {INSERT INTO task_comments (task_id, user_id, body, created_at) VALUES (?, ?, ?, ?)} [list $taskId [dict get $u id] $body [clock seconds]]
+        ::lyn::live::publish task_comments
+        return [::lyn::json::jget [get_task_detail $taskId] comments]
+    }
+
+    # @Auth("manage_board")
+    # @Server
+    proc save_column {projectId:int colId:int name:string color:string wipLimit:int} {
+        set name [string trim $name]
+        ::lyn::validator::validate [dict create name $name] {name required|min:2|max:40}
+        if {$colId > 0} {
+            ::lyn::db::execute {UPDATE columns SET name=?, color=?, wip_limit=? WHERE id=?} [list $name $color $wipLimit $colId]
+        } else {
+            set colId [::lyn::db::insert_get_id {INSERT INTO columns (project_id, slug, name, color, wip_limit, position, is_done) VALUES (?, ?, ?, ?, ?, 90, 0)} [list $projectId [::lyn::util::slugify $name] $name $color $wipLimit]]
+        }
+        ::lyn::live::publish columns
+        return [::lyn::json::jint $colId]
+    }
+
+    # @Auth
+    # @Server
+    proc load_sprints_overview {{projectCode:string SFL}} { return [load_sprints_jval $projectCode] }
+
+    # @Auth
+    # @Server
+    proc assign_task_sprint {taskId:int sprintId:int} {
+        ::lyn::db::execute {UPDATE tasks SET sprint_id = ? WHERE id = ?} [list [expr {$sprintId > 0 ? $sprintId : "__LYN_NULL__"}] $taskId]
+        ::lyn::live::publish tasks
+        ::lyn::live::publish sprints
+        return [::lyn::json::jbool 1]
+    }
+
+    # @Auth("manage_board")
+    # @Server
+    proc create_sprint {projectId:int name:string goal:string start:string end:string} {
+        set u [current_user]
+        set name [string trim $name]
+        ::lyn::validator::validate [dict create name $name] {name required|min:2|max:120}
+        set sid [::lyn::db::insert_get_id {INSERT INTO sprints (project_id, name, goal, start_date, end_date, status) VALUES (?, ?, ?, ?, ?, 'planned')} [list $projectId $name $goal $start $end]]
+        ::lyn::live::publish sprints
+        return [::lyn::json::jint $sid]
+    }
+
+    # @Auth("manage_board")
+    # @Server
+    proc transition_sprint {sprintId:int status:string} {
+        ::lyn::validator::validate [dict create status $status] {status required|in:planned,active,completed}
+        ::lyn::db::execute {UPDATE sprints SET status = ? WHERE id = ?} [list $status $sprintId]
+        ::lyn::live::publish sprints
+        return [::lyn::json::obj status [::lyn::json::jstr $status] rolledOver [::lyn::json::jint 0]]
+    }
+
+    # @Auth
+    # @Server
+    proc load_team_workload {} { return [load_team_jval] }
+
+    # @Auth("manage_board")
+    # @Server
+    proc send_sprint_digest {email:string} {
+        set u [current_user]
+        set to [string trim $email]
+        ::lyn::validator::validate [dict create email $to] {email required|email}
+        set jid [::lyn::mailer::queue [dict create to $to subject "SprintFlow Workload Digest" text "SprintFlow Team Workload Digest"] mail]
+        ::lyn::queue::work mail 5
+        log_activity 1 __LYN_NULL__ [dict get $u name] sent_digest "Queued workload digest email to $to"
+        return [::lyn::json::obj jobId [::lyn::json::jint $jid] to [::lyn::json::jstr $to]]
+    }
+
+    # @Auth
+    # @Server
+    proc load_insights {{projectCode:string SFL}} { return [load_insights_jval $projectCode] }
+
+    # @Auth("manage_board")
+    # @Server
+    proc dispatch_auto_balance {projectId:int} {
+        set u [current_user]
+        set jid [::lyn::queue::dispatch auto_balance_sprint [dict create project_id $projectId actor [dict get $u name]] default 0 [dict get $u id]]
+        return [::lyn::json::obj jobId [::lyn::json::jint $jid]]
+    }
+
+    # @Auth
+    # @Server
+    proc dispatch_project_export {projectId:int} {
+        set u [current_user]
+        set jid [::lyn::queue::dispatch export_project_csv [dict create project_id $projectId actor [dict get $u name]] default 0 [dict get $u id]]
+        return [::lyn::json::obj jobId [::lyn::json::jint $jid]]
+    }
+
+    # @Auth
+    # @Server
+    proc process_kanban_jobs {{max:int 5}} {
+        set maxJ [expr {max(1, min(20, $max))}]
+        set ran [::lyn::queue::work default $maxJ]
+        return [::lyn::json::obj processed [::lyn::json::jint $ran]]
+    }
+
+    # @Auth("manage_board")
+    # @Server
+    proc trigger_scheduled_tasks {} {
+        set res [::lyn::schedule::run_due 1]
+        set arr [list]; foreach r $res { lappend arr [::lyn::json::jstr [dict get $r name]] }
+        return [::lyn::json::obj ran [::lyn::json::jarr $arr]]
+    }
+
+    # @Auth
+    # @Server
+    proc job_progress {jobId:int} {
+        if {![owns_job $jobId]} { ::lyn::throw_http 404 "Job not found" }
+        set snap [::lyn::queue::job_progress $jobId]
+        if {$snap eq ""} {
+            return [::lyn::json::obj job_id [::lyn::json::jint $jobId] status [::lyn::json::jstr queued] progress [::lyn::json::jint 0] message [::lyn::json::jstr "Waiting for worker..."]]
+        }
+        set obj [::lyn::json::from_dict $snap {id job_id progress updated_at expires_at}]
+        set od [::lyn::json::jval $obj]
+        if {[dict exists $snap result] && [dict get $snap result] ne ""} {
+            if {![catch {::lyn::json::parse [dict get $snap result]} pr]} { dict set od result $pr }
+        }
+        return [::lyn::json::jobj $od]
+    }
+
+    # @Auth
+    # @Server
+    proc get_project_metrics {{projectCode:string SFL}} { return [project_metrics_jval $projectCode] }
+}

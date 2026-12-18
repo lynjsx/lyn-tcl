@@ -1,0 +1,11 @@
+namespace eval ui {
+    # A box with a title around anything
+    proc Card {{title ""} {children ""}} {
+        return (
+            <section style="border:1px solid #e2e8f0;border-radius:12px;padding:16px;background:#fff">
+                {$title !== "" && <h3 style="margin:0 0 8px">{$title}</h3>}
+                {$children}
+            </section>
+        )
+    }
+}

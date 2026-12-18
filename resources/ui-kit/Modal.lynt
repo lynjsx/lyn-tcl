@@ -1,0 +1,18 @@
+namespace eval ui {
+    # A button that opens a dialog. Escape and the Close button close it.
+    proc Modal {label {title ""} {children ""}} {
+        set open [state false]
+        return (
+            <span onKeyDown={e => { if (e.key === "Escape") $open = false; }}>
+                <button type="button" onClick={() => $open = true}>{$label}</button>
+                <div role="dialog" aria-modal="true" aria-label={$title} hidden={!$open} style="position:fixed;inset:0;z-index:50;background:rgba(15,23,42,.45)">
+                    <div style="max-width:480px;margin:10vh auto;padding:20px;border-radius:12px;background:#fff">
+                        <h3 style="margin:0 0 8px">{$title}</h3>
+                        {$children}
+                        <button type="button" onClick={() => $open = false}>Close</button>
+                    </div>
+                </div>
+            </span>
+        )
+    }
+}

@@ -1,0 +1,21 @@
+# examples/site/ui/pages/index.lynt — Tea Shop Home Page
+namespace eval app::site::pages {
+    proc SiteIndex {} {
+        Page::title "Tea shop"
+        set query [state ""]
+
+        return (
+            <section>
+                <h1>Welcome</h1>
+                <p>Tea, and things to make it in.</p>
+                <input
+                    value={$query}
+                    placeholder="Search products"
+                    onInput={e => $query = e.target.value}
+                    onKeyDown={e => { if (e.key === "Enter") navigate("/products?q=" + encodeURIComponent($query || "")); }}
+                />
+                <button type="button" onClick={() => navigate("/products?q=" + encodeURIComponent($query || ""))}>Search</button>
+            </section>
+        )
+    }
+}

@@ -1,0 +1,27 @@
+# examples/site/ui/pages/products/index.lynt — Pure Static 0-Byte JS Product Catalog
+namespace eval app::site::pages {
+    proc SiteProductsIndex {{sort "name"} {q ""}} {
+        Page::title [expr {$q eq "" ? "Products" : "Products matching $q"}]
+        set items [prop [::app::site::catalog_list $sort $q]]
+        set sortBy [prop [jstr $sort]]
+        set filterQ [prop [jstr $q]]
+
+        return (
+            <section>
+                <h1>Products</h1>
+                <p class="controls">
+                    Sort: <a href="/products?sort=name">name</a> · <a href="/products?sort=price">price</a>
+                </p>
+                <ul class="products">
+                    {$items.map(it => (
+                        <li>
+                            <a href={"/products/" + it.sku}>{it.name}</a>
+                            <span> — {it.price}</span>
+                        </li>
+                    ))}
+                </ul>
+                <DeliveryQuote />
+            </section>
+        )
+    }
+}

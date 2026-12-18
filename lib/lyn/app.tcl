@@ -1,0 +1,365 @@
+# lib/lyn/app.tcl — Main Lyn-Tcl HTTP Application Orchestrator (H-01, H-02, H-05, full lifecycle)
+
+namespace eval ::lyn::app {
+    variable instances [dict create]
+    variable seq 0
+
+    proc new {{opts {}}} {
+        variable instances
+        variable seq
+        incr seq
+        set id "app_$seq"
+        set proj [expr {[dict exists $opts project] ? [dict get $opts project] : ""}]
+        set routes [expr {[dict exists $opts routes] ? [dict get $opts routes] : ($proj ne "" ? [dict get $proj routes] : [::lyn::routing::new_table])}]
+        set nav [expr {$proj ne "" ? [dict get [dict get $proj config] navigation] : "spa"}]
+        dict set routes navigationMode $nav
+        ::lyn::mesh::boot_from_env
+        set app [dict create \
+            id $id \
+            project $proj \
+            routes $routes \
+            middlewares [list] \
+            middlewareNames [list] \
+            applySecurityHeaders 1 \
+            hmr "" \
+            studio "" \
+            admin "" \
+            profiler "" \
+            rpcPath "/_lyn/rpc" \
+            runtimePath "/_lyn/lyn.js" \
+            cspNonce "" \
+            onProjectRefresh "" \
+        ]
+        dict set instances $id $app
+        # Run project bootstrap script if configured in lyn.json (`bootstrap` / `boot`)
+        if {$proj ne ""} {
+            set bf [expr {[dict exists $proj bootstrapFile] ? [dict get $proj bootstrapFile] : ""}]
+            set bp [expr {[dict exists $proj bootProc] ? [dict get $proj bootProc] : ""}]
+            if {$bf ne "" && [file isfile $bf]} {
+                uplevel #0 [list source $bf]
+                if {$bp ne "" && [info commands $bp] ne ""} {
+                    uplevel #0 [list $bp $id [dict get $proj rootDir]]
+                }
+            }
+        }
+        # A project whose boot procedure didn't load its .lynt files, or that has none
+        set cur [get $id]
+        set proj [dict get $cur project]
+        if {$proj ne "" && [dict size [dict get $proj compiledFiles]] == 0} {
+            ::lyn::project::refresh proj 1
+            set_field $id project $proj
+            set_routes $id [dict get $proj routes]
+        }
+        if {[dict exists $opts studioEnabled] && [dict get $opts studioEnabled]} {
+            enable_studio $id
+        }
+        if {[dict exists $opts adminEnabled] && [dict get $opts adminEnabled]} {
+            enable_admin $id
+        }
+        return $id
+    }
+
+    proc get {appId} {
+        variable instances
+        return [dict get $instances $appId]
+    }
+
+    proc set_field {appId key val} {
+        variable instances
+        set app [dict get $instances $appId]
+        dict set app $key $val
+        dict set instances $appId $app
+    }
+
+    proc routes {appId} {
+        variable instances
+        return [dict get $instances $appId routes]
+    }
+
+    proc set_routes {appId newRoutes} {
+        set_field $appId routes $newRoutes
+    }
+
+    proc use {appId mwCmd {name ""}} {
+        variable instances
+        set app [dict get $instances $appId]
+        set mws [dict get $app middlewares]
+        set names [dict get $app middlewareNames]
+        lappend mws $mwCmd
+        lappend names [expr {$name ne "" ? $name : [lindex $mwCmd 0]}]
+        dict set app middlewares $mws
+        dict set app middlewareNames $names
+        dict set instances $appId $app
+        return $appId
+    }
+
+    proc without_security_headers {appId} {
+        set_field $appId applySecurityHeaders 0
+        return $appId
+    }
+
+    # H-01/H-02: Refuse hot() in production
+    proc hot {appId} {
+        if {[::lyn::env::is_production]} {
+            return -code error -errorcode {LYN_PROD_GUARD} "App.hot() cannot be enabled in production (H-01)"
+        }
+        set app [get $appId]
+        set proj [dict get $app project]
+        if {$proj eq ""} {
+            return -code error "App.hot() requires a LynProject"
+        }
+        set_field $appId hmr [::lyn::dev::hmr_new $proj]
+        ::lyn::component::configure -debug 1
+        ::lyn::rpc::configure -debug 1
+        return $appId
+    }
+
+    # H-01/H-02: Refuse Studio in production
+    proc enable_studio {appId {opts {}}} {
+        if {[::lyn::env::is_production]} {
+            return -code error -errorcode {LYN_PROD_GUARD} "App.enableStudio() cannot be enabled in production (H-01)"
+        }
+        set app [get $appId]
+        set proj [dict get $app project]
+        set cacheDir [expr {$proj ne "" ? [dict get $proj cacheDir] : ""}]
+        set prof [::lyn::dev::profiler_new $cacheDir]
+        set_field $appId profiler $prof
+        set allowedHosts [expr {[dict exists $opts allowedHosts] ? [dict get $opts allowedHosts] : [list]}]
+        set guardCmd [expr {[dict exists $opts guard] ? [dict get $opts guard] : ""}]
+        set adminObj [dict get $app admin]
+        set adminPref [expr {$adminObj ne "" ? [dict get $adminObj prefix] : ""}]
+        set st [::lyn::studio::new $appId $prof $allowedHosts $guardCmd $adminPref]
+        set_field $appId studio $st
+        return $appId
+    }
+
+    # Fail-closed Admin Console in production unless guarded/requireLogin
+    proc enable_admin {appId {cfg {}}} {
+        set app [get $appId]
+        if {![dict exists $cfg studioUrl] && [dict get $app studio] ne ""} {
+            dict set cfg studioUrl "/_lyn/studio"
+        }
+        set adm [::lyn::admin::new $appId $cfg]
+        set_field $appId admin $adm
+        if {[dict get $app studio] ne ""} {
+            set st [dict get $app studio]
+            dict set st adminPrefix [dict get $adm prefix]
+            set_field $appId studio $st
+        }
+        return $appId
+    }
+
+    # One request. Everything that belongs to it (user, session, page, query log, an open
+    # transaction) is cleared before it starts and again after it ends.
+    proc handle {appId req} {
+        _reset_request_state
+        set grant [::lyn::permissions::grant_state]
+        set rc [catch {_handle $appId $req} res opts]
+        _reset_request_state
+        ::lyn::permissions::grant_state $grant
+        return -options $opts $res
+    }
+
+    proc _reset_request_state {} {
+        variable _captured_queries [list]
+        variable _route_meta [list app ""]
+        ::lyn::auth::begin_request
+        ::lyn::mesh::begin_request
+        ::lyn::session::finish
+        ::lyn::page::begin_request "/" "localhost"
+        set ::lyn::http::forwarded_https 0
+        ::lyn::db::set_query_listener ""
+        ::lyn::db::rollback_open
+    }
+
+    variable log_errors 1
+
+    proc _log_error {req msg info {status 500}} {
+        variable log_errors
+        if {!$log_errors} { return }
+        set line "[::lyn::util::datetime_iso] $status [dict get $req method] [dict get $req path]: $msg"
+        # Tcl's trace repeats arguments (passwords too), so production logs leave it out
+        if {$info ne "" && ![::lyn::env::is_production]} { append line "\n$info" }
+        catch {puts stderr $line}
+    }
+
+    proc _handle {appId req} {
+        set startMs [clock milliseconds]
+        if {[::lyn::mesh::is_node]} { return [::lyn::mesh::serve_node $req] }
+        ::lyn::session::start $req
+        ::lyn::auth::authenticate_from_request $req
+
+        set app [get $appId]
+        set path [dict get $req path]
+
+        # 1. Pre-middleware dev intercepts on raw socket peer IP (H-01)
+        set st [dict get $app studio]
+        if {$st ne "" && ($path eq "/_lyn/studio" || [string match "/_lyn/studio/*" $path])} {
+            if {[catch {::lyn::studio::handle $st $req} res opts]} { set res [_error_response $res $opts $req] }
+            return [::lyn::session::apply_pending_cookie $res]
+        }
+        set hmr [dict get $app hmr]
+        if {$hmr ne "" && $path eq "/_lyn/hmr"} {
+            if {$st ne ""} {
+                set ref [::lyn::studio::refuse_request $st $req]
+                if {$ref ne ""} { return $ref }
+            } else {
+                if {[::lyn::env::is_production] || [::lyn::http::not_this_computer $req] ne "" || [::lyn::http::is_cross_site $req]} {
+                    return [::lyn::http::response_text "Forbidden" 403]
+                }
+            }
+            return [::lyn::dev::hmr_response $hmr $req]
+        }
+
+        # Capture SQL queries for Profiler / ErrorPage
+        set prof [dict get $app profiler]
+        set ::lyn::app::_captured_queries [list]
+        if {$prof ne "" || $hmr ne ""} {
+            ::lyn::db::set_query_listener ::lyn::app::_record_query
+        }
+
+        set ::lyn::app::_route_meta [list "app" $path]
+        set errMsg ""
+        set rc [catch {
+            ::lyn::middleware::run $req [dict get $app middlewares] [list ::lyn::app::_dispatch_core $appId]
+        } res opts]
+        ::lyn::db::set_query_listener ""
+
+        if {$rc != 0 && [lindex [dict get $opts -errorcode] 0] eq "LYN_HTTP"} {
+            set res [_error_response $res $opts $req]
+        } elseif {$rc != 0} {
+            set errMsg $res
+            _log_error $req $res [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
+            if {$hmr ne "" && ![::lyn::env::is_production]} {
+                set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries]
+            } else {
+                if {[::lyn::http::expects_json $req]} {
+                    set res [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Internal Server Error"]] 500]
+                } else {
+                    set res [::lyn::http::response_html "<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>" 500 [list [list "Cache-Control" "no-store"]]]
+                }
+            }
+        }
+
+        set res [::lyn::session::apply_pending_cookie $res]
+        if {[dict get $app applySecurityHeaders]} {
+            set hasCustom [expr {[lsearch -exact [dict get $app middlewareNames] "::lyn::middleware::security_headers_mw"] >= 0}]
+            if {!$hasCustom} {
+                if {$::lyn::http::forwarded_https} { dict set req isSecure 1 }
+                set res [::lyn::middleware::apply_security_headers $res $req]
+            }
+        }
+
+        if {$prof ne "" && ![string match "/_lyn/lyn.js*" $path] && $path ne "/_lyn/hmr"} {
+            set dur [expr {[clock milliseconds] - $startMs}]
+            ::lyn::dev::profiler_record $prof $req $res $dur [lindex $::lyn::app::_route_meta 0] [lindex $::lyn::app::_route_meta 1] $::lyn::app::_captured_queries $errMsg
+        }
+        return $res
+    }
+
+    # The answer to ::lyn::throw_http 422 "…", or to an unexpected error, whose text goes to the log only
+    proc _error_response {msg opts req} {
+        set code [dict get $opts -errorcode]
+        if {[lindex $code 0] eq "LYN_HTTP"} {
+            set status [lindex $code 1]
+        } else {
+            _log_error $req $msg [dict get $opts -errorinfo]
+            set status 500
+            set msg "Internal Server Error"
+        }
+        if {[::lyn::http::expects_json $req]} {
+            return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]] $status]
+        }
+        return [::lyn::http::response_html "<!doctype html><html><body><h1>$status [::lyn::html::escape $msg]</h1></body></html>" $status {{Cache-Control no-store}}]
+    }
+
+    proc _record_query {qEntry} {
+        lappend ::lyn::app::_captured_queries $qEntry
+    }
+
+    proc _dispatch_core {appId req} {
+        set app [get $appId]
+        set path [dict get $req path]
+        set meth [dict get $req method]
+
+        # 1. RPC (`POST /_lyn/rpc`)
+        if {$path eq [dict get $app rpcPath]} {
+            set ::lyn::app::_route_meta [list "rpc" "ServerRegistry"]
+            return [::lyn::rpc::handle $req]
+        }
+
+        # 2. Application Admin Console (`/_lyn/admin*`)
+        set adm [dict get $app admin]
+        if {$adm ne ""} {
+            set ap [dict get $adm prefix]
+            if {$path eq $ap || [string match "${ap}/*" $path]} {
+                set ::lyn::app::_route_meta [list "admin" "AdminPanel"]
+                return [::lyn::admin::handle $adm $req]
+            }
+        }
+
+        # 3. Realtime Live Hub (`GET /_lyn/live`)
+        if {$path eq "/_lyn/live"} {
+            set ::lyn::app::_route_meta [list "live" "Live"]
+            return [::lyn::live::handle $req]
+        }
+
+        # 4. Embedded Browser Runtime (`GET /_lyn/lyn.js`)
+        if {$path eq [dict get $app runtimePath]} {
+            set ::lyn::app::_route_meta [list "runtime" "BrowserRuntime"]
+            return [::lyn::browser_runtime::handle_request $req]
+        }
+
+        # 4b. Static files from `public/` (H-10 hardened)
+        set proj [dict get $app project]
+        if {($meth eq "GET" || $meth eq "HEAD") && $proj ne "" && [dict get $proj publicDir] ne ""} {
+            set sres [::lyn::server::serve_static_file $path [dict get $proj publicDir] [expr {$meth eq "HEAD"}]]
+            if {$sres ne ""} {
+                set ::lyn::app::_route_meta [list "static" $path]
+                return $sres
+            }
+        }
+
+        # 5. Dev HMR incremental refresh
+        set compileHdr ""
+        if {[dict get $app hmr] ne "" && $proj ne ""} {
+            foreach {cnt ms} [::lyn::project::refresh proj 0] {}
+            set_field $appId project $proj
+            if {$cnt > 0} {
+                set_field $appId routes [dict get $proj routes]
+                set cb [dict get $app onProjectRefresh]
+                if {$cb ne ""} { uplevel #0 $cb }
+            }
+            set compileHdr "lyn-compile;dur=${ms}.00;desc=\"$cnt file(s)\""
+        }
+
+        set tbl [routes $appId]
+        # 6. Endpoints first, then Pages
+        foreach {matched epRes} [::lyn::routing::handle_endpoint $tbl $req] {}
+        if {$matched} {
+            set ::lyn::app::_route_meta [list "endpoint" $path]
+            return $epRes
+        }
+
+        set ::lyn::app::_route_meta [list "page" $path]
+        set t0 [clock milliseconds]
+        set hmrP [expr {[dict get $app hmr] ne "" ? "/_lyn/hmr" : ""}]
+        set pageRes [::lyn::routing::handle_page $tbl $req $hmrP [dict get $app rpcPath] [dict get $app cspNonce]]
+        if {$compileHdr ne ""} {
+            set rMs [expr {[clock milliseconds] - $t0}]
+            set pageRes [::lyn::http::set_header $pageRes "Server-Timing" "${compileHdr}, lyn-render;dur=${rMs}.00"]
+        }
+        return $pageRes
+    }
+
+    proc serve {appId {host "127.0.0.1"} {port 8080} {blocking 1}} {
+        set app [get $appId]
+        set proj [dict get $app project]
+        set pub [expr {$proj ne "" ? [dict get $proj publicDir] : ""}]
+        set srv [::lyn::server::start $host $port [list ::lyn::app::handle $appId] $pub]
+        if {$blocking} {
+            vwait ::lyn::server::_forever
+        }
+        return $srv
+    }
+}

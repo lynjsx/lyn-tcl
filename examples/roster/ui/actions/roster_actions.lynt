@@ -1,0 +1,276 @@
+# Server functions of ShiftGrid. The database, the scheduler and what they share is in bootstrap.tcl.
+namespace eval app::roster {
+    # @Auth
+    # @Server
+    proc list_week_roster {{week:string ""}} { return [list_week_roster_jval $week] }
+
+    # @Auth
+    # @Server
+    proc preview_shift_conflicts {{employeeId ""} {workDate:string ""} {startTime:string "09:00"} {endTime:string "17:00"} {breakMins:int 30} {shiftId:int 0}} {
+        set res [_check_conflicts $employeeId $workDate $startTime $endTime $breakMins $shiftId]
+        set bArr [list]; foreach b [dict get $res blockers] { lappend bArr [::lyn::json::jstr $b] }
+        set wArr [list]; foreach w [dict get $res warnings] { lappend wArr [::lyn::json::jstr $w] }
+        return [::lyn::json::jobj [dict create \
+            ok [::lyn::json::jbool [dict get $res ok]] blockers [::lyn::json::jarr $bArr] warnings [::lyn::json::jarr $wArr] \
+            projectedHours [::lyn::json::jdouble [dict get $res projectedHours]] overtimeHours [::lyn::json::jdouble [dict get $res overtimeHours]]]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc save_shift {shiftId:int workDate:string startTime:string endTime:string {breakMins:int 30} {departmentId:int 1} {employee ""} {roleLabel:string General} {status:string draft} {notes:string ""}} {
+        set empId [expr {$employee eq "" || $employee eq "0" ? "" : [::lyn::util::as_int $employee]}]
+        set roleLbl [string trim $roleLabel]
+        if {$roleLbl eq ""} { set roleLbl "General" }
+        if {$status ni {draft published}} { set status draft }
+        if {$empId ne ""} {
+            set chk [_check_conflicts $empId $workDate $startTime $endTime $breakMins $shiftId]
+            if {![dict get $chk ok]} {
+                return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr [join [dict get $chk blockers] " "]]]
+            }
+        }
+        set data [dict create work_date $workDate start_time $startTime end_time $endTime break_mins $breakMins department_id $departmentId employee_id $empId role_label $roleLbl status $status notes $notes]
+        if {$shiftId > 0} {
+            _upd shifts $data [dict create id $shiftId]
+            _log_audit "shift.updated" "Updated shift #${shiftId} on ${workDate} (${startTime}–${endTime})"
+        } else {
+            set shiftId [_ins shifts $data]
+            _log_audit "shift.created" "Created shift #${shiftId} on ${workDate} (${startTime}–${endTime})"
+        }
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] id [::lyn::json::jint $shiftId]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc delete_shift {shiftId:int} {
+        _del shifts [dict create id $shiftId]
+        _log_audit "shift.deleted" "Deleted shift #${shiftId}"
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1]]
+    }
+
+    # @Auth
+    # @Server
+    proc claim_open_shift {shiftId:int} {
+        set u [current_persona]
+        set sh [_q1 {SELECT * FROM shifts WHERE id = ?} [list $shiftId]]
+        if {$sh eq "" || [dict get $sh employee_id] ne ""} {
+            return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Shift is no longer open."]]
+        }
+        set chk [_check_conflicts [dict get $u id] [dict get $sh work_date] [dict get $sh start_time] [dict get $sh end_time] [::lyn::util::as_int [dict get $sh break_mins]] $shiftId]
+        if {![dict get $chk ok]} {
+            return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr [join [dict get $chk blockers] " "]]]
+        }
+        _upd shifts [dict create employee_id [dict get $u id]] [dict create id $shiftId]
+        _log_audit "shift.claimed" "[dict get $u name] claimed open shift #${shiftId} on [dict get $sh work_date]"
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc publish_week {{week:string ""}} {
+        set mon [_monday_of $week]; set sun [_add_days $mon 6]
+        set cnt [_scalar {SELECT COUNT(*) FROM shifts WHERE status = 'draft' AND work_date >= ? AND work_date <= ?} [list $mon $sun] 0]
+        ::lyn::db::execute {UPDATE shifts SET status = 'published' WHERE status = 'draft' AND work_date >= ? AND work_date <= ?} [list $mon $sun]
+        _log_audit "week.published" "Published ${cnt} draft shift(s) for week ${mon}"
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] published [::lyn::json::jint $cnt]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc copy_previous_week {{week:string ""}} {
+        set mon [_monday_of $week]; set prevMon [_add_days $mon -7]; set prevSun [_add_days $prevMon 6]
+        set copied 0
+        foreach s [::lyn::db::query {SELECT * FROM shifts WHERE work_date >= ? AND work_date <= ?} [list $prevMon $prevSun]] {
+            _ins shifts [dict create \
+                work_date [_add_days [dict get $s work_date] 7] start_time [dict get $s start_time] end_time [dict get $s end_time] \
+                break_mins [dict get $s break_mins] department_id [dict get $s department_id] \
+                employee_id [dict get $s employee_id] role_label [dict get $s role_label] status draft notes [dict get $s notes]]
+            incr copied
+        }
+        _log_audit "week.copied" "Copied ${copied} shifts from ${prevMon} into ${mon} as draft"
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] copied [::lyn::json::jint $copied]]
+    }
+
+    # @Auth
+    # @Server
+    proc list_requests {} { return [list_requests_jval] }
+
+    # @Auth
+    # @Server
+    proc create_swap_request {shiftId:int {target ""} {reason:string ""}} {
+        set u [current_persona]
+        set tgtId [expr {$target eq "" || $target eq "0" ? "" : [::lyn::util::as_int $target]}]
+        set reason [string trim $reason]
+        if {$shiftId <= 0} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Select a shift to swap."]] }
+        if {![_is_manager] && [_q1 {SELECT id FROM shifts WHERE id = ? AND employee_id = ?} [list $shiftId [dict get $u id]]] eq ""} {
+            return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "You can only swap your own shifts."]]
+        }
+        set id [_ins swap_requests [dict create shift_id $shiftId requester_id [dict get $u id] target_employee_id $tgtId status pending reason $reason reviewed_by "" created_at [::lyn::util::datetime_iso]]]
+        _log_audit "swap.requested" "[dict get $u name] requested swap for shift #${shiftId}"
+        ::lyn::live::publish approvals
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] id [::lyn::json::jint $id]]
+    }
+
+    # @Auth
+    # @Server
+    proc create_time_off {startDate:string {endDate:string ""} {kind:string pto} {reason:string ""}} {
+        set u [current_persona]
+        set reason [string trim $reason]
+        if {$startDate eq ""} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Start date required."]] }
+        if {$endDate eq ""} { set endDate $startDate }
+        set id [_ins time_off [dict create employee_id [dict get $u id] start_date $startDate end_date $endDate kind $kind status pending reason $reason reviewed_by "" created_at [::lyn::util::datetime_iso]]]
+        _log_audit "timeoff.requested" "[dict get $u name] requested ${kind} (${startDate}..${endDate})"
+        ::lyn::live::publish approvals
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] id [::lyn::json::jint $id]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc review_swap {requestId:int decision:string} {
+        set u [current_persona]
+        if {$decision ni {approved rejected}} { set decision rejected }
+        set sr [_q1 {SELECT * FROM swap_requests WHERE id = ?} [list $requestId]]
+        if {$sr eq ""} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Swap request not found."]] }
+        _upd swap_requests [dict create status $decision reviewed_by [dict get $u id]] [dict create id $requestId]
+        if {$decision eq "approved" && [dict get $sr target_employee_id] ne ""} {
+            _upd shifts [dict create employee_id [dict get $sr target_employee_id]] [dict create id [dict get $sr shift_id]]
+        }
+        _log_audit "swap.${decision}" "[dict get $u name] ${decision} swap request #${requestId}"
+        ::lyn::live::publish approvals; ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc review_time_off {requestId:int decision:string} {
+        set u [current_persona]
+        if {$decision ni {approved rejected}} { set decision rejected }
+        _upd time_off [dict create status $decision reviewed_by [dict get $u id]] [dict create id $requestId]
+        _log_audit "timeoff.${decision}" "[dict get $u name] ${decision} time-off request #${requestId}"
+        ::lyn::live::publish approvals; ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1]]
+    }
+
+    # @Auth
+    # @Server
+    proc list_staff_directory {} { return [list_staff_jval] }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc save_employee {employeeId:int name:string email:string {role:string staff} {title:string Staff} {departmentId:int 1} {rate:float 35} {maxHours:float 40} {skills:string ""}} {
+        set name [string trim $name]
+        set email [string tolower [string trim $email]]
+        set title [string trim $title]
+        set rate [::lyn::util::as_double $rate 35.0]
+        set maxh [::lyn::util::as_double $maxHours 40.0]
+        set skills [string trim $skills]
+        if {$name eq "" || $email eq ""} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Name and email are required."]] }
+        if {$role ni {manager supervisor staff}} { set role staff }
+        if {$employeeId > 0} {
+            _upd employees [dict create name $name email $email role $role title $title department_id $departmentId hourly_rate $rate max_hours_week $maxh skills $skills] [dict create id $employeeId]
+            _log_audit "employee.updated" "Updated employee ${name} (${role})"
+        } else {
+            set employeeId [_ins employees [dict create name $name email $email password_hash [::lyn::auth::hash "demo1234"] role $role title $title department_id $departmentId hourly_rate $rate max_hours_week $maxh skills $skills active 1]]
+            _log_audit "employee.created" "Added employee ${name} (${title})"
+        }
+        ::lyn::live::publish roster
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] id [::lyn::json::jint $employeeId]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc toggle_employee_active {employeeId:int} {
+        set e [_q1 {SELECT * FROM employees WHERE id = ?} [list $employeeId]]
+        if {$e eq ""} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Employee not found."]] }
+        if {$employeeId == [dict get [current_persona] id]} { return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "You can't deactivate your own account."]] }
+        set next [expr {[dict get $e active] ? 0 : 1}]
+        _upd employees [dict create active $next] [dict create id $employeeId]
+        _log_audit "employee.status" "Set [dict get $e name] active=${next}"
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] active [::lyn::json::jbool $next]]
+    }
+
+    # @Auth
+    # @Server
+    proc get_analytics {{week:string ""}} { return [get_analytics_jval $week] }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc dispatch_auto_schedule {{week:string ""}} {
+        set u [current_persona]; set mon [_monday_of $week]
+        set jid [::lyn::queue::dispatch auto_schedule_week [dict create week $mon] default 0 [dict get $u id]]
+        ::lyn::queue::work default 1
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] jobId [::lyn::json::jint $jid] url [::lyn::json::jstr "/jobs/${jid}"]]
+    }
+
+    # @Auth("manage_roster")
+    # @Server
+    proc dispatch_payroll_export {{week:string ""}} {
+        set u [current_persona]; set mon [_monday_of $week]
+        set jid [::lyn::queue::dispatch export_payroll_csv [dict create week $mon] default 0 [dict get $u id]]
+        ::lyn::queue::work default 1
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] jobId [::lyn::json::jint $jid] url [::lyn::json::jstr "/jobs/${jid}"]]
+    }
+
+    # @Auth
+    # @Server
+    proc process_queued_jobs {} {
+        set ran [::lyn::queue::work default 5]
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] processed [::lyn::json::jint $ran]]
+    }
+
+    # @Auth
+    # @Server
+    proc job_progress {jobId:int} {
+        set u [current_persona]
+        if {$u eq "" || ![::lyn::queue::is_owner $jobId $u]} { ::lyn::throw_http 404 "Job not found" }
+        set snap [::lyn::queue::job_progress $jobId]
+        if {$snap eq ""} { ::lyn::throw_http 404 "Job not found" }
+        set dlUrl ""; set details [list]
+        if {[dict exists $snap result] && [dict get $snap result] ne ""} {
+            if {![catch {::lyn::json::parse_plain [dict get $snap result]} pr]} {
+                if {[dict exists $pr downloadUrl]} { set dlUrl [dict get $pr downloadUrl] }
+                if {[dict exists $pr details]} { foreach d [dict get $pr details] { lappend details [::lyn::json::jstr $d] } }
+            }
+        }
+        return [::lyn::json::jobj [dict create \
+            id [::lyn::json::jint $jobId] name [::lyn::json::jstr [expr {[dict exists $snap name] ? [dict get $snap name] : "job"}]] \
+            status [::lyn::json::jstr [dict get $snap status]] progress [::lyn::json::jint [dict get $snap progress]] \
+            message [::lyn::json::jstr [dict get $snap message]] details [::lyn::json::jarr $details] \
+            downloadUrl [::lyn::json::jstr $dlUrl]]]
+    }
+
+    # @Server
+    proc switch_persona {employeeId:int} {
+        if {![demo_login]} { ::lyn::throw_http 403 "Sign in with your password" }
+        set e [_q1 {SELECT * FROM employees WHERE id = ? AND active = 1} [list $employeeId]]
+        if {$e eq ""} { return [::lyn::json::obj ok [::lyn::json::jbool 0]] }
+        ::lyn::auth::login $e
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] user [_emp_to_jval [_public_emp $e]]]
+    }
+
+    # @RateLimit(20, 60)
+    # @Server
+    proc sign_in_employee {email:string password:string} {
+        set email [string tolower [string trim $email]]
+        set e [_q1 {SELECT * FROM employees WHERE email = ? AND active = 1} [list $email]]
+        if {$e eq "" || ![::lyn::auth::verify $password [dict get $e password_hash]]} {
+            return [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Invalid email or password."]]
+        }
+        ::lyn::auth::login $e
+        return [::lyn::json::obj ok [::lyn::json::jbool 1] user [_emp_to_jval [_public_emp $e]]]
+    }
+
+    # @Server
+    proc sign_out_employee {} {
+        ::lyn::auth::logout
+        return [::lyn::json::obj ok [::lyn::json::jbool 1]]
+    }
+
+    # @Auth
+    # @Server
+    proc pending_approvals_count {} { return [::lyn::json::jint [_pending_count]] }
+}

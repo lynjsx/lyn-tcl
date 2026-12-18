@@ -1,0 +1,35 @@
+# lib/lyn/lyn.tcl — Master Lyn-Tcl Framework Loader
+
+set _lyn_dir [file dirname [info script]]
+foreach _mod {
+    core.tcl
+    json.tcl
+    crypto.tcl
+    env.tcl
+    http.tcl
+    middleware.tcl
+    db.tcl
+    auth.tcl
+    permissions.tcl
+    validation.tcl
+    batteries.tcl
+    runtime.tcl
+    js.tcl
+    jsx.tcl
+    flow.tcl
+    ssr.tcl
+    compiler.tcl
+    routing.tcl
+    rpc.tcl
+    project.tcl
+    dev.tcl
+    studio.tcl
+    admin.tcl
+    server.tcl
+    app.tcl
+    testing.tcl
+} {
+    source [file join $_lyn_dir $_mod]
+}
+
+unset _lyn_dir _mod

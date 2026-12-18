@@ -1,0 +1,5 @@
+.lyn-cache/
+examples/*/data/
+*.sqlite*
+.env
+node_modules/

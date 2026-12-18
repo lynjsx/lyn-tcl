@@ -1,0 +1,427 @@
+# Server functions of BayaniCoop. The database and the loan arithmetic are in bootstrap.tcl.
+namespace eval app::coop {
+    # @Auth
+    # @Server
+    proc coopState {} { return [full_state_jval] }
+
+    # @RateLimit(20, 60)
+    # @Server
+    proc signIn {email:string password:string} {
+        set email [string tolower [string trim $email]]
+        set r [_q1 {SELECT * FROM members WHERE email = ?} [list $email]]
+        if {$r eq "" || ![::lyn::auth::verify $password [dict get $r password_hash]]} { return [_err "Invalid cooperative credentials."] }
+        ::lyn::auth::login $r
+        return [_ok [list redirect [::lyn::json::jstr [expr {[dict get $r status] eq "active" ? "/" : "/pending"}]] member [_member_to_jval [_public_member $r]]]]
+    }
+
+    # @RateLimit(10, 60)
+    # @Server
+    proc signUp {name:string email:string password:string {shareCapital:float 5000}} {
+        set name [string trim $name]; set email [string tolower [string trim $email]]
+        if {$name eq "" || $email eq ""} { return [_err "Full name and email are required."] }
+        if {[string length $password] < 4} { return [_err "The password needs at least 4 characters."] }
+        if {$shareCapital < 0 || $shareCapital > 1000000} { return [_err "Initial share capital is between PHP 0 and 1,000,000."] }
+        if {[_q1 {SELECT id FROM members WHERE email = ?} [list $email]] ne ""} { return [_err "Email already registered."] }
+        set code "BC-[expr {[_cnt members] + 1001}]"
+        set mid [_ins members [dict create \
+            member_code $code name $name email $email password_hash [::lyn::auth::hash $password] status pending \
+            is_employee 0 is_director 0 employee_role "" board_role "" share_capital $shareCapital \
+            regular_savings 0.0 time_deposit 0.0 reward_points 0 joined_at [::lyn::util::datetime_iso]]]
+        ::lyn::auth::login [dict create id $mid name $name]
+        _log_audit "member.applied" "${name} (${code}) submitted membership application"
+        return [_ok [list redirect [::lyn::json::jstr "/pending"] id [::lyn::json::jint $mid]]]
+    }
+
+    # @Server
+    proc signOut {} { ::lyn::auth::logout; return [::lyn::json::jstr "/login"] }
+
+    # @Server
+    proc switchDemo {email:string} {
+        if {![demo_login]} { ::lyn::throw_http 403 "Sign in with your password" }
+        set email [string tolower [string trim $email]]
+        set r [_q1 {SELECT * FROM members WHERE email = ?} [list $email]]
+        if {$r eq ""} { return [::lyn::json::jstr "/login"] }
+        ::lyn::auth::login $r
+        return [::lyn::json::jstr [expr {[dict get $r status] eq "active" ? "/" : "/pending"}]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc savingsDeposit {account:string amount:float} {
+        set m [current_member]
+        if {$amount <= 0.0} { return [_err "Amount must be greater than zero."] }
+        if {$account ni {share_capital regular_savings time_deposit}} { return [_err "Invalid account type."] }
+        set cur [expr {double([_scalar "SELECT $account FROM members WHERE id = ?" [list [dict get $m id]] 0.0])}]
+        set nxt [expr {round(($cur + $amount) * 100.0) / 100.0}]
+        _upd members [dict create $account $nxt] [dict create id [dict get $m id]]
+        _ins savings_txns [dict create member_id [dict get $m id] account_type $account kind deposit amount $amount balance_after $nxt reference "DEP-[clock seconds]" created_at [::lyn::util::datetime_iso]]
+        _log_audit "savings.deposit" "[dict get $m name] deposited PHP ${amount} to ${account}"
+        return [_ok [list balance [::lyn::json::jdouble $nxt]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc savingsWithdraw {account:string amount:float} {
+        set m [current_member]
+        if {$amount <= 0.0} { return [_err "Amount must be positive."] }
+        if {$account eq "share_capital"} { return [_err "Share capital (CBU) cannot be withdrawn directly."] }
+        if {$account ni {regular_savings time_deposit}} { return [_err "Invalid account type."] }
+        set cur [expr {double([_scalar "SELECT $account FROM members WHERE id = ?" [list [dict get $m id]] 0.0])}]
+        if {$amount > $cur} { return [_err "Insufficient balance."] }
+        set nxt [expr {round(($cur - $amount) * 100.0) / 100.0}]
+        _upd members [dict create $account $nxt] [dict create id [dict get $m id]]
+        _ins savings_txns [dict create member_id [dict get $m id] account_type $account kind withdraw amount $amount balance_after $nxt reference "WDR-[clock seconds]" created_at [::lyn::util::datetime_iso]]
+        _log_audit "savings.withdraw" "[dict get $m name] withdrew PHP ${amount} from ${account}"
+        return [_ok [list balance [::lyn::json::jdouble $nxt]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc savingsTransfer {from:string to:string amount:float} {
+        set m [current_member]
+        if {$amount <= 0.0 || $from eq $to} { return [_err "Select distinct accounts and a positive amount."] }
+        if {$from ni {regular_savings time_deposit} || $to ni {share_capital regular_savings time_deposit}} { return [_err "Transfer not permitted."] }
+        set src [expr {double([_scalar "SELECT $from FROM members WHERE id = ?" [list [dict get $m id]] 0.0])}]
+        if {$amount > $src} { return [_err "Insufficient balance in source account."] }
+        set dst [expr {double([_scalar "SELECT $to FROM members WHERE id = ?" [list [dict get $m id]] 0.0])}]
+        set newSrc [expr {round(($src - $amount) * 100.0) / 100.0}]; set newDst [expr {round(($dst + $amount) * 100.0) / 100.0}]
+        _upd members [dict create $from $newSrc $to $newDst] [dict create id [dict get $m id]]
+        _ins savings_txns [dict create member_id [dict get $m id] account_type $to kind transfer amount $amount balance_after $newDst reference "TRF-${from}-to-${to}" created_at [::lyn::util::datetime_iso]]
+        _log_audit "savings.transfer" "[dict get $m name] transferred PHP ${amount} from ${from} to ${to}"
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc savingsPostDividends {{rate:float 6.5}} {
+        if {$rate <= 0.0 || $rate > 25.0} { return [_err "Dividend rate must be between 0.1% and 25%."] }
+        set totalPosted 0.0
+        foreach m [::lyn::db::query {SELECT * FROM members WHERE status = 'active'}] {
+            set div [expr {round(double([dict get $m share_capital]) * ($rate / 100.0) * 100.0) / 100.0}]
+            if {$div <= 0.0} { continue }
+            set nxt [expr {round((double([dict get $m regular_savings]) + $div) * 100.0) / 100.0}]
+            _upd members [dict create regular_savings $nxt] [dict create id [dict get $m id]]
+            _ins savings_txns [dict create member_id [dict get $m id] account_type regular_savings kind dividend amount $div balance_after $nxt reference "DIV-${rate}%" created_at [::lyn::util::datetime_iso]]
+            set totalPosted [expr {$totalPosted + $div}]
+        }
+        _log_audit "savings.dividends" "Posted ${rate}% CBU dividend (total PHP [format %.2f $totalPosted])"
+        return [_ok [list totalPosted [::lyn::json::jdouble [expr {round($totalPosted * 100.0) / 100.0}]]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc loansQuote {configId:int principal:float {termMonths:int 12}} {
+        set cfg [_q1 {SELECT * FROM loan_configs WHERE id = ?} [list $configId]]
+        if {$cfg eq ""} { return [_err "Loan configuration not found."] }
+        return [_quote_to_jval [_calc_quote $cfg $principal $termMonths]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc loansApply {configId:int principal:float termMonths:int purpose:string {comakerId:int 0}} {
+        set m [current_member]
+        set purpose [string trim $purpose]
+        set cfg [_q1 {SELECT * FROM loan_configs WHERE id = ?} [list $configId]]
+        if {$cfg eq ""} { return [_err "Loan config not found."] }
+        if {$principal < [dict get $cfg min_amount] || $principal > [dict get $cfg max_amount]} {
+            return [_err "Principal outside allowed range."]
+        }
+        set q [_calc_quote $cfg $principal $termMonths]
+        set num "LN-2026-[format %03d [expr {[_cnt loans] + 1}]]"
+        set st [expr {$comakerId > 0 ? "pending_comakers" : "pending_staff"}]
+        set lid [_ins loans [dict create \
+            loan_number $num member_id [dict get $m id] config_id $configId principal $principal \
+            term_months $termMonths annual_rate [dict get $cfg annual_rate] method [dict get $cfg method] \
+            monthly_payment [dict get $q monthlyPayment] total_payable [dict get $q totalPayable] \
+            balance [dict get $q totalPayable] purpose $purpose product_id "" delivery_status "" status $st created_at [::lyn::util::datetime_iso]]]
+        if {$comakerId > 0 && $comakerId != [dict get $m id]} {
+            _ins comaker_requests [dict create loan_id $lid borrower_id [dict get $m id] comaker_id $comakerId guaranteed_amount [expr {round(($principal * 0.5) * 100.0) / 100.0}] status pending note $purpose created_at [::lyn::util::datetime_iso]]
+        }
+        _log_audit "loan.applied" "[dict get $m name] applied for ${num} (PHP ${principal})"
+        return [_ok [list id [::lyn::json::jint $lid] loanNumber [::lyn::json::jstr $num]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc loansRepay {loanId:int {amount:float 0}} {
+        set m [current_member]
+        set l [_q1 {SELECT * FROM loans WHERE id = ?} [list $loanId]]
+        if {$l eq "" || [dict get $l status] ne "active"} { return [_err "Active loan not found."] }
+        if {[dict get $l member_id] != [dict get $m id] && ![_is_staff $m]} { return [_err "Not authorized to pay this loan."] }
+        if {$amount <= 0.0} { set amount [expr {double([dict get $l monthly_payment])}] }
+        set nxt [expr {double([dict get $l balance]) - $amount}]
+        if {$nxt < 0.01} { set nxt 0.0 }
+        set newStatus [expr {$nxt <= 0.0 ? "paid" : "active"}]
+        _upd loans [dict create balance [expr {round($nxt * 100.0) / 100.0}] status $newStatus] [dict create id $loanId]
+        _log_audit "loan.repaid" "[dict get $m name] paid PHP ${amount} toward [dict get $l loan_number]"
+        return [_ok [list balance [::lyn::json::jdouble [expr {round($nxt * 100.0) / 100.0}]] status [::lyn::json::jstr $newStatus]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc loansCoMakerDecision {requestId:int decision:string} {
+        set m [current_member]
+        set cr [_q1 {SELECT * FROM comaker_requests WHERE id = ? AND comaker_id = ?} [list $requestId [dict get $m id]]]
+        if {$cr eq ""} { return [_err "Co-maker invitation not found."] }
+        if {[dict get $cr status] ne "pending"} { return [_err "Already responded."] }
+        set st [expr {$decision in {accept accepted} ? "accepted" : "declined"}]
+        _upd comaker_requests [dict create status $st] [dict create id $requestId]
+        if {$st eq "accepted"} {
+            set rem [_scalar {SELECT COUNT(*) FROM comaker_requests WHERE loan_id = ? AND status = 'pending'} [list [dict get $cr loan_id]] 0]
+            if {$rem == 0} { _upd loans [dict create status pending_staff] [dict create id [dict get $cr loan_id] status pending_comakers] }
+        }
+        _log_audit "comaker.${st}" "[dict get $m name] ${st} co-maker request #${requestId}"
+        return [_ok]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc submitApplianceLoan {productId:int {termMonths:int 12} {comakerId:int 0}} {
+        set m [current_member]
+        set prod [_q1 {SELECT * FROM products WHERE id = ? AND appliance_eligible = 1} [list $productId]]
+        if {$prod eq ""} { return [_err "Selected appliance is unavailable."] }
+        set cfg [_q1 {SELECT * FROM loan_configs WHERE code = 'APP'}]
+        set price [expr {double([dict get $prod price])}]
+        set q [_calc_quote $cfg $price $termMonths]
+        set num "APP-2026-[format %03d [expr {[_cnt loans] + 1}]]"
+        set lid [_ins loans [dict create \
+            loan_number $num member_id [dict get $m id] config_id [dict get $cfg id] principal $price \
+            term_months $termMonths annual_rate [dict get $cfg annual_rate] method [dict get $cfg method] \
+            monthly_payment [dict get $q monthlyPayment] total_payable [dict get $q totalPayable] \
+            balance [dict get $q totalPayable] purpose "Appliance: [dict get $prod name]" \
+            product_id $productId delivery_status "processing" status pending_staff created_at [::lyn::util::datetime_iso]]]
+        if {$comakerId > 0 && $comakerId != [dict get $m id]} {
+            _ins comaker_requests [dict create loan_id $lid borrower_id [dict get $m id] comaker_id $comakerId guaranteed_amount [expr {$price * 0.5}] status pending note "Appliance loan" created_at [::lyn::util::datetime_iso]]
+        }
+        _log_audit "appliance.applied" "[dict get $m name] financed [dict get $prod name] (${num})"
+        return [_ok [list id [::lyn::json::jint $lid] loanNumber [::lyn::json::jstr $num]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitApplianceDelivery {loanId:int {status:string delivered}} {
+        if {$status ni {processing delivered}} { return [_err "Unknown delivery status."] }
+        if {[_q1 {SELECT id FROM loans WHERE id = ? AND product_id IS NOT NULL} [list $loanId]] eq ""} { return [_err "Appliance loan not found."] }
+        _upd loans [dict create delivery_status $status] [dict create id $loanId]
+        _log_audit "appliance.delivery" "Updated appliance delivery"
+        return [_ok]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc submitStoreOrder {productId:int {qty:int 1} {mode:string savings}} {
+        set m [current_member]
+        if {$qty < 1} { set qty 1 }
+        set prod [_q1 {SELECT * FROM products WHERE id = ?} [list $productId]]
+        if {$prod eq "" || [dict get $prod stock] < $qty} { return [_err "Product out of stock."] }
+        set total [expr {round(double([dict get $prod price]) * $qty * 100.0) / 100.0}]
+        if {$mode eq "savings"} {
+            set cur [expr {double([dict get $m regularSavings])}]
+            if {$total > $cur} { return [_err "Insufficient regular savings balance."] }
+            _upd members [dict create regular_savings [expr {round(($cur - $total) * 100.0) / 100.0}] reward_points [expr {[dict get $m rewardPoints] + int($total / 100)}]] [dict create id [dict get $m id]]
+        }
+        _upd products [dict create stock [expr {[dict get $prod stock] - $qty}]] [dict create id $productId]
+        set ono "ORD-2026-[format %03d [expr {[_cnt store_orders] + 101}]]"
+        set oid [_ins store_orders [dict create order_number $ono member_id [dict get $m id] product_id $productId qty $qty total_amount $total payment_mode $mode status pending created_at [::lyn::util::datetime_iso]]]
+        _log_audit "store.order" "[dict get $m name] placed ${ono}"
+        return [_ok [list id [::lyn::json::jint $oid] orderNumber [::lyn::json::jstr $ono]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitStoreOrderStatus {orderId:int {status:string fulfilled}} {
+        if {$status ni {fulfilled cancelled}} { return [_err "Unknown order status."] }
+        if {[_q1 {SELECT id FROM store_orders WHERE id = ? AND status = 'pending'} [list $orderId]] eq ""} { return [_err "Pending order not found."] }
+        _upd store_orders [dict create status $status] [dict create id $orderId]
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitMemberDecision {memberId:int decision:string} {
+        if {[_q1 {SELECT id FROM members WHERE id = ? AND status = 'pending'} [list $memberId]] eq ""} { return [_err "Pending member not found."] }
+        set st [expr {$decision in {approve active} ? "active" : "rejected"}]
+        _upd members [dict create status $st] [dict create id $memberId]
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitStaffLoanDecision {loanId:int decision:string} {
+        set l [_q1 {SELECT l.*, c.board_threshold FROM loans l JOIN loan_configs c ON c.id = l.config_id WHERE l.id = ?} [list $loanId]]
+        if {$l eq "" || [dict get $l status] ne "pending_staff"} { return [_err "Loan is not awaiting staff review."] }
+        if {$decision ne "approve"} { _upd loans [dict create status rejected] [dict create id $loanId] } \
+        elseif {double([dict get $l principal]) >= double([dict get $l board_threshold])} { _upd loans [dict create status pending_board] [dict create id $loanId] } \
+        else { _upd loans [dict create status approved_for_disbursement] [dict create id $loanId] }
+        return [_ok]
+    }
+
+    # @Auth("director")
+    # @Server
+    proc submitBoardLoanDecision {loanId:int decision:string} {
+        if {[_q1 {SELECT id FROM loans WHERE id = ? AND status = 'pending_board'} [list $loanId]] eq ""} { return [_err "Loan is not awaiting Board decision."] }
+        set st [expr {$decision eq "approve" ? "approved_for_disbursement" : "rejected"}]
+        _upd loans [dict create status $st] [dict create id $loanId]
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitDisburseLoan {loanId:int} {
+        set l [_q1 {SELECT * FROM loans WHERE id = ?} [list $loanId]]
+        if {$l eq "" || [dict get $l status] ne "approved_for_disbursement"} { return [_err "Loan must be approved before disbursement."] }
+        _upd loans [dict create status active] [dict create id $loanId]
+        set curSav [expr {double([_scalar {SELECT regular_savings FROM members WHERE id = ?} [list [dict get $l member_id]] 0.0])}]
+        set nxt [expr {round(($curSav + double([dict get $l principal])) * 100.0) / 100.0}]
+        _upd members [dict create regular_savings $nxt] [dict create id [dict get $l member_id]]
+        _ins savings_txns [dict create member_id [dict get $l member_id] account_type regular_savings kind loan_disbursement amount [dict get $l principal] balance_after $nxt reference [dict get $l loan_number] created_at [::lyn::util::datetime_iso]]
+        return [_ok]
+    }
+
+    # @Auth("director")
+    # @Server
+    proc submitResolution {title:string summary:string} {
+        set m [current_member]; set title [string trim $title]; set summary [string trim $summary]
+        if {$title eq ""} { return [_err "Resolution title required."] }
+        set code "RES-2026-[format %02d [expr {[_cnt resolutions] + 1}]]"
+        set rid [_ins resolutions [dict create code $code title $title summary $summary proposed_by [dict get $m id] status open created_at [::lyn::util::datetime_iso]]]
+        return [_ok [list id [::lyn::json::jint $rid] code [::lyn::json::jstr $code]]]
+    }
+
+    # @Auth("director")
+    # @Server
+    proc submitResolutionVote {resolutionId:int choice:string} {
+        set m [current_member]; set vote [expr {$choice eq "no" ? "no" : "yes"}]
+        if {[_q1 {SELECT id FROM resolutions WHERE id = ? AND status = 'open'} [list $resolutionId]] eq ""} { return [_err "Resolution voting is closed."] }
+        ::lyn::db::execute {INSERT OR REPLACE INTO resolution_votes (resolution_id, director_id, vote, created_at) VALUES (?, ?, ?, ?)} [list $resolutionId [dict get $m id] $vote [::lyn::util::datetime_iso]]
+        set yesC [_scalar {SELECT COUNT(*) FROM resolution_votes WHERE resolution_id = ? AND vote = 'yes'} [list $resolutionId] 0]
+        if {$yesC >= 2} { _upd resolutions [dict create status approved] [dict create id $resolutionId] }
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitPettyVoucher {category:string description:string amount:float} {
+        set m [current_member]; set cat [string trim $category]; set desc [string trim $description]
+        if {$desc eq "" || $amount <= 0.0} { return [_err "Description and positive amount required."] }
+        set vno "PCV-2026-[format %02d [expr {[_cnt petty_vouchers] + 1}]]"
+        set vid [_ins petty_vouchers [dict create voucher_no $vno requester_id [dict get $m id] category $cat description $desc amount $amount status requested created_at [::lyn::util::datetime_iso]]]
+        return [_ok [list id [::lyn::json::jint $vid] voucherNo [::lyn::json::jstr $vno]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitVoucherStep {voucherId:int step:string} {
+        set v [_q1 {SELECT * FROM petty_vouchers WHERE id = ?} [list $voucherId]]
+        if {$v eq ""} { return [_err "Voucher not found."] }
+        if {"[dict get $v status]>$step" ni {requested>disbursed requested>rejected disbursed>liquidated}} {
+            return [_err "Invalid transition from [dict get $v status] to $step."]
+        }
+        if {$step eq "disbursed"} {
+            set bal [expr {double([_scalar {SELECT balance FROM petty_cash_fund WHERE id = 1} {} 0.0])}]
+            if {double([dict get $v amount]) > $bal} { return [_err "Insufficient petty cash balance."] }
+            _upd petty_cash_fund [dict create balance [expr {round(($bal - double([dict get $v amount])) * 100.0) / 100.0}]] [dict create id 1]
+        }
+        _upd petty_vouchers [dict create status $step] [dict create id $voucherId]
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitReplenish {amount:float {action:string request} {requestId:int 0}} {
+        set m [current_member]
+        if {$action eq "approve" && $requestId > 0} {
+            set r [_q1 {SELECT * FROM petty_replenishments WHERE id = ?} [list $requestId]]
+            if {$r eq "" || [dict get $r status] ne "pending"} { return [_err "Pending replenishment not found."] }
+            set fund [_q1 {SELECT balance, imprest_limit FROM petty_cash_fund WHERE id = 1}]
+            set next [expr {round(([dict get $fund balance] + [dict get $r amount]) * 100.0) / 100.0}]
+            if {$next > [dict get $fund imprest_limit]} { return [_err "Cannot exceed the fund limit."] }
+            _upd petty_cash_fund [dict create balance $next] [dict create id 1]
+            _upd petty_replenishments [dict create status approved] [dict create id $requestId]
+            return [_ok]
+        }
+        if {$amount <= 0.0} { return [_err "Replenishment amount must be positive."] }
+        set newId [_ins petty_replenishments [dict create requested_by [dict get $m id] amount $amount status pending note "Imprest replenishment" created_at [::lyn::util::datetime_iso]]]
+        return [_ok [list id [::lyn::json::jint $newId]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc employeesSaveLoanConfig {configId:int annualRate:float maxAmount:float maxTermMonths:int} {
+        _upd loan_configs [dict create annual_rate $annualRate max_amount $maxAmount max_term_months $maxTermMonths] [dict create id $configId]
+        return [_ok]
+    }
+
+    # @Auth("director")
+    # @Server
+    proc employeesSaveRoles {memberId:int isEmployee:int isDirector:int {employeeRole:string ""} {boardRole:string ""}} {
+        _upd members [dict create is_employee [expr {$isEmployee ? 1 : 0}] is_director [expr {$isDirector ? 1 : 0}] employee_role $employeeRole board_role $boardRole] [dict create id $memberId]
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc employeesSaveProduct {sku:string name:string category:string price:float {stock:int 10} {applianceEligible:int 0}} {
+        set sku [string trim $sku]; set name [string trim $name]
+        set cat [string trim $category]; set appElig [expr {$applianceEligible ? 1 : 0}]
+        if {$sku eq "" || $name eq "" || $price <= 0.0} { return [_err "SKU, name, and positive price required."] }
+        set ex [_q1 {SELECT id FROM products WHERE sku = ?} [list $sku]]
+        if {$ex ne ""} { _upd products [dict create name $name category $cat price $price stock $stock appliance_eligible $appElig] [dict create id [dict get $ex id]] } \
+        else { _ins products [dict create sku $sku name $name category $cat price $price stock $stock appliance_eligible $appElig active 1] }
+        return [_ok]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitRaffleDraw {raffleId:int} {
+        if {[_q1 {SELECT id FROM raffles WHERE id = ? AND status = 'open'} [list $raffleId]] eq ""} { return [_err "This raffle has already been drawn."] }
+        set tickets [::lyn::db::query {SELECT * FROM raffle_tickets WHERE raffle_id = ?} [list $raffleId]]
+        if {[llength $tickets] == 0} { return [_err "No tickets entered in this raffle."] }
+        set pick [lindex $tickets [_random_below [llength $tickets]]]
+        _upd raffles [dict create status drawn winner_member_id [dict get $pick member_id] winner_ticket [dict get $pick ticket_no]] [dict create id $raffleId]
+        return [_ok [list winnerTicket [::lyn::json::jstr [dict get $pick ticket_no]]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitRaffleBulkTickets {raffleId:int {perMember:int 1}} {
+        if {$perMember < 1 || $perMember > 50} { return [_err "Issue 1 to 50 tickets for each member."] }
+        if {[_q1 {SELECT id FROM raffles WHERE id = ? AND status = 'open'} [list $raffleId]] eq ""} { return [_err "Open raffle campaign not found."] }
+        set issued 0; set base [_cnt raffle_tickets [dict create raffle_id $raffleId]]
+        foreach m [::lyn::db::query {SELECT id FROM members WHERE status = 'active'}] {
+            for {set i 1} {$i <= $perMember} {incr i} {
+                incr base; incr issued
+                _ins raffle_tickets [dict create raffle_id $raffleId member_id [dict get $m id] ticket_no "RAF${raffleId}-[format %04d $base]" created_at [::lyn::util::datetime_iso]]
+            }
+        }
+        return [_ok [list issued [::lyn::json::jint $issued]]]
+    }
+
+    # @Auth("member")
+    # @Server
+    proc submitRaffleTickets {raffleId:int {qty:int 1}} {
+        set m [current_member]
+        if {$qty < 1} { set qty 1 }; if {$qty > 50} { set qty 50 }
+        set rf [_q1 {SELECT * FROM raffles WHERE id = ? AND status = 'open'} [list $raffleId]]
+        if {$rf eq ""} { return [_err "Raffle is closed or not found."] }
+        set cost [expr {double([dict get $rf ticket_price]) * $qty}]
+        set cur [expr {double([dict get $m regularSavings])}]
+        if {$cost > $cur} { return [_err "Insufficient savings."] }
+        _upd members [dict create regular_savings [expr {round(($cur - $cost) * 100.0) / 100.0}]] [dict create id [dict get $m id]]
+        set base [_cnt raffle_tickets [dict create raffle_id $raffleId]]
+        for {set i 1} {$i <= $qty} {incr i} {
+            _ins raffle_tickets [dict create raffle_id $raffleId member_id [dict get $m id] ticket_no "RAF${raffleId}-[format %04d [expr {$base + $i}]]" created_at [::lyn::util::datetime_iso]]
+        }
+        return [_ok [list purchased [::lyn::json::jint $qty]]]
+    }
+
+    # @Auth("staff")
+    # @Server
+    proc submitNewRaffleCampaign {title:string prize:string {price:float 100}} {
+        set title [string trim $title]; set prize [string trim $prize]
+        if {$title eq "" || $prize eq "" || $price <= 0} { return [_err "Title, prize and a ticket price are required."] }
+        set code "RAF-2026-[format %02d [expr {[_cnt raffles] + 1}]]"
+        set rid [_ins raffles [dict create code $code title $title prize $prize ticket_price $price status open winner_member_id "" winner_ticket "" created_at [::lyn::util::datetime_iso]]]
+        return [_ok [list id [::lyn::json::jint $rid] code [::lyn::json::jstr $code]]]
+    }
+}

@@ -1,0 +1,36 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
+# Windows, Tcl 8.5, and the services behind mail, S3, Redis and OAuth (tested against stand-ins).
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Tcl, SQLite, curl and openssl
+        run: sudo apt-get update && sudo apt-get install -y tcl libsqlite3-tcl curl openssl
+      - name: The browser runtime in runtime/dist is built from its sources
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code runtime/dist
+          test -z "$(git status --porcelain runtime/dist)"
+      - name: All tests (compiler, server, consoles, services, the code in the guides)
+        run: bin/lynt test
+      - name: The example apps compile
+        run: |
+          for example in site kanban roster coop; do
+            bin/lynt check "examples/$example" --format=github
+          done

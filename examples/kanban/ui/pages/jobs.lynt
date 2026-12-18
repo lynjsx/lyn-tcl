@@ -1,0 +1,39 @@
+namespace eval app::kanban::pages {
+    # @Route("/jobs/{jobId}")
+    proc KanbanJobs {{jobId:int 0}} {
+        set jid [::lyn::util::as_int $jobId]
+        if {![::app::kanban::owns_job $jid]} {
+            Page::not_found "Job not found"
+        }
+        set snap [::app::kanban::job_progress_jval $jid]
+        Page::title "Job #${jid} — SprintFlow"
+        set job [live "job:${jid}" $snap job_progress [list [jint $jid]]]
+
+        return (
+            <div class="page">
+                <header class="page-head">
+                    <div>
+                        <h1>{"Background Job #" + ($job.id || $jobId)}</h1>
+                        <p class="muted">Real-time progress streamed via live() channel with owner isolation</p>
+                    </div>
+                    <a class="btn btn-ghost" href="/">← Back to Board</a>
+                </header>
+                <section class="panel stack">
+                    <div class="row-between">
+                        <strong>{$job.name || "Background Job"}</strong>
+                        <span class={"pill pill-" + ($job.status || "running")}>{String($job.status || "running").toUpperCase()}</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-fill" style={{ width: String($job.progress || 0) + "%" }}></div>
+                    </div>
+                    <p class="muted">{$job.message || "Working..."}</p>
+                    {($job.downloadUrl) ? (
+                        <div>
+                            <a class="btn btn-primary" href={$job.downloadUrl} download="export.csv">↓ Download Generated File</a>
+                        </div>
+                    ) : null}
+                </section>
+            </div>
+        )
+    }
+}
