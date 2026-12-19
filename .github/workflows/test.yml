@@ -27,6 +27,8 @@ jobs:
           npm run build
           git diff --exit-code runtime/dist
           test -z "$(git status --porcelain runtime/dist)"
+      - name: live() in several tabs
+        run: node tests/live_tabs.mjs
       - name: All tests (compiler, server, consoles, services, the code in the guides)
         run: bin/lynt test
       - name: The example apps compile
