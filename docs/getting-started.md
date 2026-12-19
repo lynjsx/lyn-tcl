@@ -18,7 +18,7 @@ There is no package to install. Clone the repository and put its `bin` folder on
 git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
 lynt version
-# lyn-tcl 0.1.2 (Tcl 8.6.13)
+# lyn-tcl 0.1.3 (Tcl 8.6.13)
 ```
 
 `lynt` runs with the `tclsh` that is first on your `PATH`.
