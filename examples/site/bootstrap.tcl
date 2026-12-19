@@ -47,6 +47,10 @@ namespace eval ::app::site {
     }
 
     proc boot {appId projectDir} {
+        # The console: `lynt serve --admin`, with the account of LYN_ADMIN_PASSWORD in production
+        ::lyn::admin::group Shop "🍵" 1 "What the shop sells"
+        ::lyn::admin::register catalog {group Shop type table title "Catalog" description "Every product with its price" order 1} \
+            {apply {{args req} { return [::app::site::catalog_list price] }}}
         # Behind a web server of your own: TRUSTED_PROXIES=127.0.0.1 in the environment
         set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
         if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }

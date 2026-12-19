@@ -180,6 +180,36 @@ proc Home {} {
         assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac/roles {X-Lyn-Admin 1}] status] 405 "changes take POST"
     }
 
+    test_case "Admin: the account of the settings" {
+        lassign [_plain_app] app t
+        ::lyn::env::set_var APP_ENV production
+        ::lyn::app::enable_admin $app
+        set json {X-Lyn-Admin 1 Content-Type application/json}
+        set in {{t name password} { return [::lyn::testing::post $t /_lyn/admin/api/login "{\"email\":\"$name\",\"password\":\"$password\"}" {X-Lyn-Admin 1 Content-Type application/json}] }}
+        set rbac {{t} { return [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] }}
+        ::lyn::env::set_var LYN_ADMIN_PASSWORD short
+        assert_eq [dict get [apply $in $t admin short] status] 401 "a short password is none"
+        ::lyn::env::set_var LYN_ADMIN_PASSWORD a-long-password
+        ::lyn::env::set_var LYN_ADMIN_USER boss
+        foreach {name password} {boss another-password admin a-long-password boss ""} { assert_eq [dict get [apply $in $t $name $password] status] 401 "$name $password" }
+        assert_eq [apply $rbac $t] 401
+        set res [apply $in $t boss a-long-password]
+        assert_eq [dict get $res status] 200
+        assert_true {[::lyn::http::get_header $res Set-Cookie] ne ""} "a new session"
+        assert_true {![string match *a-long-password* $res]} "the password isn't in the answer"
+        assert_eq [apply $rbac $t] 200
+        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin] status] 200
+        assert_eq [dict get [::lyn::testing::get $t /_lyn/studio] status] 404 "Studio stays off"
+        assert_eq [::lyn::auth::user] "" "nobody in the app"
+        ::lyn::env::set_var LYN_ADMIN_PASSWORD a-new-password
+        assert_eq [apply $rbac $t] 401 "another password ends the session"
+        apply $in $t boss a-new-password
+        assert_eq [apply $rbac $t] 200
+        ::lyn::testing::post $t /_lyn/admin/api/logout "{}" $json
+        assert_eq [apply $rbac $t] 401 "signed out"
+        foreach k {LYN_ADMIN_PASSWORD LYN_ADMIN_USER} { ::lyn::env::unset_var $k }
+    }
+
     test_case "Admin: without a login it only answers this computer; signing in is limited and same-site" {
         lassign [_plain_app] app t
         ::lyn::app::enable_admin $app
