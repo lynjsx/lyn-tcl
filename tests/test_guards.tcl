@@ -193,6 +193,10 @@ proc Home {} {
         ::lyn::env::set_var LYN_ADMIN_USER boss
         foreach {name password} {boss another-password admin a-long-password boss ""} { assert_eq [dict get [apply $in $t $name $password] status] 401 "$name $password" }
         assert_eq [apply $rbac $t] 401
+        # An app with a database and without accounts
+        ::lyn::db::connect "sqlite::memory:"
+        assert_eq [dict get [apply $in $t ann@x.io another-password] status] 401 "no table of accounts"
+        ::lyn::db::reset
         set res [apply $in $t boss a-long-password]
         assert_eq [dict get $res status] 200
         assert_true {[::lyn::http::get_header $res Set-Cookie] ne ""} "a new session"
