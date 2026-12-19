@@ -47,6 +47,9 @@ namespace eval ::app::site {
     }
 
     proc boot {appId projectDir} {
+        # Behind a web server of your own: TRUSTED_PROXIES=127.0.0.1 in the environment
+        set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
+        if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }
         set proj [dict get [::lyn::app::get $appId] project]
         if {$proj ne ""} {
             ::lyn::project::refresh proj 1

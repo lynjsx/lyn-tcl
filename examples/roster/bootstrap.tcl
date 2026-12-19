@@ -772,6 +772,9 @@ namespace eval ::app::roster {
     }
 
     proc boot {appId projectDir} {
+        # Behind a web server of your own: TRUSTED_PROXIES=127.0.0.1 in the environment
+        set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
+        if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }
         _ensure_db $projectDir
         ::lyn::queue::register auto_schedule_week ::app::roster::_job_auto_schedule
         ::lyn::queue::register export_payroll_csv ::app::roster::_job_export_payroll

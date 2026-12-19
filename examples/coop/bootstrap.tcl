@@ -539,6 +539,9 @@ namespace eval ::app::coop {
     proc _live_allow {u params} { return [_is_active $u] }
 
     proc boot {appId projectDir} {
+        # Behind a web server of your own: TRUSTED_PROXIES=127.0.0.1 in the environment
+        set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
+        if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }
         _ensure_db $projectDir
         ::lyn::auth::configure -table members -sessionUserResolver ::app::coop::current_member
         ::lyn::auth::define_gate member ::app::coop::_is_active
