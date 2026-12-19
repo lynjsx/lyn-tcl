@@ -40,7 +40,7 @@ This version has no extension of its own. An extension that starts any language 
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lynt lsp
-# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyn-tcl-lsp","version":"0.1.0"},…
+# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyn-tcl-lsp","version":"0.1.1"},…
 ```
 
 ## What it doesn't do
