@@ -175,6 +175,15 @@ proc Home {} {
             ::lyn::live::publish room:7 said [::lyn::json::obj text [::lyn::json::jstr hello]]
             assert_contains [dict get [::lyn::testing::get $t /_lyn/live?channels=room:7] body] {"event":"said","payload":{"text":"hello"}}
             assert_eq [dict get [::lyn::testing::get $t /_lyn/live?channels=room:8] status] 403
+            # More events than one answer holds: the next one goes on where this one ended
+            for {set i 0} {$i < 130} {incr i} { ::lyn::live::publish room:7 said $i }
+            set got 0; set at 1
+            for {set i 0} {$i < 3} {incr i} {
+                set answer [::lyn::json::parse [dict get [::lyn::testing::get $t "/_lyn/live?channels=room:7&since=$at"] body]]
+                incr got [llength [::lyn::json::unwrap [::lyn::json::jget $answer events]]]
+                set at [::lyn::json::jget_int $answer cursor 0]
+            }
+            assert_eq $got 130
         }
         ::lyn::db::reset
     }

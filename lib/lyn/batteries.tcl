@@ -1092,9 +1092,11 @@ namespace eval ::lyn::live {
         if {[::lyn::db::is_connected]} {
             _ensure_table
             set phs [join [lrepeat [llength $channels] "?"] ","]
-            set rows [::lyn::db::query "SELECT * FROM _lyn_live_events WHERE id > ? AND channel IN ($phs) ORDER BY id ASC LIMIT 100" [concat [list $since] $channels]]
             set curRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(id), 0) AS m FROM _lyn_live_events}] 0]
             set cursor [dict get $curRow m]
+            set rows [::lyn::db::query "SELECT * FROM _lyn_live_events WHERE id > ? AND id <= ? AND channel IN ($phs) ORDER BY id ASC LIMIT 100" [concat [list $since $cursor] $channels]]
+            # when there are more than 100, the next request goes on from here
+            if {[llength $rows] == 100} { set cursor [dict get [lindex $rows end] id] }
             foreach r $rows {
                 set rawP [dict get $r payload]
                 set pVal [expr {$rawP ne "" && ![catch {::lyn::json::parse $rawP} pv] ? $pv : [::lyn::json::jnull]}]
