@@ -4,6 +4,9 @@ namespace eval ::app::kanban {
     variable data_dir ""
 
     proc boot {appId projectDir} {
+        # Behind a web server of your own: TRUSTED_PROXIES=127.0.0.1 in the environment
+        set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
+        if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }
         variable data_dir
         set d [::lyn::env::get KANBAN_DATA_DIR ""]
         if {$d eq ""} { set d [file join $projectDir data] }
