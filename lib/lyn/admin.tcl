@@ -131,6 +131,32 @@ namespace eval ::lyn::admin {
         return $res
     }
 
+    # The account of the settings: {name password}, or "" without a LYN_ADMIN_PASSWORD of 10 characters or more
+    proc env_account {} {
+        set password [::lyn::env::get LYN_ADMIN_PASSWORD ""]
+        if {[string length $password] < 10} { return "" }
+        set name [::lyn::env::get LYN_ADMIN_USER ""]
+        return [list [expr {$name eq "" ? "admin" : $name}] $password]
+    }
+
+    # In the session instead of a plain yes: another name or password ends it
+    proc _env_mark {account} { return [::lyn::crypto::sha256_hex "[string length [lindex $account 0]]:[lindex $account 0]:[lindex $account 1]"] }
+
+    # Whether this session signed in with the account of the settings. It is nobody on the app's own pages.
+    proc _is_env {} {
+        set account [env_account]
+        set mark [::lyn::session::get _lyn_admin_env ""]
+        return [expr {$account ne "" && $mark ne "" && [::lyn::crypto::constant_time_eq $mark [_env_mark $account]]}]
+    }
+
+    proc _env_attempt {name password} {
+        set account [env_account]
+        if {$account eq ""} { return 0 }
+        set sameName [::lyn::crypto::constant_time_eq $name [lindex $account 0]]
+        set samePassword [::lyn::crypto::constant_time_eq $password [lindex $account 1]]
+        return [expr {$sameName && $samePassword}]
+    }
+
     # "ok", "login" (nobody is signed in) or "forbidden" (somebody is, but not an admin).
     # Admins are who the guard lets in, or else who passes the `admin` gate (option
     # `ability`), holds the permission `admin` or `*`, or, with no such gate, has the role
@@ -144,6 +170,7 @@ namespace eval ::lyn::admin {
         if {![dict get $adm requireLogin]} {
             return [expr {[::lyn::http::not_this_computer $req] eq "" ? "ok" : "forbidden"}]
         }
+        if {[_is_env]} { return ok }
         set u [::lyn::auth::user]
         if {$u eq ""} { return login }
         return [expr {[is_admin $u [dict get $adm ability]] ? "ok" : "forbidden"}]
@@ -163,7 +190,7 @@ namespace eval ::lyn::admin {
     # Whether the visitor may see and use an item: the `ability` is a gate or a permission of theirs
     proc may_use {item} {
         set ability [dict get $item spec ability]
-        if {$ability eq ""} { return 1 }
+        if {$ability eq "" || [_is_env]} { return 1 }
         set u [::lyn::auth::user]
         return [expr {$u ne "" && ([::lyn::auth::can $ability {} $u] || [::lyn::permissions::allowed $ability $u])}]
     }
@@ -171,6 +198,7 @@ namespace eval ::lyn::admin {
     # Roles and groups say who may do what, so administrators change them, not everybody whom the
     # option `ability` lets in
     proc _may_rbac {adm} {
+        if {[_is_env]} { return 1 }
         set u [::lyn::auth::user]
         if {$u eq ""} { return [expr {[dict get $adm guard] ne "" || ![dict get $adm requireLogin]}] }
         return [expr {[is_admin $u] || (![dict get $adm requireLogin] && [dict get $adm guard] eq "")}]
@@ -317,6 +345,13 @@ namespace eval ::lyn::admin {
             if {![dict get $hit allowed]} {
                 return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Too many sign-in attempts. Try again in [dict get $hit retryAfter]s."]] 429 [list [list Retry-After [dict get $hit retryAfter]]]]
             }
+        }
+        if {[dict get $adm guard] eq "" && [_env_attempt $email $pw]} {
+            # A new session of its own: whoever was signed in to the app before isn't any more
+            ::lyn::auth::logout $req
+            ::lyn::session::regenerate $req
+            ::lyn::session::put _lyn_admin_env [_env_mark [env_account]]
+            return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 1] user [::lyn::json::obj id [::lyn::json::jstr env-admin] name [::lyn::json::jstr $email] role [::lyn::json::jstr admin]]]]
         }
         set u [::lyn::auth::check_credentials $email $pw]
         if {$u eq ""} {

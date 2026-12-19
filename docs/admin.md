@@ -120,6 +120,15 @@ Other settings: `title`, `prefix` (`/_lyn/admin`).
 `lynt serve --admin` asks for a sign-in in production only. The sign-in page takes the accounts of
 [`::lyn::auth::attempt`](auth-and-middleware.md#signing-in), ten tries a minute for an address or an account.
 
+An account for the console alone, also for an app without users:
+
+```bash
+APP_ENV=production LYN_ADMIN_USER=boss LYN_ADMIN_PASSWORD='at least ten characters' lynt serve shop --admin
+```
+
+The name is `admin` when none is set. The account may use every item and is nobody on the app's own pages. Another name or
+password ends its sessions. A `guard` goes before it.
+
 ## Roles and permissions
 
 Under Access Control administrators make roles (`orders.*`, `*`), groups, and permissions, and see what a user may do. It is the same as

@@ -388,7 +388,7 @@ namespace eval ::lyn::auth {
         variable table_name; variable identifier_col; variable password_col; variable dummy_hash
         if {$dummy_hash eq ""} { set dummy_hash [hash "lyn-dummy-timing-guard"] }
         set row ""
-        if {[::lyn::db::is_connected]} {
+        if {[::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
             set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_ident $table_name] WHERE LOWER([::lyn::db::quote_ident $identifier_col]) = LOWER(?) LIMIT 1" [list $identifier]]
             if {[llength $rows] > 0} { set row [lindex $rows 0] }
         }
