@@ -67,6 +67,7 @@ namespace eval ::lyn::compiler {
 
     # The code without the marks that the emitter left (\u0001offset\u0002), and its source map
     proc build_source_map {sourceFile js} {
+        set js [string map [list \u0003 "" \u0004 ""] $js]
         set out ""
         set mappings [list]
         set segs [list]
@@ -100,6 +101,62 @@ namespace eval ::lyn::compiler {
             names [::lyn::json::jarr [list]] \
             mappings [::lyn::json::jstr [join $mappings ";"]] \
         ]]]
+    }
+
+    # Breakpoints in the .lynt file: a statement's mark has \u0003 behind it, and \u0004 ends the statements of a
+    # function. line_marks keeps these as \u0001line\u0002, with no line for the end, and drops the marks of markup.
+    proc line_marks {js} {
+        regsub -all {\u0001[0-9]+\u0002(?!\u0003)} $js "" js
+        set js [string map [list \u0004 "\u0001\u0002"] $js]
+        set out ""
+        set i 0
+        while {[regexp -start $i -indices {\u0001([0-9]+)\u0002\u0003} $js m d]} {
+            append out [string range $js $i [expr {[lindex $m 0] - 1}]]
+            append out "\u0001[lindex [::lyn::js::line_col [string range $js {*}$d]] 0]\u0002"
+            set i [expr {[lindex $m 1] + 1}]
+        }
+        return $out[string range $js $i end]
+    }
+
+    # Code with line_marks as a script of its own for a page of the dev server. Each mark starts a new line, so a
+    # statement of a handler is never on a line with code that runs while the page loads, where a breakpoint would stop
+    # instead. The source map has the address of the file and not its text, which would put the code of server
+    # functions in the page.
+    proc debug_script {js file name} {
+        set out ""
+        set mappings [list]
+        set before 0
+        set i 0
+        set at ""
+        while {1} {
+            set more [regexp -start $i -indices {\u0001([0-9]*)\u0002} $js m d]
+            set piece [string range $js $i [expr {$more ? [lindex $m 0] - 1 : "end"}]]
+            append out $piece
+            if {$at eq ""} { lappend mappings "" } else {
+                lappend mappings "AA[encode_vlq [expr {$at - 1 - $before}]]A"
+                set before [expr {$at - 1}]
+            }
+            for {set k [regexp -all "\n" $piece]} {$k > 0} {incr k -1} { lappend mappings "" }
+            if {!$more} { break }
+            append out "\n"
+            set at [string range $js {*}$d]
+            set i [expr {[lindex $m 1] + 1}]
+        }
+        set map [::lyn::json::encode [::lyn::json::obj \
+            version [::lyn::json::jint 3] \
+            sources [::lyn::json::jarr [list [::lyn::json::jstr "file://[_file_address $file]"]]] \
+            names [::lyn::json::jarr [list]] \
+            mappings [::lyn::json::jstr [join $mappings ";"]] \
+        ]]
+        return "$out\n//# sourceURL=lyn:///[_file_address [file tail $file]].$name.js\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,[::lyn::crypto::b64_encode $map]"
+    }
+
+    proc _file_address {path} {
+        set out ""
+        foreach ch [split [encoding convertto utf-8 $path] ""] {
+            append out [expr {[regexp {^[A-Za-z0-9/._~-]$} $ch] ? $ch : [format %%%02X [scan $ch %c]]}]
+        }
+        return $out
     }
 
     variable entities [dict create amp & lt < gt > quot "\"" apos ' nbsp \u00a0 middot \u00b7 mdash \u2014 ndash \u2013 times \u00d7 \
@@ -1313,6 +1370,8 @@ namespace eval ::lyn::compiler {
 
     proc _mark_at {at} { return [expr {$at eq "" ? "" : "\u0001$at\u0002"}] }
 
+    proc _mark_statement {at} { return [expr {$at eq "" ? "" : "\u0001$at\u0002\u0003"}] }
+
     proc _local {name} {
         variable C
         return [expr {$name in $C(locals)}]
@@ -1503,7 +1562,7 @@ namespace eval ::lyn::compiler {
                 set js [_emit $body]
                 if {[lindex $body 0] eq "obj"} { set js "($js)" }
             } else {
-                set js "\u007b[_emit_block $body]\u007d"
+                set js "\u007b[_emit_block $body]\u0004\u007d"
             }
         }
         incr C(cond) -1
@@ -1650,7 +1709,7 @@ namespace eval ::lyn::compiler {
     proc _emit_statement {st} {
         variable C
         set at [lindex $st 1]
-        set m [_mark_at $at]
+        set m [_mark_statement $at]
         switch -- [lindex $st 0] {
             expr {
                 set js [_emit [lindex $st 2]]
@@ -2179,7 +2238,7 @@ namespace eval ::lyn::compiler {
                 foreach p [dict get $f params] { lappend params [list [list id 0 $p] "" 0] }
                 foreach {ps js waits} [_emit_function $params [dict get $f body] 0 0 {__s __p}] {}
                 if {$waits} { dict set C(async) $fn 1 }
-                dict set compiled $fn "[_mark_at [dict get $f at]][expr {$waits ? "async " : ""}]function $fn$ps$js\n"
+                dict set compiled $fn "[_mark_statement [dict get $f at]][expr {$waits ? "async " : ""}]function $fn$ps$js\n"
             }
             if {$C(async) eq $before} { break }
         }
@@ -2286,12 +2345,14 @@ namespace eval ::lyn::compiler {
         } elseif {$interactive && $inner ne ""} {
             set regJs "(()=>\u007b\n$inner$regJs\n\u007d)();"
         }
+        set markedDef [line_marks $defJs]
+        set markedReg [line_marks $regJs]
         foreach {defJs map1} [build_source_map [dict get $info file] $defJs] {}
         foreach {regJs map2} [build_source_map [dict get $info file] $regJs] {}
         set full [expr {$defJs ne "" && $regJs ne "" ? "$defJs\n$regJs" : "$defJs$regJs"}]
 
         return [dict merge $info [dict create tree $outTree insideTree $tree renderMode $mode isInteractive $interactive stateful $stateful owner $owner \
-            defJs $defJs regJs $regJs minifiedJs $full sourceMap [expr {$full eq "" ? "" : ($composed ? $map1 : $map2)}] \
+            defJs $defJs regJs $regJs markedDef $markedDef markedReg $markedReg minifiedJs $full sourceMap [expr {$full eq "" ? "" : ($composed ? $map1 : $map2)}] \
             deps [dict keys $C(deps)] calls [dict keys $C(calls)]]]
     }
 
@@ -2974,7 +3035,8 @@ namespace eval ::lyn::compiler {
         foreach comp [dict get $compiled components] {
             set name [dict get $comp name]
             ::lyn::component::register $name [dict create name $name renderer [list ::lyn::compiler::render_compiled_component $comp] \
-                minifiedJs [dict get $comp minifiedJs] defJs [dict get $comp defJs] regJs [dict get $comp regJs] deps [dict get $comp deps] \
+                minifiedJs [dict get $comp minifiedJs] defJs [dict get $comp defJs] regJs [dict get $comp regJs] \
+                markedDef [dict get $comp markedDef] markedReg [dict get $comp markedReg] deps [dict get $comp deps] \
                 sourceMap [dict get $comp sourceMap] isInteractive [dict get $comp isInteractive] sourceFile $file spec $comp]
             foreach c [dict get $comp calls] { ::lyn::rpc::called $c }
             set attrs [dict get $comp attrs]

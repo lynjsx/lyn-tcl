@@ -75,6 +75,7 @@ namespace eval app::pages {
 - **Endpoints**: `# @Route("GET", "/api/x/{id}")` above a proc with typed parameters by name, or `req` for the whole request (then forms and files are taken too: `[dict get $req files photo]`). Return a `::lyn::json::` value, a text, or `::lyn::http::response_json $v 201`.
 - **Database**: `::lyn::db::query {SELECT … WHERE id = ?} [list $id]` gives dicts, `::lyn::db::execute` the number of rows, `::lyn::db::insert_get_id` the id, `::lyn::db::transaction { … }`. Migrations: `database/migrations/*.sql` with `-- UP` and `-- DOWN`.
 - **Jobs**: `::lyn::queue::register name command`, `::lyn::queue::dispatch name payload`, then `lynt queue:work`. Tasks: `::lyn::schedule::call name "0 3 * * *" command`, then `lynt schedule:run` each minute.
+- **Debug in VS Code**: `lynt new` writes `.vscode/` with "Lyn: browser only" (Chrome, starts `lynt serve --reuse` on 8080): breakpoints in handlers and `fn`; no server option. `serve --reuse` ends with 0 when this app's dev server has the port; any other taken port is an error. Only dev pages carry source maps (path and lines, no source text).
 
 ## Security
 

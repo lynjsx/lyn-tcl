@@ -75,6 +75,8 @@ Save it, and the open page shows it. What happens here:
   write.
 - `Add one` makes no request at all.
 
+In VS Code you can stop at breakpoints in the handlers: see [Debug in VS Code](hot-reloading.md#debug-in-vs-code).
+
 Two languages meet in a `.lynt` file. The lines of the proc are Tcl. Between `{` and `}` in the markup, and in `fn`, stands JavaScript, with
 `$name` for your variables. `return (` … `)` is the border.
 

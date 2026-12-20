@@ -327,9 +327,16 @@ namespace eval ::lyn::page {
         }
         if {$componentJs ne ""} {
             set prelude [::lyn::browser_runtime::inline_prelude $componentJs $hasLive]
-            set fullInline [expr {$prelude ne "" ? "${prelude}\n${componentJs}" : $componentJs}]
-            set safeInline [string map {"</script" "<\\/script" "</SCRIPT" "<\\/SCRIPT"} $fullInline]
-            append scripts "\n<script data-lyn-components${nonceAttr}>\n${safeInline}\n</script>"
+            if {$hmrPath ne "" && [dict exists $opts componentScripts]} {
+                # The dev server: each component is a script of its own, for breakpoints
+                set inline [concat [expr {$prelude ne "" ? [list $prelude] : [list]}] [dict get $opts componentScripts]]
+            } else {
+                set inline [list [expr {$prelude ne "" ? "${prelude}\n${componentJs}" : $componentJs}]]
+            }
+            foreach js $inline {
+                set safeInline [string map {"</script" "<\\/script" "</SCRIPT" "<\\/SCRIPT"} $js]
+                append scripts "\n<script data-lyn-components${nonceAttr}>\n${safeInline}\n</script>"
+            }
         }
 
         return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n[join $headParts "\n"]\n</head>\n<body>\n${bodyHtml}${scripts}\n</body>\n</html>"
@@ -433,6 +440,25 @@ namespace eval ::lyn::component {
             }
         }
         return [join [concat $parts $last] "\n"]
+    }
+
+    # The same for a page of the dev server: a list with a script for each component, with its source map
+    proc collected_scripts {} {
+        variable req_js_order; variable entries
+        set defs [list]
+        set last [list]
+        foreach k $req_js_order {
+            if {![dict exists $entries $k markedDef]} { return [list [collected_js]] }
+            set e [dict get $entries $k]
+            foreach {part list} {markedDef defs markedReg last} {
+                set js [dict get $e $part]
+                if {$js eq ""} { continue }
+                set js [_guarded $k $js]
+                # A component that others show has its code in the first part: the other one only starts it
+                lappend $list [expr {[string first \u0001 $js] < 0 ? $js : [::lyn::compiler::debug_script $js [dict get $e sourceFile] $k]}]
+            }
+        }
+        return [concat $defs $last]
     }
 
     proc has_interactive {} {
