@@ -187,6 +187,25 @@ proc Home {} {
         return [string trim [regsub -all {\s+} $html " "]]
     }
 
+    # Text of a component as the server shows it
+    proc shown {source {name P} {props {}}} {
+        ::lyn::component::reset
+        set compiled [::lyn::compiler::compile_source $source]
+        set routes [::lyn::routing::new_table]
+        ::lyn::compiler::register_compiled_file $compiled routes
+        ::lyn::component::begin_request
+        return [::lyn::component::render_component $name $props]
+    }
+
+    proc check_errors {source} {
+        set dir [make_project [list ui/f.lynt $source] {{"sources": {"ui": "A"}, "pages": ""}}]
+        set out [list]
+        foreach e [::lyn::project::check [::lyn::project::new $dir]] {
+            lappend out "[dict get $e line]:[dict get $e column]: [lindex [split [dict get $e message] \n] 0]"
+        }
+        return $out
+    }
+
     proc rpc_json {res} { return [::lyn::json::parse_plain [dict get $res body]] }
 }
 
@@ -194,6 +213,7 @@ set _suites {
     test_security.tcl
     test_compiler_reactivity.tcl
     test_components.tcl
+    test_computed_state.tcl
     test_batteries.tcl
     test_requests.tcl
     test_guards.tcl

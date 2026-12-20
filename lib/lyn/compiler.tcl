@@ -1629,6 +1629,9 @@ namespace eval ::lyn::compiler {
         if {[_local $name]} { return }
         set r [_resolve $name]
         if {$C(render) && $r ne ""} { _fail [lindex $root 1] "Markup can't change $name: change it in a handler" }
+        if {[dict exists $C(computed) $name]} {
+            _fail [dict get $C(computed) $name] "state variable \"$name\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it."
+        }
         if {[lindex $target 0] ne "id"} { return }
         if {[lindex $r 0] eq "state"} { return }
         if {$r eq ""} { _name_js $name [lindex $root 1] [lindex $root 3] }
@@ -2037,6 +2040,7 @@ namespace eval ::lyn::compiler {
             }
         }
         foreach n [dict keys $names] { if {![dict exists $C(fns) $n]} { lappend C(fnNames) $n } }
+        foreach {items computed} [_computed_states $items] {}
         _count_sets $items
 
         set start $env
@@ -2083,8 +2087,57 @@ namespace eval ::lyn::compiler {
             fns $C(fns) pages $pages finalMap $finalMap calls $C(calls) uses $C(uses) base $base stateFlow $C(stateFlow) \
             childrenPlain $C(childrenPlain) childrenInside $C(childrenInside) nestedMarkup $C(nestedMarkup) \
             script [_script $C(pieces) [lindex [::lyn::js::line_col [dict get $entry bodyAt]] 0]] \
-            bodyLine [lindex [::lyn::js::line_col [dict get $entry bodyAt]] 0] \
+            bodyLine [lindex [::lyn::js::line_col [dict get $entry bodyAt]] 0] computed $computed \
             stateNames [dict keys $states] serverOnly $why isInteractive $base deps [dict create]]
+    }
+
+    # `set x [state v]` is `set x v` when the Tcl lines set x again: it is computed, so it is an ordinary variable from
+    # here on, which the browser works out when it depends on state. Returns {items computed}; computed: name -> the
+    # place of the first line that sets it. Changing one in a handler is an error (_assignable).
+    proc _computed_states {items} {
+        set times [dict create]
+        foreach it $items { if {[lindex $it 0] eq "decl"} { dict incr times [lindex $it 2] } }
+        set out [list]
+        set computed [dict create]
+        foreach it $items {
+            if {[lindex $it 0] eq "decl" && [lindex $it 3] eq "state" && [llength [lindex $it 4]] == 1} {
+                foreach {_ at name _ words _} $it {}
+                set by [expr {[dict get $times $name] == 1 ? [_set_by $items $name] : ""}]
+                if {$by ne ""} {
+                    dict set computed $name $by
+                    set word [lindex $words 0]
+                    set it [list set $at $name $word "set $name [::lyn::flow::text $word]"]
+                }
+            }
+            lappend out $it
+        }
+        return [list $out $computed]
+    }
+
+    # The place of the first line that sets the variable, or ""
+    proc _set_by {items name} {
+        foreach it $items {
+            set at [lindex $it 1]
+            switch -- [lindex $it 0] {
+                set { if {[lindex $it 2] eq $name} { return $at } }
+                mut { if {[lindex $it 3] eq $name} { return $at } }
+                if {
+                    foreach b [lindex $it 2] {
+                        set by [_set_by [lindex $b 1] $name]
+                        if {$by ne ""} { return $by }
+                    }
+                }
+                cmd {
+                    # Commands that set a variable they name, and the lines in a loop or another block
+                    set first [::lyn::flow::text [lindex $it 2 0]]
+                    if {$first ni {foreach for while switch catch try eval lassign lset dict}} { continue }
+                    set sets "(?:set|append|incr|lappend|lset|dict\\s+(?:set|append|incr|lappend|unset|update))\\s+$name"
+                    set lists "foreach\\s+$name|lassign\\s\[^\\n;\]*\\s$name"
+                    if {[regexp "(?:^|\[\\s;\u007b\])(?:$sets|$lists)(?!\[\\w:\])" [lindex $it end]]} { return $at }
+                }
+            }
+        }
+        return ""
     }
 
     proc _count_sets {items} {
@@ -2110,7 +2163,7 @@ namespace eval ::lyn::compiler {
         variable C; variable empty_meta
         array unset C
         array set C [list maps [dict get $info maps] dep [dict get $info dep] derived [dict get $info derived] fns [dict get $info fns] async [dict create] meta $empty_meta \
-            locals [list] map 0 render 1 cond 0 inBlock 0 at 0 calls [dict get $info calls] deps [dict create] needs [dict create]]
+            locals [list] map 0 render 1 cond 0 inBlock 0 at 0 calls [dict get $info calls] deps [dict create] needs [dict create] computed [dict get $info computed]]
         set name [dict get $info name]
         set tree [dict get $info tree]
 

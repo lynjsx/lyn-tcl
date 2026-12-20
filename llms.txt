@@ -66,7 +66,7 @@ namespace eval app::pages {
 
 - **Top of a file**: only `proc`, `namespace eval`, `variable`, `package require`. Components and server functions are found by name from every file; names are unique in the app.
 - **Parameters**: `name`, `name:int`, `{name:string "default"}`. Types: string, int, double, bool, array, object. `children` takes what stands inside the tag. A parameter without a type can take a function: `onPick={v => $x = v}`.
-- **State**: `[state v]`, `[context "key" v]` (shared), `[live channel [first] server_function args…]`, at the top of the component. Change it in handlers by assigning: `$items = [...$items, x]`.
+- **State**: `[state v]`, `[context "key" v]` (shared), `[live channel [first] server_function args…]`, at the top of the component. Change it in handlers by assigning: `$items = [...$items, x]`. A `[state]` variable that the Tcl lines set again is computed, like a plain one: it follows the state it reads. Set in the Tcl lines and changed in a handler is an error: change it in one place.
 - **Values**: Tcl has no types, so give markup `jstr jint jdouble jbool jnull jarr obj`, `::lyn::json::from_rows $rows {intColumns} {doubleColumns}` or `::lyn::json::from_dict`.
 - **Tcl that follows state**: `set`, `if`/`elseif`/`else`, early `return`, `expr`, `string`, `llength`, `lindex`, `join`, `dict get`. Other commands run once on the server; for the rest use `[derived {JavaScript}]`.
 - **A condition without state** (`if {!$isAdmin} { return … }`) is decided by the server, and values that only the other side reads aren't in the page. The code of a component with state is the same for everybody, with the text of every branch.
