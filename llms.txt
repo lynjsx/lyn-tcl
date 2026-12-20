@@ -66,7 +66,7 @@ namespace eval app::pages {
 
 - **Top of a file**: only `proc`, `namespace eval`, `variable`, `package require`. Components and server functions are found by name from every file; names are unique in the app.
 - **Parameters**: `name`, `name:int`, `{name:string "default"}`. Types: string, int, double, bool, array, object. `children` takes what stands inside the tag. A parameter without a type can take a function: `onPick={v => $x = v}`.
-- **State**: `[state v]`, `[context "key" v]` (shared), `[live channel [first] server_function args…]`, at the top of the component. Change it in handlers by assigning: `$items = [...$items, x]`.
+- **State**: `[state v]`, `[context "key" v]` (shared), `[live channel [first] server_function args…]`, at the top of the component. Change it in handlers by assigning: `$items = [...$items, x]`. A `[state]` variable that the Tcl lines set again is computed, like a plain one: it follows the state it reads. Set in the Tcl lines and changed in a handler is an error: change it in one place.
 - **Values**: Tcl has no types, so give markup `jstr jint jdouble jbool jnull jarr obj`, `::lyn::json::from_rows $rows {intColumns} {doubleColumns}` or `::lyn::json::from_dict`.
 - **Tcl that follows state**: `set`, `if`/`elseif`/`else`, early `return`, `expr`, `string`, `llength`, `lindex`, `join`, `dict get`. Other commands run once on the server; for the rest use `[derived {JavaScript}]`.
 - **A condition without state** (`if {!$isAdmin} { return … }`) is decided by the server, and values that only the other side reads aren't in the page. The code of a component with state is the same for everybody, with the text of every branch.
@@ -75,6 +75,7 @@ namespace eval app::pages {
 - **Endpoints**: `# @Route("GET", "/api/x/{id}")` above a proc with typed parameters by name, or `req` for the whole request (then forms and files are taken too: `[dict get $req files photo]`). Return a `::lyn::json::` value, a text, or `::lyn::http::response_json $v 201`.
 - **Database**: `::lyn::db::query {SELECT … WHERE id = ?} [list $id]` gives dicts, `::lyn::db::execute` the number of rows, `::lyn::db::insert_get_id` the id, `::lyn::db::transaction { … }`. Migrations: `database/migrations/*.sql` with `-- UP` and `-- DOWN`.
 - **Jobs**: `::lyn::queue::register name command`, `::lyn::queue::dispatch name payload`, then `lynt queue:work`. Tasks: `::lyn::schedule::call name "0 3 * * *" command`, then `lynt schedule:run` each minute.
+- **Debug in VS Code**: `lynt new` writes `.vscode/` with "Lyn: browser only" (Chrome, starts `lynt serve --reuse` on 8080): breakpoints in handlers and `fn`; no server option. `serve --reuse` ends with 0 when this app's dev server has the port; any other taken port is an error. Only dev pages carry source maps (path and lines, no source text).
 
 ## Security
 

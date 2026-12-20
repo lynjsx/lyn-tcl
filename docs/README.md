@@ -46,7 +46,7 @@ look at [Limits](limits.md) for what it doesn't do.
 
 | Guide | About |
 | --- | --- |
-| [Hot Reloading](hot-reloading.md) | What `lynt serve` picks up |
+| [Hot Reloading](hot-reloading.md) | What `lynt serve` picks up, breakpoints in VS Code |
 | [Lyn Studio](studio.md) | Routes, database, jobs and requests while developing |
 | [Editors](editors.md) | The language server, Neovim, Helix |
 | [Testing](testing.md) | `::lyn::testing`, and the browser side |

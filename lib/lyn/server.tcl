@@ -114,6 +114,18 @@ namespace eval ::lyn::server {
         }
     }
 
+    # Whether another program has the port
+    proc port_taken {host port} {
+        if {$port == 0} { return 0 }
+        set at [expr {$host eq "0.0.0.0" ? [list] : [list -myaddr [expr {$host in {"" localhost} ? "127.0.0.1" : $host}]]}]
+        if {[catch {socket -server {apply {{args} {}}} {*}$at $port} sock opts]} {
+            if {[lindex [dict get $opts -errorcode] 1] eq "EADDRINUSE" || [string match "*address already in use*" $sock]} { return 1 }
+            return -options $opts $sock
+        }
+        close $sock
+        return 0
+    }
+
     proc start {host port handlerCmd {publicDir ""} {maxBodyBytes 52428800}} {
         variable servers
         variable seq

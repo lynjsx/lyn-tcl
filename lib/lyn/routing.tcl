@@ -447,7 +447,8 @@ namespace eval ::lyn::routing {
             }
         }
         set finalTitle [expr {$pageTitle ne "" ? $pageTitle : [::lyn::page::get_title]}]
-        set doc [::lyn::page::document $bodyHtml [dict create \
+        set debug [expr {$hmrPath ne "" ? [list componentScripts [::lyn::component::collected_scripts]] : [list]}]
+        set doc [::lyn::page::document $bodyHtml [dict create {*}$debug \
             title $finalTitle \
             headTags [::lyn::page::get_head_tags] \
             componentJs [::lyn::component::collected_js] \

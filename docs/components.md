@@ -144,9 +144,33 @@ namespace eval shop::components {
 | `set cart [context "cart" [jarr {}]]` | Shared by all components on the page: [Shared Context](context.md) |
 | `set rows [live rows [list_rows] list_rows]` | Kept up to date: [Live Updates](live.md) |
 | `set double [expr {$n * 2}]` | Follows the state it is made of |
+| `set n [state 0]`, and `set n …` again below | Computed, like a plain variable: no handler can change it |
 | `set shown [derived {$rows.filter(r => r.open)}]` | The same, in JavaScript |
 | `fn add {x} { $n = $n + x; }` | A function for the browser |
 | `Page::title_reactive {"Cart (" + $n + ")"}` | The title follows too |
+
+A `[state]` variable that the Tcl lines set again is computed, exactly like a plain one:
+
+```tcl
+# ui/components/meter.lynt
+namespace eval shop::components {
+    proc Meter {} {
+        set count [state 0]
+        set level [state low]   ;# the same as: set level low
+        if {$count > 2} {
+            set level high
+        } else {
+            set level low
+        }
+
+        return (<button onClick={() => $count = $count + 1}>{$count}: {$level}</button>)
+    }
+}
+```
+
+`level` follows `count` in the browser. When nothing it is made of is state, the server works it out once and it stays as it is. Change a
+variable in one place: one that the Tcl lines set and a handler changes too is an error. Compute it in the Tcl lines, or let handlers change
+it and compute a second variable from it. `[context]` and `[live]` variables are changed in handlers only.
 
 An `input`, `textarea` or `select` takes `value={$name} onInput={e => $name = e.target.value}`, a checkbox
 `checked={$on} onChange={e => $on = e.target.checked}`.

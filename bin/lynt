@@ -83,6 +83,7 @@ Core Commands:
   check [dir] [--format=text|json|github] Compile & security-check all .lynt files
   list [dir] [--json]                     List pages, REST endpoints & server RPCs
   serve [dir] [--host=127.0.0.1 --port=8080 --admin --no-hot]
+  serve [dir] --reuse                     The same, or nothing when this app's dev server has the port already
   dev [dir] [--port=8080 --admin]         Alias for serve with HMR + Lyn Studio
   build [dir]                             Same as check
 
@@ -128,6 +129,50 @@ Generators, UI Kit, Mesh & Tooling:
             }
             public/app.css {
                 body { font-family: system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; color: #0f172a; background: #f8fafc }
+            }
+            .vscode/launch.json {
+                {
+                  "version": "0.2.0",
+                  "configurations": [
+                    {
+                      "name": "Lyn: browser only",
+                      "type": "chrome",
+                      "request": "launch",
+                      "url": "http://127.0.0.1:8080",
+                      "webRoot": "${workspaceFolder}",
+                      "skipFiles": ["**/_lyn/**"],
+                      "preLaunchTask": "lynt serve"
+                    }
+                  ]
+                }
+            }
+            .vscode/tasks.json {
+                {
+                  "version": "2.0.0",
+                  "tasks": [
+                    {
+                      "label": "lynt serve",
+                      "type": "shell",
+                      "command": "lynt serve --reuse",
+                      "options": { "cwd": "${workspaceFolder}" },
+                      "isBackground": true,
+                      "problemMatcher": {
+                        "owner": "lyn",
+                        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+                        "background": {
+                          "activeOnStart": true,
+                          "beginsPattern": "^__lyn_none__$",
+                          "endsPattern": "^Lyn-Tcl (already )?serving "
+                        }
+                      }
+                    }
+                  ]
+                }
+            }
+            .vscode/settings.json {
+                {
+                  "debug.allowBreakpointsEverywhere": true
+                }
             }
             ui/pages/layout.lynt {
                 namespace eval app::pages {
@@ -228,6 +273,16 @@ Generators, UI Kit, Mesh & Tooling:
         set enableAdmin [has_flag --admin $argsList]
         set noHot [has_flag --no-hot $argsList]
 
+        # Before the app and its bootstrap file start
+        if {[::lyn::server::port_taken $host $port]} {
+            if {[has_flag --reuse $argsList] && [::lyn::dev::project_at $host $port] eq [::lyn::dev::project_id [file normalize $dir]]} {
+                puts "Lyn-Tcl already serving [file normalize $dir]"
+                puts "  URL:    http://${host}:${port}/"
+                return 0
+            }
+            puts stderr "${host}:${port} is in use by another server: stop it, or choose another port with --port="
+            return 1
+        }
         lassign [load_app $dir] proj appId
         if {![::lyn::env::is_production]} {
             if {!$noHot} { ::lyn::app::hot $appId }
@@ -236,12 +291,14 @@ Generators, UI Kit, Mesh & Tooling:
         if {$enableAdmin} {
             ::lyn::app::enable_admin $appId [dict create requireLogin [::lyn::env::is_production]]
         }
+        # The port is ours before the address is shown
+        set port [dict get [::lyn::app::serve $appId $host $port 0] port]
         puts "Lyn-Tcl serving [dict get $proj rootDir]"
         puts "  URL:    http://${host}:${port}/"
         if {![::lyn::env::is_production]} { puts "  Studio: http://${host}:${port}/_lyn/studio" }
         if {$enableAdmin} { puts "  Admin:  http://${host}:${port}/_lyn/admin" }
         flush stdout
-        ::lyn::app::serve $appId $host $port 1
+        vwait ::lyn::server::_forever
         return 0
     }
 

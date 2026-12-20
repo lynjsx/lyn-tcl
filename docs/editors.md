@@ -3,6 +3,8 @@
 `lynt lsp` is a language server: it shows the errors of `lynt check` while you type, for the file together with the rest of its project, and
 completes the names of guards and declarations. Any editor that can start a language server can use it. `lynt` must be on your `PATH`.
 
+Breakpoints: see [Debug in VS Code](hot-reloading.md#debug-in-vs-code).
+
 ## Neovim
 
 Neovim 0.11 or newer:

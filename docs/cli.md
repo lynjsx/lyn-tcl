@@ -3,11 +3,12 @@
 `lynt` works on the app in the current folder, or in the one you name. Options are written `--port=3000` or `--port 3000`.
 
 ```bash
-lynt new hello                       # a new app: layout, page, component with a server function
+lynt new hello                       # a new app: layout, page, component with a server function, breakpoints in VS Code
 lynt serve hello                     # http://127.0.0.1:8080. lynt dev is the same command
 lynt serve hello --port=3000 --admin # with the admin console
 lynt serve hello --host=0.0.0.0      # reachable from other computers
 lynt serve hello --no-hot            # without hot reloading
+lynt serve hello --reuse             # nothing to do when this app is served there already
 lynt check hello                     # compiles every .lynt file, reports what is wrong
 lynt list hello --json               # pages, endpoints, server functions
 lynt version
@@ -16,6 +17,9 @@ lynt help
 
 `APP_ENV=production` decides whether `serve` runs [for production](building-and-deploying.md#what-production-mode-changes). `lynt build` is
 another name for `lynt check`: there is nothing to build.
+
+If the port is taken, `serve` says so and ends with code 1, before the app starts. With `--reuse` it ends with code 0 when the server there is
+the dev server of the same app, with hot reloading on. The task for [VS Code](hot-reloading.md#debug-in-vs-code) uses it.
 
 ## Making files
 

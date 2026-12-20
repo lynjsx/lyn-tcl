@@ -91,6 +91,6 @@ Other commands run once, on the server. Using their result where it would have t
 
 ## What is an error
 
-`lynt check` reports unknown variables, commands, components and props; server functions in markup; `[state]` inside an `if`; and what Lyn
-forbids in pages: `eval`, `new Function`, `innerHTML`, `document.write`, `<script>`, `<base>`, `srcdoc`, handlers as text and `javascript:`
-addresses.
+`lynt check` reports unknown variables, commands, components and props; server functions in markup; `[state]` inside an `if`; a `[state]`
+variable that the Tcl lines set and a handler changes; and what Lyn forbids in pages: `eval`, `new Function`, `innerHTML`, `document.write`,
+`<script>`, `<base>`, `srcdoc`, handlers as text and `javascript:` addresses.

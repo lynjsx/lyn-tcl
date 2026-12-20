@@ -48,7 +48,48 @@ namespace eval ::lyn::dev {
         return [::lyn::http::response_json [hmr_fingerprint $hmr] 200 [list \
             [list "Cache-Control" "no-store"] \
             [list "X-Content-Type-Options" "nosniff"] \
+            [list "X-Lyn-Project" [project_id [dict get $hmr rootDir]]] \
         ]]
+    }
+
+    # Names a project to `lynt serve --reuse`, without saying its path
+    proc project_id {rootDir} {
+        return [string range [::lyn::crypto::sha256_hex [::lyn::util::utf8 [::lyn::server::_realpath_dir $rootDir]]] 0 15]
+    }
+
+    # The project_id of the project whose dev server answers there with hot reloading on, or ""
+    variable probe
+    proc project_at {host port {timeoutMs 3000}} {
+        variable probe
+        if {$host in {"" localhost 0.0.0.0}} { set host 127.0.0.1 }
+        if {[catch {socket -async $host $port} chan]} { return "" }
+        set probe [dict create text "" done 0]
+        fconfigure $chan -blocking 0 -translation binary -buffering none
+        fileevent $chan writable [list ::lyn::dev::_probe_ask $chan $host:$port]
+        fileevent $chan readable [list ::lyn::dev::_probe_read $chan]
+        set timer [after $timeoutMs {dict set ::lyn::dev::probe done 1}]
+        while {![dict get $probe done]} { vwait ::lyn::dev::probe }
+        after cancel $timer
+        catch {close $chan}
+        set head [string range [dict get $probe text] 0 [string first "\r\n\r\n" [dict get $probe text]]]
+        if {[regexp -nocase {\r\nX-Lyn-Project:[ \t]*([0-9a-f]+)} $head -> id]} { return $id }
+        return ""
+    }
+
+    proc _probe_ask {chan address} {
+        variable probe
+        fileevent $chan writable {}
+        if {[catch {puts -nonewline $chan "GET /_lyn/hmr HTTP/1.1\r\nHost: $address\r\nAccept: application/json\r\nConnection: close\r\n\r\n"}]} {
+            dict set probe done 1
+        }
+    }
+
+    proc _probe_read {chan} {
+        variable probe
+        if {[catch {read $chan 4096} got]} { dict set probe done 1; return }
+        dict append probe text $got
+        set text [dict get $probe text]
+        if {[eof $chan] || [string first "\r\n\r\n" $text] >= 0 || [string length $text] > 65536} { dict set probe done 1 }
     }
 
     proc profiler_new {{cacheDir ""}} {

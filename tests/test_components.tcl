@@ -2,25 +2,6 @@
 # finds; and the same result from the server and the browser
 
 namespace eval ::lyntest {
-    # Text of a component as the server shows it
-    proc shown {source {name P} {props {}}} {
-        ::lyn::component::reset
-        set compiled [::lyn::compiler::compile_source $source]
-        set routes [::lyn::routing::new_table]
-        ::lyn::compiler::register_compiled_file $compiled routes
-        ::lyn::component::begin_request
-        return [::lyn::component::render_component $name $props]
-    }
-
-    proc check_errors {source} {
-        set dir [make_project [list ui/f.lynt $source] {{"sources": {"ui": "A"}, "pages": ""}}]
-        set out [list]
-        foreach e [::lyn::project::check [::lyn::project::new $dir]] {
-            lappend out "[dict get $e line]:[dict get $e column]: [lindex [split [dict get $e message] \n] 0]"
-        }
-        return $out
-    }
-
     test_case "@Server functions answer with any type; what browser code doesn't call is 404" {
         clean_slate
         lassign [make_app {ui/pages/index.lynt {
