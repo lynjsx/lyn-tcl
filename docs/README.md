@@ -47,7 +47,7 @@ look at [Limits](limits.md) for what it doesn't do.
 | Guide | About |
 | --- | --- |
 | [Hot Reloading](hot-reloading.md) | What `lynt serve` picks up |
-| [Lyn Studio](studio.md) | Routes, database, jobs and requests while developing |
+| [Lyn Studio](studio.md) | Routes, the component graph, database, jobs and requests while developing |
 | [Editors](editors.md) | The language server, Neovim, Helix |
 | [Testing](testing.md) | `::lyn::testing`, and the browser side |
 | [Building and Deploying](building-and-deploying.md) | systemd, HTTPS, production mode |

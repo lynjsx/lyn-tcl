@@ -81,6 +81,7 @@ namespace eval ::lyn::studio {
         switch -- $action {
             overview      { return [_wrap_resp [_api_overview $st]] }
             routes        { return [_wrap_resp [_api_routes $st]] }
+            graph         { return [_wrap_resp [_api_graph $st]] }
             services      { return [_wrap_resp [_api_services $st]] }
             middlewares   { return [_wrap_resp [_api_middlewares $st]] }
             impersonation { return [_wrap_resp [_api_impersonation]] }
@@ -152,7 +153,18 @@ namespace eval ::lyn::studio {
         }
         set adminPref [dict get $st adminPrefix]
         set adminJson [expr {$adminPref ne "" ? [::lyn::json::encode [::lyn::json::jstr $adminPref] 1] : "null"}]
-        return [string map [list "__ADMIN_PREFIX_JSON__" $adminJson] $tpl]
+        set page [string map [list "__ADMIN_PREFIX_JSON__" $adminJson] $tpl]
+        # The component graph view, the same file in every Lyn port
+        set graph [file join [::lyn::root_dir] resources ui studio-graph.js]
+        if {[file isfile $graph]} {
+            set fh [open $graph r]
+            fconfigure $fh -encoding utf-8
+            set js [read $fh]
+            close $fh
+            set at [string last "</body>" $page]
+            if {$at >= 0} { set page "[string range $page 0 [expr {$at - 1}]]<script>\n$js</script>\n[string range $page $at end]" }
+        }
+        return $page
     }
 
     # ------------------------------------------------------------------ what resources/ui/studio.html asks for
@@ -240,6 +252,14 @@ namespace eval ::lyn::studio {
             lappend $kind [::lyn::json::obj {*}$fields]
         }
         return [_ok pages [::lyn::json::jarr $page] endpoints [::lyn::json::jarr $endpoint] serverFunctions [::lyn::json::jarr $rpc]]
+    }
+
+    # Components, their props, what renders what, pages and layouts, and who reads or writes each context
+    proc _api_graph {st} {
+        set proj [_project $st]
+        if {$proj eq ""} { return [_no "This app has no project of .lynt files" 404] }
+        if {[catch {::lyn::graph::build $proj} graph]} { return [_no $graph 500] }
+        return [::lyn::http::response_json $graph]
     }
 
     proc _api_services {st} {

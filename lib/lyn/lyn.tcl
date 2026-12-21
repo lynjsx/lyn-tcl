@@ -22,6 +22,7 @@ foreach _mod {
     routing.tcl
     rpc.tcl
     project.tcl
+    graph.tcl
     dev.tcl
     studio.tcl
     admin.tcl
