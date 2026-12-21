@@ -199,6 +199,7 @@ set _suites {
     test_guards.tcl
     test_services.tcl
     test_consoles.tcl
+    test_studio_graph.tcl
     test_docs.tcl
     test_demos_parity.tcl
     test_demos_access.tcl
