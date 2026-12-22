@@ -56,7 +56,6 @@ namespace eval ::lyntest {
     proc _listed {app headers {peer 127.0.0.1}} { return [string match *ann@x.io* [dict get [_visit $app GET /_lyn/admin/login $headers "" $peer] body]] }
     proc _schema {app headers {peer 127.0.0.1}} { return [dict get [_visit $app GET /_lyn/admin/api/schema $headers "" $peer] status] }
 
-    proc _yes {args} { return 1 }
     proc _password_pw {name password req} { return [expr {$password eq "pw"}] }
     proc _put_session {saved req next} { ::lyn::session::put _lyn_admin $saved; return [uplevel #0 [list {*}$next $req]] }
 

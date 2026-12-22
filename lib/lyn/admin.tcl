@@ -40,7 +40,7 @@ namespace eval ::lyn::admin {
         dict set groups [string tolower $name] [dict create name $name icon $icon order $order description $description]
     }
 
-    # A panel of Tcl code: handlerCmd gets {name typed-value …} and the request
+    # A panel of Tcl code: handlerCmd gets {name value …} and the request
     proc register {id spec handlerCmd} {
         variable registered
         set id [string trim $id]
@@ -893,7 +893,8 @@ namespace eval ::lyn::admin {
         return [_run [dict create name [string range $id 11 end] params [list [dict create name args type object]] attributes [::lyn::attributes::empty] \
             handler [list ::lyn::admin::_call_registered $handler]] [list [::lyn::json::jobj $given]] $req $from]
     }
-    proc _call_registered {handler args req} { return [uplevel #0 [list {*}$handler [::lyn::json::jval [lindex $args 0]] $req]] }
+    # (plain values, as a proc of a .lynt file gets them)
+    proc _call_registered {handler args req} { return [uplevel #0 [list {*}$handler [::lyn::json::unwrap [lindex $args 0]] $req]] }
 
     # The page calls endpoints at their own address; other programs may use this
     proc _run_endpoint {ep id given req from} {
@@ -965,7 +966,7 @@ namespace eval ::lyn::admin {
         set out [list]
         foreach {pattern what} {
             {<([A-Za-z][A-Za-z0-9_.:-]*)\s(?:[^>]*\s)?permission\s*=\s*"([^"]+)"} tag
-            {(isAllowed\s*\(\s*["']|permissions::allowed\s+"?)([A-Za-z0-9._:|,*-]+)} code
+            {(\mcan\s*\(\s*["']|permissions::allowed\s+"?|auth::can\s+"?)([A-Za-z0-9._:|,*-]+)} code
             {(?n)^\s*#()[^\n]*@Permission\s*\(\s*"([^"]+)"} attribute
         } {
             foreach {all first keys} [regexp -all -inline -indices $pattern $source] {
@@ -982,7 +983,11 @@ namespace eval ::lyn::admin {
                 }
                 switch -- $what {
                     tag { set place [list kind [expr {[string match {[A-Z]*} $first] ? "jsx_component" : "jsx_tag"}] tag "<$first permission>"] }
-                    code { set place [list kind [expr {$markup && $line >= $markup ? "jsx_flow" : "component_body"}] tag [expr {[string match is* $first] ? "isAllowed()" : "::lyn::permissions::allowed"}]] }
+                    code {
+                        # A gate of the app isn't a permission
+                        if {[string match *can* $first] && [::lyn::auth::has_gate $keys]} { continue }
+                        set place [list kind [expr {$markup && $line >= $markup ? "jsx_flow" : "component_body"}] tag [expr {[string match can* $first] ? "can()" : "::lyn::[string trim $first { "}]"}]]
+                    }
                     attribute { set place [list kind component_attr tag "# @Permission"] }
                 }
                 lappend out [list $keys [dict create {*}$place component $owner line $line]]

@@ -303,4 +303,6 @@ namespace eval app::api {
     proc _json_body {args} { return [::lyn::json::encode [::lyn::json::obj {*}$args]] }
     proc _emoji {} { return [::lyn::json::jval [::lyn::json::parse {"\ud83c\udf75"}]] }
     proc _js {v} { return [::lyn::json::jstr $v] }
+    # A guard, gate or check that lets everybody in
+    proc _yes {args} { return 1 }
 }
