@@ -284,7 +284,9 @@ namespace eval ::lyn::admin {
             set params [list]
             foreach f [_get $spec fields] {
                 set type [_get $f type [expr {[_get $f input] eq "number" ? "int" : [_get $f input] eq "checkbox" ? "bool" : "string"}]]
-                lappend params [dict create name [dict get $f name] type $type optional [expr {[dict exists $f default] || $type in {bool boolean}}] default [_get $f default]]
+                # (a checkbox that nobody ticks says no)
+                set yesNo [expr {$type in {bool boolean}}]
+                lappend params [dict create name [dict get $f name] type $type optional [expr {[dict exists $f default] || $yesNo}] default [_get $f default [expr {$yesNo ? 0 : ""}]]]
             }
             set f [dict create name $name params $params sourceFile [dict get $r sourceFile] line [dict get $r line]]
             lappend items [_item $adm "registered:$name" admin_rpc $f $spec [dict create method POST path "" discovery registered]]

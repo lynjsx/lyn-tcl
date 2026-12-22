@@ -228,8 +228,9 @@ namespace eval ::lyn::permissions {
         if {$name eq ""} { ::lyn::throw_http 422 "$noun name is required." }
         set slug [string trim $slug]
         if {$slug eq "" && $id ne ""} { return [list $name ""] }
-        set slug [::lyn::util::slugify [if {$slug ne ""} {set slug} else {set name}]]
-        if {$slug eq ""} { set slug [expr {$noun eq "Role" ? "role" : "group"}] }
+        if {$slug eq ""} { set slug $name }
+        # (a name without Latin letters gives none)
+        set slug [::lyn::util::slugify [if {[regexp {[A-Za-z0-9]} $slug]} {set slug} else {format %s custom}]]
         foreach x $all { if {[dict get $x slug] eq $slug && [dict get $x id] ne $id} { ::lyn::throw_http 422 "$noun slug '$slug' already exists." } }
         return [list $name $slug]
     }

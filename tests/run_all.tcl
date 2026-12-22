@@ -198,7 +198,10 @@ set _suites {
     test_requests.tcl
     test_guards.tcl
     test_services.tcl
-    test_consoles.tcl
+    test_studio.tcl
+    test_admin.tcl
+    test_visitor.tcl
+    test_ui.tcl
     test_studio_graph.tcl
     test_docs.tcl
     test_demos_parity.tcl
