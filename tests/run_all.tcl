@@ -199,6 +199,7 @@ set _suites {
     test_security.tcl
     test_compiler_reactivity.tcl
     test_components.tcl
+    test_language.tcl
     test_batteries.tcl
     test_requests.tcl
     test_guards.tcl

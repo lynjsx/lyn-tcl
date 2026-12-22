@@ -594,7 +594,7 @@ namespace eval ::lyn::compiler {
             call - new { _free [lindex $e 2] $locals out; _free_list [lindex $e 3] $locals out }
             tcl { _free_list [lindex $e 3] $locals out }
             fn {
-                set inner $locals
+                set inner [concat $locals [_own_names $e]]
                 foreach p [lindex $e 2] {
                     lappend inner {*}[::lyn::js::pattern_names [lindex $p 0]]
                     _free_pattern [lindex $p 0] $inner out
@@ -603,7 +603,7 @@ namespace eval ::lyn::compiler {
                 if {[lindex $e 4]} { _free [lindex $e 3] $inner out } else { _free_block [lindex $e 3] $inner out }
             }
             func {
-                set inner $locals
+                set inner [concat $locals arguments]
                 foreach p [lindex $e 3] { lappend inner {*}[::lyn::js::pattern_names [lindex $p 0]]; _free [lindex $p 1] $inner out }
                 _free_block [lindex $e 4] $inner out
             }
@@ -1561,12 +1561,15 @@ namespace eval ::lyn::compiler {
     }
 
     # {code isAsync} of a function's parameters and body, with its own idea of whether it waits for something
-    proc _emit_function {params body isExpr async {first ""}} {
+    # The names that a function brings along itself: `arguments`, and its own when it has one
+    proc _own_names {e} { return [expr {[lindex $e 6] eq "function" ? [concat arguments [lindex $e 7]] : [list]}] }
+
+    proc _emit_function {params body isExpr async {first ""} {own {}}} {
         variable C
         set savedAwait [dict get $C(meta) hasAwait]
         dict set C(meta) hasAwait 0
         incr C(cond)
-        _with_locals [_param_names $params] {
+        _with_locals [concat $own [_param_names $params]] {
             set ps [_params_js $params]
             if {$isExpr} {
                 set js [_emit $body]
@@ -1657,8 +1660,11 @@ namespace eval ::lyn::compiler {
             }
             fn {
                 set C(at) $at
-                foreach {ps js waits} [_emit_function [lindex $e 2] [lindex $e 3] [lindex $e 4] [lindex $e 5]] {}
-                return "[expr {$waits ? "async " : ""}]$ps=>$js"
+                foreach {ps js waits} [_emit_function [lindex $e 2] [lindex $e 3] [lindex $e 4] [lindex $e 5] "" [_own_names $e]] {}
+                set async [expr {$waits ? "async " : ""}]
+                # (one written with `function`, or in an object, has its own `this`)
+                if {[lindex $e 6] eq "function"} { return "${async}function [lindex $e 7]$ps$js" }
+                return "$async$ps=>$js"
             }
             jsx { return [_emit_node [lindex $e 2]] }
             tcl { return [_emit_tcl $e] }
@@ -1788,7 +1794,7 @@ namespace eval ::lyn::compiler {
                 return "$out\u007d"
             }
             func {
-                foreach {ps js waits} [_emit_function [lindex $st 3] [lindex $st 4] 0 [lindex $st 5]] {}
+                foreach {ps js waits} [_emit_function [lindex $st 3] [lindex $st 4] 0 [lindex $st 5] "" arguments] {}
                 return "$m[expr {$waits ? "async " : ""}]function [lindex $st 2]$ps$js"
             }
         }

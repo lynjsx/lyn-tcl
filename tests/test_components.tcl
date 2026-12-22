@@ -320,6 +320,12 @@ proc P {} {
             {(() => { try { return 1 } catch (e) { return 2 } })()} "'try' can't be used in markup"
             {(() => { f().x = 1; function f() { return {} } })()} "This can't be assigned to here"
             {delete $o.a} "'delete' can't be used in markup"
+            {(function () { return this })()} "The server can't work out 'this'"
+            {(function () { return arguments.length })(1)} "'arguments' only exists in the browser"
+            {(() => { $n.x.y = 1 })()} "Markup can't change n"
+            {(() => { let q = 1; q() })()} "This isn't a function"
+            {new Map()} "'Map' only exists in the browser: use it in a handler, not in markup"
+            {(async () => await 1)()} "wait for the server"
             {$n instanceof Object} "'Object' only exists in the browser: use it in a handler, not in markup"
         } {
             set ::lyn::ssr::max_steps 3000
@@ -328,6 +334,12 @@ proc P {} {
             assert_eq $rc 1 $line
             assert_contains [string map {<inline> x.lynt} $err] $message $line
         }
+        # The same in a function that the markup calls
+        foreach {body message} {
+            {return new Map()} "<inline>:2:18: 'new' only works in the browser: use it in a handler, not in markup"
+            {$n = 2; return 1} "'$n' can't be changed while the markup is worked out: change it in a handler"
+            {return window.innerWidth} "'window' only exists in the browser"
+        } { assert_throws {shown "proc P {} { set n \[state 1]\nfn f {} { $body }\nreturn (<p>\u007bf()\u007d</p>) }"} [string map {\$n n} $message] }
     }
 
     test_case "Development: a changed, new or removed file is taken in, and nothing of it stays" {

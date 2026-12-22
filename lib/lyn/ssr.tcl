@@ -334,7 +334,14 @@ namespace eval ::lyn::ssr {
                 }
                 return [list $::lyn::json::tag object $d]
             }
-            fn { return [list $::lyn::json::tag function [list [lindex $e 2] [lindex $e 3] [lindex $e 4] $sc]] }
+            fn {
+                # (one with a name of its own can call itself)
+                set name [lindex $e 7]
+                if {$name ne ""} { set sc [linsert $sc 2 [new_frame [dict create]]] }
+                set f [list $::lyn::json::tag function [list [lindex $e 2] [lindex $e 3] [lindex $e 4] $sc]]
+                if {$name ne ""} { dict set ::lyn::ssr::F([lindex $sc 2]) $name $f }
+                return $f
+            }
             tcl { return [tcl_op [lindex $e 2] [lindex $e 3] $sc [lindex $e 1]] }
             assign { return [assign $e $sc] }
             pre - post {

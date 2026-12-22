@@ -4,7 +4,7 @@
 #
 # A node is the list {type position ...}. Types:
 #   num value | str text | tpl strings exprs | regex source flags | id name dollar | this
-#   arr items | obj props | fn params body isExpr async | un op a | pre op a | post op a
+#   arr items | obj props | fn params body isExpr async (function name: it isn't an arrow, and has its own this) | un op a | pre op a | post op a
 #   bin op a b | log op a b | cond a b c | assign op target value | seq items | spread a
 #   mem object name optional | idx object key optional | call fn args optional | new fn args | chain a | await a
 #   jsx node
@@ -539,9 +539,10 @@ namespace eval ::lyn::js {
         variable T; variable V; variable S
         set at $S
         next
-        if {$T eq "id"} { next }
+        set name ""
+        if {$T eq "id"} { set name $V; next }
         set p [params]
-        return [list fn $at $p [blockBody] 0 $async]
+        return [list fn $at $p [blockBody] 0 $async function $name]
     }
 
     proc objectLiteral {} {
@@ -573,7 +574,7 @@ namespace eval ::lyn::js {
                     lappend props [list kv [string trimleft $key "\$"] [assignment]]
                 } elseif {[is (] && $isId} {
                     set p [params]
-                    lappend props [list kv $key [list fn $kAt $p [blockBody] 0 0]]
+                    lappend props [list kv $key [list fn $kAt $p [blockBody] 0 0 function ""]]
                 } elseif {$isId} {
                     set name [string trimleft $raw "\$"]
                     lappend props [list kv $name [list id $kAt $name [expr {[string index $raw 0] eq "\$"}]]]
