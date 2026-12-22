@@ -142,7 +142,7 @@ namespace eval shop::pages {
 }
 ```
 
-`"ssr"` leaves links to the browser.
+`"mpa"` leaves links to the browser: each loads a whole page. (`"ssr"` is an older name for it.)
 
 ## Static files
 

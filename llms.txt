@@ -85,33 +85,36 @@ namespace eval app::pages {
 
 ## Admin and permissions
 
-- `/_lyn/admin` (`lynt serve --admin`, or `::lyn::app::enable_admin $app {requireLogin 1}`) collects procs with `# @Admin(group: "Orders", type: "table", title: "Orders", ability: "orders.view")`. Types: table, log, stats, chart, detail, form, import, action, custom.
+- `/_lyn/admin` (there with `lynt serve`; in production with `--admin` or `::lyn::app::enable_admin $appId {ability admin}`) asks for the account of an administrator (`role` admin or owner, or whoever passes `ability`; or `LYN_ADMIN_PASSWORD_HASH`). It collects endpoints below `/api/admin` and procs with `# @Admin(group: "Orders", type: "table", title: "Orders", ability: "orders.view")`. Types: table, log, stats, chart, detail, form, import, action, custom.
 - `::lyn::permissions::create_role Clerk clerk "" {orders.*}`, `::lyn::permissions::assign_role_to_user $userId $roleId`, `::lyn::permissions::allowed orders.refund`. In markup: `<button permission="orders.refund">`. `*` and `orders.*` are wildcards, `a|b` means one of them.
 
 ## Guides
 
 - [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/getting-started.md): install, first page, `lyn.json`, `.env`
+- [Project Structure](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/project-structure.md): folders and `lyn.json`, the same in every Lyn port
 - [Snippets](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/snippets.md): forms, search, dialog, tabs, theme, paging
 - [Command Line](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/cli.md): every `lynt` command, CI
 - [Components](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/components.md): markup, values, state, events, server functions
 - [Pages, Layouts and Navigation](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/pages.md): URLs, parameters, `Page::` commands, layouts, `navigate()`
 - [Shared Context](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/context.md): `[context]`
 - [The Languages of .lynt](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/browser-stdlib.md): what markup, handlers and Tcl that follows state can use
-- [UI Components](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/ui-components.md): `DataTable`, `Modal`, `Toast`, `Badge`, `Card`
+- [UI Components](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/ui-components.md): `DataTable`, `Pagination`, `VirtualList`, `CrudPanel`, `Modal`, `Toast`, `Badge`, `Card`
 - [JSON Endpoints and Validation](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/endpoints.md): `@Route`, requests, responses, rules, CORS
 - [Database](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/database.md): SQLite, query builder, migrations, models
 - [Cache](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/cache.md): memory and Redis
 - [Uploads and Storage](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/uploads-and-storage.md): files, local disk, S3, signed links
 - [Mail](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/mail.md): SMTP, log, tests
 - [Auth, Permissions and Middleware](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/auth-and-middleware.md): sign-in, guards, gates, roles, sessions, tokens, OAuth
-- [Admin Console](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/admin.md): `/_lyn/admin`, `@Admin`, its API
+- [Admin Console](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/admin.md): `/_lyn/admin`, `@Admin`, who gets in, roles
 - [Security](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/security.md): what to check first, headers, proxies
 - [Live Updates](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/live.md): `[live]`, channels, `::lyn::live::publish`
 - [Jobs and Schedules](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/queue-and-schedule.md): `::lyn::queue`, `::lyn::schedule`
 - [Microservices](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/microservices.md): `@Service`, signed calls
 - [Hot Reloading](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/hot-reloading.md): what is picked up
-- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio.md): `/_lyn/studio` and its API
+- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio.md): `/_lyn/studio`, who gets in, the Online Explorer
+- [Studio and Admin API](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio-api.md): what both answer
 - [Editors](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/editors.md): `lynt lsp`, Neovim, Helix
 - [Testing](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/testing.md): `::lyn::testing`
 - [Building and Deploying](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/building-and-deploying.md): systemd, HTTPS, production mode
 - [Limits](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/limits.md): what this version doesn't do
+- [Upgrading](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/upgrading.md): what changed for existing apps

@@ -26,7 +26,8 @@
 | Mail | No line breaks in addresses and subjects; certificates are checked |
 | Redirects | Stay on the site, unless you say otherwise |
 | Errors | In production the visitor reads "Internal Server Error" |
-| Studio, hot reloading | For this computer, never in production |
+| Studio, hot reloading | For you at this computer, never in production |
+| Admin console | In production always with a sign-in; ten tries a minute, new session at each one, out at once when the account changes |
 
 ## Headers
 
@@ -66,6 +67,16 @@ namespace eval app {
 
 `trusted_proxies_mw`, as above, takes addresses and ranges. Only requests from these may say who the visitor is (`X-Forwarded-For`) and that
 HTTPS was used (`X-Forwarded-Proto`). Without it every visitor has the proxy's address, so they share one rate limit.
+
+The proxy has to send them: nginx needs `proxy_set_header Host $host;` and
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, Apache `ProxyPreserveHost On`; Caddy does it by itself.
+
+## Development servers
+
+Studio, hot reloading, and the admin console without a password are for you at this computer. They refuse whoever connects from elsewhere, and
+what a tunnel or proxy passes on for somebody else. They can't refuse what doesn't say so: `ssh -R`, `ngrok tcp`, a port that a router
+forwards, or nginx with only `proxy_pass`. Don't put these in front of a development server that others can reach.
+[Studio](studio.md#who-gets-in) and the [admin console](admin.md#tunnels-and-proxies) say what to do instead.
 
 ## Requests to other servers
 

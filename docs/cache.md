@@ -20,6 +20,7 @@ namespace eval shop::pages {
 | `::lyn::cache::remember key seconds { … }` | The value that is there, or the result of the script, which is kept |
 | `::lyn::cache::forget key` | Removes one |
 | `::lyn::cache::flush_tag prices` | Removes all that have the tag |
+| `::lyn::cache::clear` | Removes all of them |
 
 ```tcl
 # app/prices.tcl

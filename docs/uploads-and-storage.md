@@ -39,9 +39,7 @@ namespace eval album::pages {
 namespace eval album::api {
     # @Route("POST", "/api/photos")
     # @Auth
-    proc add_photo {req} {
-        if {![dict exists $req files file]} { ::lyn::throw_http 422 "Please choose a file" }
-        set file [dict get $req files file]
+    proc add_photo {file:file} {
         ::lyn::upload::validate $file -maxBytes 5000000 -allowedMimes {image/png image/jpeg}
         set key "[::lyn::crypto::random_hex 16].[::lyn::upload::safe_extension [dict get $file sniffedMime]]"
         ::lyn::storage::put $key [dict get $file data] photos

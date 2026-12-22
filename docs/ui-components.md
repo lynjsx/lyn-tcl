@@ -4,7 +4,10 @@
 
 ```bash
 lynt ui:list
-#   DataTable (Data) — Table that sorts and filters in the browser
+#   DataTable (Data) — Table with search, sorting, a page size, page buttons and rows to pick
+#   Pagination (Navigation) — Page numbers with gaps, Prev and Next, as links that work without JavaScript
+#   VirtualList (Data) — List that draws only the rows in view, for 10,000 and more
+#   CrudPanel (CRUD) — List with a form to add, change and delete, in the browser's memory
 #   Modal (Overlay) — Button that opens a dialog; Escape closes it
 #   Toast (Feedback) — Message from a shared context value
 #   Badge (Display) — Short label in four tones
@@ -12,11 +15,16 @@ lynt ui:list
 lynt ui:add DataTable
 ```
 
+Studio's [UI & Generator](studio.md#the-ui-kit-and-the-online-explorer) tab adds the same with a click, and components that others share on GitHub.
+
 | Use | |
 | --- | --- |
 | `<Badge tone="good">Paid</Badge>` | `neutral`, `good`, `warn` or `bad` |
 | `<Card title="Orders">…</Card>` | |
-| `<DataTable columns={$columns} rows={$rows} />` | `columns`: the keys to show. A click on a heading sorts, the field filters |
+| `<DataTable columns={$columns} rows={$rows} />` | `columns`: the keys to show, or objects with `key` and `label`. Also `per_page={25}`, and `onPick={picked => …}` for the rows that are ticked |
+| `<Pagination page={$page} last_page={$last} total={$total} />` | Links to `?page=2`; `base_url="/posts?page="` for another address |
+| `<VirtualList columns={$columns} rows={$rows} height={400} />` | `columns`: objects with `key` and `label`. Each row has an `id` |
+| `<CrudPanel title="Members" columns={$columns} />` | For a first version: nothing is saved. `lynt make:crud` writes one that is |
 | `<Modal label="Help" title="How it works">…</Modal>` | The button and its dialog |
 | `<Toast />` | Put it in the layout. Any component shows a text with `set toast [context "toast" ""]` and `$toast = "Saved"` |
 
@@ -27,10 +35,10 @@ They bring their styles along, so there is no stylesheet to add.
 ## Writing your own
 
 ```tcl
-# ui/components/pagination.lynt
+# ui/components/pager.lynt
 namespace eval shop::components {
-    # <Pagination page={$page} pages={12} onPick={n => $page = n} />
-    proc Pagination {page:int pages:int onPick} {
+    # <Pager page={$page} pages={12} onPick={n => $page = n} />
+    proc Pager {page:int pages:int onPick} {
         return (
             <nav class="pages" aria-label="Pages">
                 <button type="button" disabled={$page <= 1} onClick={() => onPick($page - 1)}>Back</button>
@@ -67,7 +75,7 @@ namespace eval shop::pages {
         return (
             <main>
                 <ul>{$rows.map(r => <li key={r.id}>{r.name}</li>)}</ul>
-                <Pagination page={$page} pages={12} onPick={pick} />
+                <Pager page={$page} pages={12} onPick={pick} />
             </main>
         )
     }

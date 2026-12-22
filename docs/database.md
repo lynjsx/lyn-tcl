@@ -126,11 +126,12 @@ namespace eval shop {
 `::lyn::model::find Member 7` gives one row, `::lyn::model::all Member` every row. `guarded {role}` instead of `fillable` names the columns
 that a form can't set, `hidden {password}` those that `find` and `all` leave out, `primaryKey` another key than `id`.
 
-Source the files in `app/models/` from the [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file):
+`lynt make:model Member` writes such a file. The [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file) of `lynt new` sources what is
+in `app/models/`; in an older app add it:
 
 ```tcl
 # app/boot.tcl
-foreach file [glob -directory [file join [file dirname [info script]] models] *.tcl] { source $file }
+foreach file [glob -nocomplain -directory [file join [file dirname [info script]] models] *.tcl] { source -encoding utf-8 $file }
 ```
 
 ## Good to know

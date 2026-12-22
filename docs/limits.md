@@ -40,6 +40,8 @@ What version 0.2.0 doesn't do, or does differently than you may expect.
 ## Tools
 
 - Changes in `.tcl` files need a restart of `lynt serve`.
+- `lynt new` has one kind of app.
+- Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 can.
 - The language server shows errors and completes a few names; it has no definitions or hover texts. There is no VS Code extension yet.
 
 ## Not tested

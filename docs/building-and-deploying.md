@@ -47,13 +47,15 @@ APP_ENV=production
 
 ## HTTPS
 
-Put a web server in front. With Caddy:
+Put a web server in front, one that says whose request it passes on. Caddy does by itself:
 
 ```text
 shop.example.com {
     reverse_proxy 127.0.0.1:8080
 }
 ```
+
+nginx needs `proxy_set_header Host $host;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, Apache `ProxyPreserveHost On`.
 
 And tell Lyn to believe it, or every visitor has the proxy's address:
 
@@ -80,7 +82,7 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | Errors | The message, and the Tcl trace in the log | "Internal Server Error"; the message is in the log |
 | Session cookie | `Secure` over HTTPS | always `Secure`: sign-ins need HTTPS, or `localhost` |
 | Mail without a server | goes to a log file | an error |
-| Admin console | `--admin`: open for this computer | asks for a sign-in |
+| [Admin console](admin.md) | on, for this computer; asks for a sign-in when the app has accounts | only with `--admin` or `enable_admin`; always asks for a sign-in |
 
 ## Limits of the server
 

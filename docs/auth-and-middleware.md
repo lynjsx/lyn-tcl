@@ -187,6 +187,7 @@ namespace eval shop::pages {
   protects.
 - `create_role` and `create_group` give a dict with the `id`. `*` and `orders.*` are wildcards, `a|b` means one of them.
 - In Tcl: `::lyn::permissions::allowed orders.refund`. Groups: `::lyn::permissions::create_group "Night shift" night "" $roleIds $userIds`.
+- An account whose `role` is the short name of a role, `clerk`, has that role's permissions without `assign_role_to_user`.
 - The [admin console](admin.md#roles-and-permissions) has screens for roles, groups and permissions.
 
 ## Middleware

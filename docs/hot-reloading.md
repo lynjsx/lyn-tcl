@@ -11,4 +11,4 @@ components. Only a component that stands inside another one with state starts ag
 
 A file with an error shows the message on the page, with its file and line. Save the fix, and the page comes back.
 
-Pages ask `/_lyn/hmr` every two seconds. It answers this computer only, and doesn't exist in production. `lynt serve --no-hot` turns it off.
+Pages ask `/_lyn/hmr` every two seconds. It answers [this computer only](studio.md#who-gets-in), and doesn't exist in production. `lynt serve --no-hot` turns it off.

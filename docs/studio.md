@@ -1,20 +1,72 @@
 # Lyn Studio
 
-`lynt serve` has development tools at `/_lyn/studio`:
+`lynt serve` has development tools at `/_lyn/studio`. They look and work as in every other Lyn port:
 
-| Screen | Shows |
+| Tab | Shows |
 | --- | --- |
-| Overview | Counts of pages, endpoints and functions, and the state of the app |
-| Routes | Pages, endpoints, server functions, services and middlewares |
-| Components | The component graph: props, what renders what, pages and layouts, who reads or writes each context |
-| Database | Tables and their rows, SQL, migrations |
-| Jobs | Waiting and failed ones: run, try again, remove |
+| Overview | Counts of components, pages, endpoints, functions and tables, the last compile, the cache (its keys, not the values), and `.env` |
+| Routes & RPC | Pages, endpoints and server functions with their parameters and guards; call a function and see the answer; the [microservices](microservices.md) that this app knows |
+| Components | [The component graph](#components-the-component-graph): props, what renders what, who reads or writes each context |
+| Auth & Middleware | Who is signed in, sign in as somebody else without a password, the middlewares, which routes are guarded |
+| Database | Tables and their rows, SQL, migrations, and the jobs: waiting and failed ones, run, try again, remove |
+| UI & Generator | [Components to add](#the-ui-kit-and-the-online-explorer), a generator of pages for a table, bundles to pass on |
 | Profiler | The last 100 requests: status, time, SQL statements, errors |
-| Sign in as | Take on an account without its password |
-| UI kit | Add components and pages to the project |
+| Diagnostics | What `lynt check` says |
 
-It answers only this computer, under the name `localhost` or an address, and neither a page of another site nor a request that came through a
-proxy. Another name that you use for this computer goes into `LYN_STUDIO_HOSTS`. In production it doesn't exist.
+- **SQL** runs one statement that only reads, in a connection that can't write. Tick **Allow write queries** for others. It shows the first
+  200 rows.
+- **`.env`**: values of names such as `APP_KEY` or `DB_PASSWORD` come without their middle (`sk_l••••••••3f9a`). **Unmask** and **Copy** fetch
+  the whole value, and only of what `.env` set.
+- **Sign in as** is an account of your users table, and **Stop** brings your own session back. When a `-sessionUserResolver` doesn't follow
+  the session, Studio says so instead.
+
+## Who gets in
+
+Only you, at this computer:
+
+- The request comes from this computer, and says of nobody else that it was made for them. Tunnels and proxies (ngrok, cloudflared, nginx with
+  the lines below) connect from `127.0.0.1` for visitors anywhere, but pass on whose request it is in `X-Forwarded-For` and similar headers.
+- It asks for `localhost`, `*.localhost`, an IP address, or a name in `LYN_STUDIO_HOSTS` (with commas, in `.env`). Any other name could belong
+  to a page of another site that points it at your computer. `lynt serve --host=my-mac.local` allows its own name.
+- It isn't from a page of another site. What changes something is a `POST` with the header `X-Lyn-Studio: 1`.
+
+In production Studio doesn't exist: `::lyn::app::enable_studio` is an error there. An app that starts its own server can let others in on a test
+site, `::lyn::app::enable_studio $appId {guard ::app::may_use_studio allowedHosts {test.example.com}}`: the command gets the request, and only
+`1` and `true` let in.
+
+**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never put these in front of a
+development server that others can reach:
+
+- Raw TCP forwards: `ssh -R`, `ngrok tcp`, a port that a router forwards.
+- A proxy that isn't set to pass the address on. nginx with only `proxy_pass` is one.
+
+A proxy on your own computer needs these lines. Apache passes the address on by itself; add `ProxyPreserveHost On`.
+
+```text
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+To use Studio on another machine, bring its port to yours and open `http://localhost:8080/_lyn/studio`:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 me@dev.example.com
+```
+
+## The UI kit and the Online Explorer
+
+**UI kit** has the components of [`lynt ui:list`](ui-components.md), a generator that makes a page with list, form, search and import for a
+table or a list of fields, and an export of your own components as one file.
+
+The **Online Explorer** lists what others share in a GitHub repository, `lynjsx/tcl-components` unless you name another. You see the source,
+the notes and a demo before you add one.
+
+- What you look at is what you get: a listing is of one commit, and installing takes the file of that commit.
+- `lyn-ui.lock.json` in your project says where each file came from, with its SHA-256. Commit it. Installing the same commit again must give
+  the same file, or nothing is written. `lynt ui:verify` lists the files that were edited or deleted since.
+- A demo runs in a process of its own and there in a safe interpreter of Tcl, without your files, `.env` and database, for ten seconds at most,
+  and is shown in a frame that can't reach the page around it. What you add to your project is code of somebody else: read it first.
+- GitHub allows 60 questions in an hour to those who don't sign in. A list is kept in `.lyn-cache` for five minutes; **Refresh** asks again.
 
 ## Components: the component graph
 
@@ -62,5 +114,11 @@ Its screens are made from a JSON API at `/_lyn/studio/api/`:
 
 ```bash
 curl http://127.0.0.1:8080/_lyn/studio/api/routes
-curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' -X POST -d '{"id":"all"}' http://127.0.0.1:8080/_lyn/studio/api/queue/retry
+curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' -X POST -d '{"all":true}' http://127.0.0.1:8080/_lyn/studio/api/queue/retry
 ```
+
+Every Lyn port answers in the same shapes: [the whole contract](studio-api.md#2-studio).
+
+## The console of your app
+
+Studio is for the app's code. For its data, with accounts that may come in on a server, there is the [Admin Console](admin.md).
