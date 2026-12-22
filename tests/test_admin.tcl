@@ -156,8 +156,6 @@ namespace eval app::pages {
         assert_true {![::lyn::json::unwrap [::lyn::json::jget $answer ok]] && [::lyn::json::unwrap [::lyn::json::jget $answer status]] == $status} "$id: [::lyn::json::encode $answer]"
         return [list $status [::lyn::json::jget_str $answer error]]
     }
-    # (Tcl 8.5 has more than one way to hold a character beyond the first 65536: the bytes are the same)
-    proc _same {got want {msg ""}} { assert_eq [::lyn::util::utf8 $got] [::lyn::util::utf8 $want] $msg }
     proc _by_id {items id} { foreach it $items { if {[dict get $it id] eq $id} { return $it } }; error "There is no item $id" }
 
     # ------------------------------------------------------------------ panels
@@ -911,6 +909,19 @@ namespace eval app::pages {
         assert_eq [dict get [_admin $t "rbac/inspect?userId=7&check=notes.edit"] check allowed] 1 "somebody of a group, without a table of users"
         _admin_no $t 404 rbac/inspect?userId=8
         foreach action {rbac/roles rbac/groups rbac/permissions} { foreach method {POST DELETE} { assert_eq [_admin_no $t 400 $action {{"name":"x","key":"a.b","id":1}} $method] "Connect a database to change roles, groups and permissions" } }
+        # Tcl code may still do all of it, for as long as the program runs
+        set id [dict get $role id]
+        assert_eq [dict get [::lyn::permissions::update_role $id Writer "Writes" {notes.see NOTES.see " "}] permissions] notes.see
+        assert_eq [dict get [::lyn::permissions::update_role $id Writer "" {} writer] slug] writer
+        assert_throws { ::lyn::permissions::update_role 99 X } "Role #99 not found."
+        assert_throws { ::lyn::permissions::create_role Writer } "already exists"
+        set gid [dict get [lindex [::lyn::permissions::all_groups] 0] id]
+        assert_eq [dict get [::lyn::permissions::update_group $gid Office "" [list $id $id] {7 " 8 " 7} office] memberIds] {7 8}
+        assert_throws { ::lyn::permissions::update_group 99 X } "User group #99 not found."
+        assert_throws { ::lyn::permissions::update_group $gid X "" {99} } "Role #99 not found."
+        ::lyn::permissions::define a.b
+        assert_eq "[::lyn::permissions::delete_custom a.b] [::lyn::permissions::delete_custom a.b]" "1 0"
+        assert_eq "[::lyn::permissions::delete_group $gid] [::lyn::permissions::delete_group $gid] [::lyn::permissions::delete_role $id] [::lyn::permissions::delete_role $id]" "1 0 1 0"
         # A database that can only be read: looking makes no tables
         set dir [make_temp_dir readonly]
         sqlite3 raw $dir/ro.sqlite

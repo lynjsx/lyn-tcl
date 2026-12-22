@@ -302,6 +302,8 @@ namespace eval app::api {
     }
     proc _json_body {args} { return [::lyn::json::encode [::lyn::json::obj {*}$args]] }
     proc _emoji {} { return [::lyn::json::jval [::lyn::json::parse {"\ud83c\udf75"}]] }
+    # (Tcl 8.5 has more than one way to hold a character beyond the first 65536: the bytes are the same)
+    proc _same {got want {msg ""}} { assert_eq [::lyn::util::utf8 $got] [::lyn::util::utf8 $want] $msg }
     proc _js {v} { return [::lyn::json::jstr $v] }
     # A guard, gate or check that lets everybody in
     proc _yes {args} { return 1 }
