@@ -68,7 +68,7 @@ namespace eval ::lyn::studio {
         set host [::lyn::http::header $req Host ""]
         set allowed [concat [dict get $st allowedHosts] [::lyn::visitor::names [::lyn::env::get LYN_STUDIO_HOSTS ""]]]
         # Every browser sends Host. With a guard, its own rules count, unless there is a list of names
-        if {[string trim $host] ne "" && ($guard eq "" || [llength $allowed])} {
+        if {[string trim $host " \t"] ne "" && ($guard eq "" || [llength $allowed])} {
             set name [::lyn::visitor::unknown_host $host $allowed]
             if {$name eq "" && $guard ne "" && [::lyn::visitor::host_name $host] ni [_names $allowed]} { set name [::lyn::visitor::host_name $host] }
             if {$name ne ""} {
@@ -96,7 +96,7 @@ namespace eval ::lyn::studio {
     # What each kind of action asks for on top of that
     proc _refuse_action {kind req} {
         if {$kind eq "read"} { return "" }
-        set site [string tolower [string trim [::lyn::http::header $req Sec-Fetch-Site ""]]]
+        set site [string tolower [::lyn::http::header $req Sec-Fetch-Site ""]]
         if {$kind eq "frame"} {
             if {$site ne "same-origin"} { return [::lyn::demo::answer 403 "A demo opens only in a frame of Lyn Studio"] }
             return ""

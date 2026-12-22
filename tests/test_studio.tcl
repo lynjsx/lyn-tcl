@@ -3,116 +3,6 @@
 source [file join $_tests_dir contract.tcl]
 
 namespace eval ::lyntest {
-    # A project in the standard layout with some of everything
-    variable studio_files {
-        .env "APP_NAME=\"Tea Shop\"\nMAIL_PASSWORD=mail-pass-123\nEMPTY=\n"
-        lyn.json {{"name": "Tea Shop", "bootstrap": "app/boot.tcl", "database": "database/app.sqlite"}}
-        app/boot.tcl {
-namespace eval app {
-    proc boot {appId rootDir} {
-        ::lyn::context::set_val plan pro
-        ::lyn::app::use $appId ::lyn::middleware::request_id_mw
-        ::lyn::queue::register welcome ::app::welcome
-        ::lyn::queue::register broken ::app::broken
-    }
-    proc welcome {payload job} { return [::lyn::json::obj sent [::lyn::json::jint 3]] }
-    proc broken {payload job} { ::lyn::throw_http 502 "The mail server said no" }
-}
-}
-        ui/components/parts.lynt {
-namespace eval app::components {
-    # <Card title="Tea" count={2}>...</Card>
-    proc Card {title:string {count:int 0} children} {
-        return (<div class="card"><h2>{$title} ({$count})</h2>{$children}</div>)
-    }
-    proc Cart {} {
-        set cart [context "cart" [jarr {}]]
-        set plan [::lyn::context::get plan]
-        return (<button onClick={() => $cart = save_order("tea", 2)}>{$cart.length} in the cart, {$plan}</button>)
-    }
-}
-}
-        ui/pages/layout.lynt {
-namespace eval app::pages {
-    proc Layout {children} { return (<main><Cart />{$children}</main>) }
-}
-}
-        ui/pages/index.lynt {
-namespace eval app::pages {
-    proc Home {} { return (<Card title="Teas"><p>hello</p></Card>) }
-}
-}
-        ui/pages/office.lynt {
-namespace eval app::pages {
-    # @Can("office")
-    proc Office {} { return (<p permission="orders.edit">office</p>) }
-}
-}
-        ui/api/orders.lynt {
-namespace eval app::api {
-    # @Server
-    # @RateLimit(20, 60)
-    proc save_order {item:string {count:int 1}} { return [::lyn::json::jarr [list [::lyn::json::jstr $item]]] }
-    # @Server
-    # @Service("billing")
-    proc charge {amount:float} { return ok }
-    # @Server
-    proc sign_in {email:string password:string} { return "hello $email" }
-    # @Route("GET", "/api/orders/{id}")
-    # @Auth
-    proc order {id:int {full:bool false}} { return [::lyn::json::obj id [::lyn::json::jint $id]] }
-}
-}
-        database/migrations/001_users.sql "-- UP\nCREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT, api_token TEXT);\nINSERT INTO users VALUES (1, 'Ann', 'ann@x.io', 'admin', 'hash-1', 'tok-1'), (2, 'Bob', 'bob@x.io', 'member', 'hash-2', 'tok-2');\n-- DOWN\nDROP TABLE users;\n"
-        database/migrations/002_notes.sql "-- UP\nCREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT DEFAULT 'x', at INTEGER);\n-- DOWN\nDROP TABLE notes;\n"
-    }
-
-    # {app tester folder}, with `more` files, and the migrations run unless `migrate` is 0
-    proc _studio_app {{more {}} {migrate 1}} {
-        variable studio_files
-        clean_slate
-        ::lyn::db::reset
-        ::lyn::cache::reset
-        ::lyn::mesh::reset
-        set dir [make_temp_dir studio]
-        foreach {path text} [concat $studio_files $more] { if {$text ne "-"} { put_file $dir $path $text } }
-        foreach {path text} $more { if {$text eq "-"} { file delete $dir/$path } }
-        set app [::lyn::app::new [dict create project [::lyn::project::new $dir] studioEnabled 1]]
-        if {$migrate} { ::lyn::migrations::migrate $dir/database/migrations }
-        return [list $app [::lyn::testing::tester_new $app] $dir]
-    }
-    proc _studio_end {dir} {
-        ::lyn::db::reset
-        ::lyn::outbound::mock ""
-        file delete -force $dir
-    }
-
-    variable from_studio {X-Lyn-Studio 1 Sec-Fetch-Site same-origin Origin http://127.0.0.1:8080 Content-Type application/json}
-    # The answer to an action as {status typed-body}. A body makes it a POST
-    proc _studio_send {t action {body ""} {headers ""}} {
-        variable from_studio
-        if {$headers eq ""} { set headers $from_studio }
-        set res [::lyn::testing::request $t [expr {$body eq "" ? "GET" : "POST"}] /_lyn/studio/api/$action $headers [::lyn::util::utf8 $body]]
-        return [list [dict get $res status] [typed_body $res]]
-    }
-    # The same for an answer that is fine and as the document says; as plain values
-    proc _studio {t action {body ""}} {
-        foreach {status answer} [_studio_send $t $action $body] break
-        if {$status != 200} { error "$action: $status [::lyn::json::encode $answer]" }
-        shape::check $action $answer
-        return [::lyn::json::unwrap $answer]
-    }
-    # And for one that is refused: its message
-    proc _studio_no {t status action {body ""}} {
-        foreach {got answer} [_studio_send $t $action $body] break
-        assert_eq $got $status "$action $body: [::lyn::json::encode $answer]"
-        assert_eq [dict keys [::lyn::json::jval $answer]] error "$action $body: only an error"
-        return [::lyn::json::jget_str $answer error]
-    }
-    proc _json_body {args} { return [::lyn::json::encode [::lyn::json::obj {*}$args]] }
-    proc _emoji {} { return [::lyn::json::jval [::lyn::json::parse {"\ud83c\udf75"}]] }
-    proc _js {v} { return [::lyn::json::jstr $v] }
-
     # GitHub with one repository of components, for `outbound::mock`. The variable `github` can say another answer for a URL
     variable github [dict create]
     variable github_calls [list]
@@ -334,7 +224,7 @@ namespace eval app::api {
                     if {$method eq "GET"} { assert_eq [::lyn::http::get_header $res Allow ""] POST }
                 } elseif {$kind eq "frame"} {
                     assert_eq $status 403 "$action $headers"
-                } elseif {[regexp {cross-site|evil|9999|null} $headers]} {
+                } elseif {[regexp {cross-site|strange|evil|9999|null} $headers]} {
                     assert_eq $status 403 "$action $headers"
                 } elseif {$kind eq "call"} {
                     assert_eq [expr {$status == 403}] [expr {$headers ni {{X-Lyn-Studio 1}}}] "$action $headers: $status"

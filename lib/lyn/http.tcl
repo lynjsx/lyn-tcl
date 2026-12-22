@@ -257,7 +257,7 @@ namespace eval ::lyn::http {
         # Normalize headers (lowercase key -> value)
         set hdrs [dict create]
         foreach {k v} $headers {
-            dict set hdrs [string tolower [string trim $k]] [string trim $v]
+            dict set hdrs [string tolower [string trim $k " \t"]] [string trim $v " \t"]
         }
         set host [expr {[dict exists $hdrs host] ? [dict get $hdrs host] : "127.0.0.1:8080"}]
 

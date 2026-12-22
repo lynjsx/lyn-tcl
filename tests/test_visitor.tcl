@@ -1,0 +1,346 @@
+# tests/test_visitor.tcl — Who counts as the developer at this computer. A tunnel (ngrok, cloudflared) or a proxy connects from
+# 127.0.0.1 for visitors anywhere: they must not get Studio, hot reloading, the Admin Console without a password or its quick sign-in.
+
+source [file join $_tests_dir contract.tcl]
+
+namespace eval ::lyntest {
+    # What visitors of a tunnel send: its own name, or the Host rewritten to localhost, with each kind of header
+    variable tunnels {
+        "its own name" {Host abc.example-tunnel.dev X-Forwarded-For 203.0.113.9 Origin https://abc.example-tunnel.dev}
+        "Host rewritten" {Host localhost:8080 X-Forwarded-For 203.0.113.9}
+        "a visitor who says 127.0.0.1" {Host localhost X-Forwarded-For "127.0.0.1, 203.0.113.9"}
+        "IPv6" {Host localhost X-Forwarded-For 2001:db8::7}
+        "X-Real-IP" {Host localhost X-Real-IP 203.0.113.9}
+        "CF-Connecting-IP" {Host 127.0.0.1:8080 CF-Connecting-IP 203.0.113.9}
+        "True-Client-IP" {Host localhost True-Client-IP 203.0.113.9}
+        "X-Client-IP" {Host localhost X-Client-IP 203.0.113.9}
+        "X-Cluster-Client-IP" {Host localhost X-Cluster-Client-IP 203.0.113.9}
+        "Fly-Client-IP" {Host localhost Fly-Client-IP 203.0.113.9}
+        "a tunnel in front of a local proxy" {Host localhost X-Forwarded-For "203.0.113.9:4000, 127.0.0.1"}
+        "Forwarded" {Host localhost Forwarded "for=127.0.0.1, for=\"\[2001:db8::7\]:4711\";proto=https"}
+        "Forwarded after a quote the visitor left open" {Host localhost Forwarded "for=\"127.0.0.1:, for=\"203.0.113.9:4711\";host=\"localhost:8080\""}
+        "the same with a bracket" {Host localhost Forwarded "for=\"\[::1\], for=\"\[2001:db8::7\]:4711\""}
+        "the same without quotes of its own" {Host localhost Forwarded "for=\"127.0.0.1:, for=203.0.113.9"}
+        "more than an address" {Host localhost X-Forwarded-For "127.0.0.1:80 203.0.113.9"}
+        "an address it hides" {Host localhost X-Forwarded-For unknown}
+        "only the name" {Host localhost X-Forwarded-Host abc.example-tunnel.dev}
+        "two headers of one name, the visitor's last" {Host localhost X-Forwarded-For 203.0.113.9 X-Forwarded-For 127.0.0.1}
+        "two headers of one name, the visitor's first" {Host localhost X-Forwarded-For 127.0.0.1 X-Forwarded-For 203.0.113.9}
+        "the name with other characters" {Host localhost X-Forwarded-For 127.0.0.1 X_Forwarded.For 203.0.113.9}
+        "glued to a line before it" {Host localhost X-AX-Forwarded-For 203.0.113.9}
+    }
+    variable at_home {
+        "localhost" {Host localhost:8080 Origin http://localhost:8080 Sec-Fetch-Site same-origin}
+        "127.0.0.1" {Host 127.0.0.1:8080}
+        "\[::1\]" {Host "\[::1\]:8080"}
+        "app.localhost" {Host app.localhost}
+        "no Host" {}
+        "behind a proxy of the developer's" {Host localhost:8080 X-Forwarded-For 127.0.0.1 X-Forwarded-Host localhost:8080 X-Forwarded-Proto http}
+        "with Forwarded and X-Real-IP" {Host localhost Forwarded "for=\"\[::1\]:4711\";proto=http" X-Real-IP ::1}
+        "through two local proxies" {Host localhost X-Forwarded-For "::1, 127.0.0.1:9000" Via "1.1 local"}
+        "an empty header" {Host localhost X-Forwarded-For ""}
+    }
+
+    # A browser of its own: `jar` keeps the cookie of its session
+    variable jar ""
+    # The answer to a request with exactly these headers: the headers of the console's page, the cookie and `headers`
+    proc _visit {app method uri headers {body ""} {peer 127.0.0.1}} {
+        variable jar
+        set all {X-Lyn-Admin 1 X-Lyn-Studio 1 Content-Type application/json}
+        if {$jar ne ""} { lappend all Cookie $jar }
+        set res [::lyn::app::handle $app [::lyn::http::request_new $method $uri [concat $all $headers] $body $peer]]
+        foreach c [::lyn::http::all_headers $res Set-Cookie] { set jar [lindex [split $c ";"] 0] }
+        return $res
+    }
+    proc _quick {app headers {peer 127.0.0.1}} { variable jar ""; return [dict get [_visit $app POST /_lyn/admin/api/dev-login $headers {{"id":"1"}} $peer] status] }
+    proc _listed {app headers {peer 127.0.0.1}} { return [string match *ann@x.io* [dict get [_visit $app GET /_lyn/admin/login $headers "" $peer] body]] }
+    proc _schema {app headers {peer 127.0.0.1}} { return [dict get [_visit $app GET /_lyn/admin/api/schema $headers "" $peer] status] }
+
+    proc _yes {args} { return 1 }
+    proc _password_pw {name password req} { return [expr {$password eq "pw"}] }
+    proc _put_session {saved req next} { ::lyn::session::put _lyn_admin $saved; return [uplevel #0 [list {*}$next $req]] }
+
+    test_case "Visitors: addresses and names of this computer" {
+        foreach a [list 127.0.0.1 127.8.9.10 ::1 0:0:0:0:0:0:0:1 0000:0000:0000:0000:0000:0000:0000:0001 ::ffff:127.0.0.1 " 127.0.0.1\t" localhost] {
+            assert_true {[::lyn::visitor::is_loopback $a]} "$a is this computer"
+        }
+        foreach a [list "" 128.0.0.1 10.0.0.1 0.0.0.0 :: ::2 ::ffff:10.0.0.1 2001:db8::1 127.0.0.1.evil.test 127.1 127.0.0.256 2130706433 unknown "127.0.0.1\x00" "\x00"] {
+            assert_true {![::lyn::visitor::is_loopback $a]} "'$a' isn't"
+        }
+        foreach h [list localhost LOCALHOST:8080 a.localhost 127.0.0.1:80 "\[::1\]" "\[::1\]:80" ::1] { assert_true {[::lyn::visitor::is_local_host $h]} "$h names this computer" }
+        foreach h [list "" :80 "\[\]" "\[::1" evil.test localhost.evil.test evillocalhost localhost@evil.test 192.168.1.5 0.0.0.0 "\[2001:db8::1\]" "localhost\x00" "local\x00host"] {
+            assert_true {![::lyn::visitor::is_local_host $h]} "$h doesn't"
+        }
+    }
+
+    test_case "Visitors: every header of a tunnel, by any name, and never the other way around" {
+        variable tunnels; variable at_home
+        foreach {case headers} $tunnels {
+            assert_true {[::lyn::visitor::remote_header $headers] ne ""} "a tunnel's visitor: $case"
+            assert_true {![::lyn::visitor::is_local [::lyn::http::request_new GET / $headers "" 127.0.0.1]]} $case
+        }
+        foreach {case headers} $at_home {
+            assert_eq [::lyn::visitor::remote_header $headers] "" "at this computer: $case"
+            assert_true {[::lyn::visitor::is_local [::lyn::http::request_new GET / $headers "" ::1]]} $case
+            # Headers never make someone who connects from elsewhere local
+            assert_true {![::lyn::visitor::is_local [::lyn::http::request_new GET / $headers "" 192.168.1.20]]} "$case, from the network"
+        }
+        assert_eq [::lyn::visitor::remote_header {X_REAL_IP 203.0.113.9}] "X-Real-Ip: 203.0.113.9"
+        assert_eq [::lyn::visitor::remote_header {X-AX-Forwarded-For 127.0.0.1}] ""
+        assert_true {[::lyn::visitor::remote_header {" cX-Forwarded-For" 127.0.0.1}] ne ""} "no header has a space in its name"
+        assert_eq [::lyn::visitor::remote_header {Host myapp.test X-Forwarded-Host myapp.test:443}] "" "the app's own name, from a local proxy"
+        assert_eq [::lyn::visitor::remote_header {Host myapp.test X-Forwarded-Host "myapp.test, other.test"}] "X-Forwarded-Host: myapp.test, other.test"
+        # A refusal says which header, and not all of a long one
+        set req [::lyn::http::request_new GET / [list Host localhost X-Forwarded-For [string repeat 9 5000]] "" 127.0.0.1]
+        assert_contains [::lyn::visitor::reason $req] "(X-Forwarded-For: 999"
+        assert_true {[string length [::lyn::visitor::reason $req]] < 320}
+        assert_contains [::lyn::visitor::reason [::lyn::http::request_new GET / {Host localhost} "" 192.168.1.20]] "comes from another computer (192.168.1.20)"
+        assert_eq [::lyn::visitor::reason [::lyn::http::request_new GET / {Host localhost} "" 127.0.0.1]] ""
+    }
+
+    test_case "Quick sign-in: listed and given only at this computer, at a name of this computer" {
+        variable tunnels; variable at_home; variable jar
+        lassign [_studio_app] app t dir
+        foreach {case headers} $at_home {
+            assert_true {[_listed $app $headers]} "listed: $case"
+            assert_eq [_quick $app $headers] 200 $case
+            assert_eq [_schema $app $headers] 200 "$case, signed in"
+        }
+        foreach hosts [list "" "abc.example-tunnel.dev, evil.test"] {
+            # what the refusal of an unknown name suggests doesn't help a tunnel
+            ::lyn::env::set_var LYN_ADMIN_HOSTS $hosts
+            foreach {case headers} [concat $tunnels {"DNS rebinding" {Host evil.test} "an address of the network" {Host 192.168.1.5}}] {
+                assert_true {![_listed $app $headers]} "not listed: $case ($hosts)"
+                assert_eq [_quick $app $headers] 403 "$case ($hosts)"
+                assert_true {$jar eq "" || [_schema $app {Host localhost}] == 401} "no session: $case"
+            }
+        }
+        foreach {case headers} $at_home { assert_eq [_quick $app $headers 192.168.1.20] 403 "$case, from the network" }
+        # The developer at a name of their own is told where it works; nobody else is
+        ::lyn::env::set_var LYN_ADMIN_HOSTS myapp.test,abc.example-tunnel.dev
+        set hint {"openAtLocalhost":true}
+        assert_contains [dict get [_visit $app GET /_lyn/admin/login {Host myapp.test}] body] $hint
+        foreach headers {{Host localhost} {Host myapp.test X-Forwarded-For 203.0.113.9}} { assert_not_contains [dict get [_visit $app GET /_lyn/admin/login $headers] body] $hint }
+        # Wrong ids, and accounts that aren't an administrator's
+        foreach {body status} {{{}} 422 {{"id":null}} 422 {{"id":""}} 422 {{"id":["1"]}} 422 {{"id":true}} 422 {{"id":2}} 403 {{"id":"99"}} 403 {{"id":"1 OR 1=1"}} 403 {{"id":1}} 200 {[1]} 400 {"id"} 400 {} 422} {
+            set jar ""
+            assert_eq [dict get [_visit $app POST /_lyn/admin/api/dev-login {Host localhost} $body] status] $status $body
+        }
+        assert_eq [dict get [_visit $app GET /_lyn/admin/api/dev-login {Host localhost}] status] 405
+        _studio_end $dir
+    }
+
+    test_case "Quick sign-in: off as soon as anything else says who may come in" {
+        variable tunnels; variable at_home; variable jar
+        lassign [_studio_app] app t dir
+        set hash [::lyn::auth::hash supersecret]
+        foreach {name value} [list LYN_ADMIN_PASSWORD supersecret LYN_ADMIN_PASSWORD_HASH $hash] {
+            ::lyn::env::set_var $name $value
+            foreach {case headers} [concat $at_home $tunnels] {
+                assert_true {![_listed $app $headers]} "$name: $case"
+                assert_eq [_quick $app $headers] 403 "$name: $case"
+            }
+            # The password works through a tunnel, once the tunnel's name is allowed: it doesn't switch the Host check off here
+            set tunnel [lindex $tunnels 1]
+            set login {{"email":"admin","password":"supersecret"}}
+            set jar ""
+            set no [_visit $app POST /_lyn/admin/api/login $tunnel $login]
+            assert_eq [dict get $no status] 403
+            assert_contains [dict get $no body] "does not answer to Host 'abc.example-tunnel.dev'"
+            assert_eq [_schema $app {Host 192.168.1.5:8080}] 401 "an address is no name of another site"
+            ::lyn::env::set_var LYN_ADMIN_HOSTS abc.example-tunnel.dev
+            assert_eq [dict get [_visit $app POST /_lyn/admin/api/login $tunnel $login] status] 200 $name
+            assert_eq [_schema $app $tunnel] 200
+            ::lyn::env::unset_var $name; ::lyn::env::unset_var LYN_ADMIN_HOSTS
+            assert_eq [_schema $app {Host localhost}] 401 "the password is gone, and so is its session"
+        }
+        foreach cfg {{guard ::lyntest::_yes} {ability office} {authenticate ::lyntest::_yes}} {
+            ::lyn::app::enable_admin $app $cfg
+            assert_true {![_listed $app {Host localhost}]} $cfg
+            assert_eq [_quick $app {Host localhost}] 403 $cfg
+        }
+        ::lyn::app::enable_admin $app
+        assert_eq [_quick $app {Host localhost}] 200 "with nothing of that"
+        ::lyn::env::set_var APP_ENV production
+        assert_eq [_schema $app {Host localhost}] 401 "its session doesn't last on a server"
+        assert_true {![_listed $app {Host localhost}]}
+        assert_eq [_quick $app {Host localhost}] 403 production
+        _studio_end $dir
+    }
+
+    test_case "Quick sign-in: its session stays at this computer, and ends with a password, a role or an account" {
+        variable tunnels; variable jar
+        lassign [_studio_app] app t dir
+        set home {Host localhost}
+        assert_eq [_quick $app $home] 200
+        set mine $jar
+        assert_eq [_schema $app {Host localhost X-Forwarded-For 203.0.113.9}] 403 "its cookie used through a tunnel"
+        assert_eq [_schema $app $home 192.168.1.20] 403 "or from the network"
+        assert_eq [_schema $app $home] 200 "the developer's own stays"
+        ::lyn::env::set_var LYN_ADMIN_HOSTS myapp.test
+        assert_eq [_schema $app {Host myapp.test}] 401 "at a name that is only allowed"
+        foreach {what do undo} {
+            "a password was set" {::lyn::env::set_var LYN_ADMIN_PASSWORD supersecret} {::lyn::env::unset_var LYN_ADMIN_PASSWORD}
+            "the account isn't an administrator any more" {::lyn::db::execute {UPDATE users SET role = 'member' WHERE id = 1}} {::lyn::db::execute {UPDATE users SET role = 'admin' WHERE id = 1}}
+            "its password was changed" {::lyn::db::execute {UPDATE users SET password_hash = 'other' WHERE id = 1}} {}
+            "the account is gone" {::lyn::db::execute {DELETE FROM users WHERE id = 1}} {}
+        } {
+            assert_eq [_quick $app $home] 200 $what
+            assert_eq [_schema $app $home] 200 $what
+            eval $do
+            assert_eq [_schema $app $home] 401 $what
+            eval $undo
+            assert_eq [_schema $app $home] 401 "$what, for good"
+        }
+        # A session from before quick ones had a mark, or with one that somebody made up
+        ::lyn::db::execute {INSERT INTO users (id, name, email, role) VALUES (1, 'Ann', 'ann@x.io', 'admin')}
+        foreach saved [list [list quick {id 1 role admin}] [list quick {id 1 role admin} ""] [list quick {id 1 role admin} abc] [list table {id 1 role admin} quick]] {
+            ::lyn::app::use $app [list ::lyntest::_put_session $saved]
+            set jar ""
+            _visit $app GET / $home
+            assert_true {$jar ne ""}
+            assert_eq [_schema $app $home] 401 $saved
+            ::lyn::app::set_field $app middlewares {}
+        }
+        _studio_end $dir
+    }
+
+    test_case "An authenticator's session is not tied to this computer" {
+        variable tunnels; variable jar
+        lassign [_studio_app] app t dir
+        ::lyn::app::enable_admin $app {authenticate ::lyntest::_password_pw}
+        set jar ""
+        assert_eq [dict get [_visit $app POST /_lyn/admin/api/login {Host localhost} {{"email":"ops","password":"wrong"}}] status] 401
+        assert_eq [dict get [_visit $app POST /_lyn/admin/api/login {Host localhost} {{"email":"ops","password":"pw"}}] status] 200
+        assert_eq [_schema $app {Host localhost}] 200
+        assert_eq [_schema $app [lindex $tunnels 1]] 200
+        _studio_end $dir
+    }
+
+    test_case "Studio, hot reloading and the console without a sign-in stay at this computer" {
+        variable tunnels; variable at_home; variable jar ""
+        lassign [_studio_app {database/migrations/001_users.sql - lyn.json {{"name": "Tea Shop", "bootstrap": "app/boot.tcl"}}} 0] app t dir
+        ::lyn::app::hot $app
+        set paths {/_lyn/studio /_lyn/studio/api/overview /_lyn/hmr /_lyn/admin /_lyn/admin/api/schema /_lyn/admin/api/rbac}
+        foreach {case headers} $at_home {
+            foreach p $paths { assert_eq [dict get [_visit $app GET $p $headers] status] 200 "$p, $case" }
+            foreach p $paths { assert_eq [dict get [_visit $app GET $p $headers "" 192.168.1.20] status] 403 "$p, $case, from the network" }
+        }
+        foreach hosts {"" abc.example-tunnel.dev,myapp.test} {
+            foreach k {LYN_ADMIN_HOSTS LYN_STUDIO_HOSTS} { ::lyn::env::set_var $k $hosts }
+            foreach {case headers} $tunnels { foreach p $paths { assert_eq [dict get [_visit $app GET $p $headers] status] 403 "$p, $case ($hosts)" } }
+        }
+        foreach p {/_lyn/studio/api/overview /_lyn/admin/api/schema} { assert_contains [dict get [_visit $app GET $p [lindex $tunnels 1]] body] "(X-Forwarded-For: 203.0.113.9)" "$p says why" }
+        # A name of the developer's own, from /etc/hosts or behind a local proxy
+        foreach headers {{Host myapp.test} {Host myapp.test X-Forwarded-For 127.0.0.1 X-Forwarded-Host myapp.test}} {
+            foreach p $paths { assert_eq [dict get [_visit $app GET $p $headers] status] 200 "$p $headers" }
+        }
+        # A guard of the app's own decides alone
+        ::lyn::app::enable_studio $app {guard ::lyntest::_yes}
+        ::lyn::app::enable_admin $app {guard ::lyntest::_yes}
+        foreach p $paths { assert_eq [dict get [_visit $app GET $p [lindex $tunnels 1]] status] 200 "$p with a guard" }
+        # Hot reloading alone, without Studio
+        ::lyn::app::set_field $app studio ""
+        assert_eq [dict get [_visit $app GET /_lyn/hmr {Host localhost}] status] 200
+        foreach {case headers} $tunnels { assert_eq [dict get [_visit $app GET /_lyn/hmr $headers] status] 403 $case }
+        foreach headers {{Host evil.test} {Host localhost Origin https://evil.test} {Host localhost Sec-Fetch-Site cross-site}} { assert_eq [dict get [_visit $app GET /_lyn/hmr $headers] status] 403 $headers }
+        _studio_end $dir
+    }
+
+    test_case "Trusted proxies say nothing about who the developer is" {
+        variable jar ""
+        foreach users {1 0} {
+            lassign [_studio_app [if {!$users} {list database/migrations/001_users.sql -}]] app t dir
+            ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {192.168.0.0/16 127.0.0.1}]
+            ::lyn::rpc::register who [dict create handler {apply {{args req} { return [dict get $req remoteAddr] }}}]
+            set headers {Host localhost X-Forwarded-For 127.0.0.1}
+            assert_contains [dict get [_visit $app POST /_lyn/rpc [concat {X-Lyn-Rpc 1} $headers] {{"fn":"who","args":[]}} 192.168.1.20] body] 127.0.0.1 "the app believes it"
+            assert_eq [dict get [_visit $app GET /_lyn/studio/api/overview $headers "" 192.168.1.20] status] 403 "Studio doesn't"
+            assert_eq [dict get [_visit $app GET /_lyn/hmr $headers "" 192.168.1.20] status] [expr {[dict get [::lyn::app::get $app] hmr] eq "" ? 404 : 403}]
+            assert_eq [_schema $app $headers 192.168.1.20] 403 "nor does the console"
+            assert_eq [_quick $app $headers 192.168.1.20] 403
+            assert_true {![_listed $app $headers 192.168.1.20]}
+            # Behind a trusted proxy at this computer it is still the visitor's address that counts
+            assert_eq [_quick $app {Host localhost X-Forwarded-For 203.0.113.9}] 403
+            _studio_end $dir
+        }
+    }
+
+    # Header values are bytes: one that isn't UTF-8, or has a NUL, is refused with an answer that is still JSON
+    variable junk [list "\xff\xfe" "localhost\xff" "localhost\x00" "\x00" "loc\x00alhost" "\xe2\x98" "\xe2\x80\xaelocalhost" <script> "a b" [string repeat a 9000]]
+
+    test_case "A Host, Origin or address that isn't text is refused, never an error" {
+        variable junk; variable jar ""
+        lassign [_studio_app] app t dir
+        lassign [_studio_app {database/migrations/001_users.sql -}] bare _ dir2
+        foreach value $junk {
+            foreach headers [list [list Host $value] [list Host localhost Origin http://$value] [list Host localhost Sec-Fetch-Site $value] \
+                [list Host localhost X-Forwarded-For $value] [list Host localhost X-Forwarded-Host $value]] {
+                set shown "[lrange $headers 0 2] [::lyn::html::url_encode [string range $value 0 40]]"
+                foreach {which method uri} {app POST /_lyn/admin/api/dev-login app GET /_lyn/studio/api/overview app POST /_lyn/studio/api/cache/flush bare GET /_lyn/admin/api/schema} {
+                    set res [_visit [set $which] $method $uri $headers [expr {$method eq "POST" ? {{"id":"1"}} : ""}]]
+                    assert_eq [dict get $res status] 403 "$uri, $shown"
+                    assert_true {[::lyn::json::jget_str [typed_body $res] error] ne ""} "$uri, $shown"
+                }
+            }
+        }
+        _studio_end $dir; _studio_end $dir2
+    }
+
+    # What a server at this address answers to exactly these bytes: {status body}
+    proc _raw {address port lines {body ""}} {
+        set s [socket $address $port]
+        fconfigure $s -translation binary
+        puts -nonewline $s "[join $lines \r\n]\r\n\r\n$body"
+        flush $s
+        set got [read $s]
+        close $s
+        set end [string first \r\n\r\n $got]
+        return [list [lindex $got 1] [string range $got [expr {$end + 4}] end]]
+    }
+    # The address of this computer in its network, or ""
+    proc _lan_address {} {
+        return [exec node -e {for (const l of Object.values(require('os').networkInterfaces())) for (const a of l) if (!a.internal && a.family === 'IPv4') { console.log(a.address); process.exit(0) }}]
+    }
+
+    test_case "The same with real connections to lynt serve, from this computer and from the network" {
+        variable tunnels; variable at_home; variable junk
+        lassign [_studio_app] app t dir
+        ::lyn::db::reset
+        set lan [_lan_address]
+        with_server $dir {
+            set port [lindex [split $url :] end]
+            set quick {{"id":"1"}}
+            set tools [list [list GET /_lyn/studio/api/overview] [list GET /_lyn/hmr] [list POST /_lyn/admin/api/dev-login $quick]]
+            set from {127.0.0.1}
+            if {$lan ne ""} { lappend from $lan }
+            foreach address $from {
+                foreach {expected cases} [list [expr {$address eq "127.0.0.1" ? 200 : 403}] $at_home 403 $tunnels] {
+                    foreach {case headers} $cases {
+                        foreach tool $tools {
+                            foreach {method uri body} [concat $tool {{}}] break
+                            set lines [list "$method $uri HTTP/1.1" "X-Lyn-Admin: 1" "X-Lyn-Studio: 1" "Content-Type: application/json" "Content-Length: [string length $body]"]
+                            foreach {k v} $headers { lappend lines "$k: $v" }
+                            set got [_raw $address $port $lines $body]
+                            assert_eq [lindex $got 0] $expected "$uri, $case, from $address: [string range [lindex $got 1] 0 200]"
+                        }
+                    }
+                }
+            }
+            # Bytes that aren't text, and lines that a proxy and a server may read differently
+            foreach value $junk {
+                foreach header {Host Origin Sec-Fetch-Site X-Forwarded-For X-Forwarded-Host} {
+                    set lines [list "GET /_lyn/studio/api/overview HTTP/1.1" "$header: [expr {$header eq {Origin} ? "http://" : ""}]$value"]
+                    if {$header ne "Host"} { lappend lines "Host: localhost" }
+                    set status [lindex [_raw 127.0.0.1 $port $lines] 0]
+                    assert_true {$status in {400 403}} "$header [::lyn::html::url_encode [string range $value 0 40]]: $status"
+                }
+            }
+            foreach lines {
+                {"Host: localhost" "Host: evil.test"} {"Host: evil.test" "Host: localhost"} {"Host: localhost" "X-A: b" " X-Forwarded-For: 203.0.113.9"}
+                {"Host: localhost" "X-A" "X-Forwarded-For: 203.0.113.9"} {"Host : localhost"} {"Host: localhost" "X-Forwarded-For : 203.0.113.9"} {"Host: localhost" ": x"}
+            } { assert_eq [lindex [_raw 127.0.0.1 $port [concat [list "GET /_lyn/studio/api/overview HTTP/1.1"] $lines]] 0] 400 $lines }
+        } "" --host=0.0.0.0
+        file delete -force $dir
+    }
+}

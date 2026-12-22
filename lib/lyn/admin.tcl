@@ -426,7 +426,11 @@ namespace eval ::lyn::admin {
         set row [_row [_get $u id]]
         if {$row eq ""} { return [expr {$kind eq "quick" && ![_has_users] ? [_mark quick [_get $u id]] : ""}] }
         if {[dict get $adm ability] eq "" && ![is_administrator [::lyn::auth::strip_password $row]]} { return "" }
-        return [_mark table [_get $row id] [_get $row [::lyn::auth::password_col]]]
+        # (whatever its password is called: the columns that never leave the server)
+        set secrets [dict create]
+        set shown [::lyn::auth::strip_password $row]
+        dict for {k v} $row { if {![dict exists $shown $k]} { dict set secrets $k $v } }
+        return [_mark table [_get $row id] $secrets]
     }
 
     # {kind account} of this console's own sign-in, "" when there is none (any more)
@@ -434,8 +438,8 @@ namespace eval ::lyn::admin {
         set saved [::lyn::session::get _lyn_admin ""]
         if {$saved eq ""} { return "" }
         foreach {kind u mark} $saved {}
-        # Without a password: for the developer at this computer, until the app asks for one
-        if {$kind eq "quick" ? [_loopback $adm] : $kind eq [_backend $adm]} {
+        # Without a password: only at this computer (see _is_quick), and until the app asks for one
+        if {$kind eq "quick" ? [_get $adm quick 0] : $kind eq [_backend $adm]} {
             set now [_mark_now $adm $kind $u]
             if {$now ne "" && [::lyn::crypto::constant_time_eq $now $mark]} { return [list $kind $u] }
         }
@@ -519,7 +523,9 @@ namespace eval ::lyn::admin {
         foreach a [_quick_accounts $adm $req] {
             lappend accounts [::lyn::json::obj id [::lyn::json::jstr [_get $a id]] name [::lyn::json::jmaybe [_get $a name]] email [::lyn::json::jmaybe [_get $a email]] role [::lyn::json::jmaybe [_get $a role]]]
         }
-        set login [::lyn::json::obj studioUrl [::lyn::json::jmaybe [_studio_url $adm]] devAccounts [::lyn::json::jarr $accounts]]
+        # The developer at a name such as myapp.test: the page says where the quick sign-in works
+        set hint [expr {[_is_developer $adm $req] && ![::lyn::visitor::asks_for_this_computer $req] && [_has_users] ? [list openAtLocalhost [::lyn::json::jbool 1]] : {}}]
+        set login [::lyn::json::obj studioUrl [::lyn::json::jmaybe [_studio_url $adm]] devAccounts [::lyn::json::jarr $accounts] {*}$hint]
         return [_page $adm $req admin-login.html [list __LOGIN_JSON__ [::lyn::json::encode_script $login]]]
     }
 
@@ -536,6 +542,7 @@ namespace eval ::lyn::admin {
             set why [::lyn::visitor::reason $req]
             if {$why ne ""} { return [_no "Without a login of its own, Lyn Admin is for this computer only. $why. To let others in, set LYN_ADMIN_PASSWORD, or give enable_admin an ability, a guard or authenticate." 403] }
         }
+        dict set adm quick [_is_quick $adm $req]
         if {$sub eq "/login"} {
             if {$method ni {GET HEAD}} { return [_not_allowed "GET, HEAD"] }
             return [_login_page $adm $req]
@@ -583,14 +590,14 @@ namespace eval ::lyn::admin {
     proc _refuse_host {adm req} {
         variable hosts_env
         set host [::lyn::http::header $req Host ""]
-        if {[string trim $host] eq ""} { return "" }
+        if {[string trim $host " \t"] eq ""} { return "" }
         set allowed [concat [dict get $adm allowedHosts] [::lyn::visitor::names [::lyn::env::get $hosts_env ""]]]
         set name [::lyn::visitor::host_name $host]
         foreach a $allowed { if {$name ne "" && [::lyn::visitor::host_name $a] eq $name} { return "" } }
         if {[_has_rule $adm] || [::lyn::env::is_production]} {
             if {![llength $allowed]} { return "" }
         } elseif {[::lyn::visitor::unknown_host $host {}] eq ""} { return "" }
-        set shown [expr {$name eq "" ? [string trim $host] : $name}]
+        set shown [if {$name eq ""} {set host} else {set name}]
         return [_no "Lyn Admin does not answer to Host '$shown'. Add $hosts_env=$shown or pass allowedHosts to ::lyn::app::enable_admin." 403]
     }
 
@@ -598,7 +605,7 @@ namespace eval ::lyn::admin {
     proc _refuse_call {req} {
         variable header_name
         if {[::lyn::http::header $req $header_name ""] ne "1"} { return [_no "Missing $header_name header" 403] }
-        if {[string tolower [string trim [::lyn::http::header $req Sec-Fetch-Site same-origin]]] ni {same-origin none}} { return [_no "Cross-site requests to Lyn Admin are not allowed" 403] }
+        if {[string tolower [::lyn::http::header $req Sec-Fetch-Site same-origin]] ni {same-origin none}} { return [_no "Cross-site requests to Lyn Admin are not allowed" 403] }
         if {[::lyn::visitor::other_site $req] ne ""} { return [_no "Cross-origin requests to Lyn Admin are not allowed" 403] }
         return ""
     }
@@ -730,13 +737,10 @@ namespace eval ::lyn::admin {
 
     # ------------------------------------------------------------------ signing in without a password, for the developer
 
-    # Only for a browser at this computer that connects to the server itself, and only while nothing else says who may come in. The
-    # address alone doesn't show that: a tunnel connects from 127.0.0.1 for visitors anywhere. Its own name may be an allowed one,
-    # so that doesn't count here
-    proc _is_quick {adm req} {
-        if {![_loopback $adm] || ![::lyn::visitor::is_local $req] || [::lyn::visitor::forwarding_header [::lyn::visitor::sent $req]] ne ""} { return 0 }
-        return [::lyn::visitor::is_local_host [::lyn::http::header $req Host ""]]
-    }
+    # Only for the developer at this computer, at a name of this computer, and only while nothing else says who may come in. A
+    # name in LYN_ADMIN_HOSTS doesn't count: it may be a tunnel's
+    proc _is_quick {adm req} { return [expr {[_is_developer $adm $req] && [::lyn::visitor::asks_for_this_computer $req]}] }
+    proc _is_developer {adm req} { return [expr {[_loopback $adm] && [::lyn::visitor::is_local $req]}] }
     proc _quick_accounts {adm req} {
         variable administrator_roles
         if {![_is_quick $adm $req] || [catch {::lyn::auth::impersonatable_accounts 50} all]} { return [list] }

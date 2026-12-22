@@ -15,7 +15,7 @@ namespace eval ::lyn::visitor {
 
     # Whether an address is this computer's: 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1
     proc is_loopback {address} {
-        set a [string tolower [string trim $address]]
+        set a [string tolower [string trim $address " \t"]]
         if {$a eq "localhost"} { return 1 }
         if {[regexp {^(?:0*:)*:?ffff:([0-9.]+)$} $a -> v4]} { set a $v4 }
         if {[regexp {^127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$} $a -> b c d]} {
@@ -27,7 +27,8 @@ namespace eval ::lyn::visitor {
 
     # The name in a Host header, in small letters, without its port or IPv6 brackets; "" when there is none
     proc host_name {host} {
-        set h [string tolower [string trim $host]]
+        # (not a NUL, which Tcl 8.6 drops too)
+        set h [string tolower [string trim $host " \t"]]
         if {[string index $h 0] eq "\["} {
             set end [string first "\]" $h]
             return [expr {$end <= 1 ? "" : [string range $h 1 [expr {$end - 1}]]}]
@@ -76,7 +77,7 @@ namespace eval ::lyn::visitor {
         foreach {name value} $headers { if {[string tolower $name] eq "host" && $host eq ""} { set host [host_name $value] } }
         set found [dict create]
         foreach {name value} $headers {
-            set value [string trim $value]
+            set value [string trim $value " \t"]
             set key [_name $name]
             if {$value eq ""} { continue }
             # No header has such a name
@@ -111,24 +112,18 @@ namespace eval ::lyn::visitor {
         return $out
     }
 
-    # Any header that a proxy or tunnel adds, whatever it says; "" when there is none. For the quick sign-in, which is for a
-    # browser that connects to the server itself
-    proc forwarding_header {headers} {
-        foreach {name value} $headers {
-            if {[string trim $value] eq ""} { continue }
-            if {[regexp {^(?:forwarded|via|x-forwarded(?:-.*)?|x-original-.*|x-real-ip|x-client-ip|x-cluster-client-ip|cf-.*|true-client-ip|fly-client-ip|x-envoy-external-address)$} [_name $name]]} {
-                return "[string trim $name]: [string range [string trim $value] 0 99]"
-            }
-        }
-        return [remote_header $headers]
-    }
-
     # The address that connected. `remoteAddr` is another one behind a proxy that the app trusts: whoever may send that header
     # would choose where they come from
     proc peer {req} { return [expr {[dict exists $req peerAddr] ? [dict get $req peerAddr] : [dict get $req remoteAddr]}] }
 
     proc is_local {req} {
         return [expr {[is_loopback [peer $req]] && [remote_header [sent $req]] eq ""}]
+    }
+
+    # Whether the request asks for a name of this computer. Every browser and tunnel sends Host: without one it is a local program's
+    proc asks_for_this_computer {req} {
+        set host [string trim [::lyn::http::header $req Host ""] " \t"]
+        return [expr {$host eq "" || [is_local_host $host]}]
     }
 
     # For a refusal: why the visitor isn't this computer, or ""
@@ -151,9 +146,10 @@ namespace eval ::lyn::visitor {
     # Why a request is another site's, or "". A page of this one sends no Origin, or this Host. "null" is what a sandboxed frame
     # sends, and this page itself where the browser hides where it came from: the browser says which of the two it is
     proc other_site {req} {
-        set site [string tolower [string trim [::lyn::http::header $req Sec-Fetch-Site ""]]]
-        if {$site eq "cross-site"} { return "Lyn's tools don't answer requests from other sites. Open the address yourself." }
-        set origin [string trim [::lyn::http::header $req Origin ""]]
+        set site [string tolower [string trim [::lyn::http::header $req Sec-Fetch-Site ""] " \t"]]
+        # (what a browser says about its own pages: cross-site, or anything no browser sends, is refused)
+        if {$site ni {"" same-origin same-site none}} { return "Lyn's tools don't answer requests from other sites. Open the address yourself." }
+        set origin [string trim [::lyn::http::header $req Origin ""] " \t"]
         if {$origin eq "" || ([string tolower $origin] eq "null" && $site in {same-origin none})} { return "" }
         set from [::lyn::http::normalized_origin_host_port $origin]
         set to [::lyn::http::normalized_host_header [::lyn::http::header $req Host ""] [expr {[string match -nocase https:* $origin] ? 443 : 80}]]

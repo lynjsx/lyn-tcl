@@ -257,7 +257,7 @@ namespace eval ::lyn::server {
                 return
             }
             if {[string tolower $name] eq "host"} { incr hosts }
-            lappend hdrList $name [string trim $value]
+            lappend hdrList $name [string trim $value " \t"]
         }
         if {$hosts > 1} {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]

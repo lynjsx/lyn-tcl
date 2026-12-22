@@ -135,12 +135,12 @@ proc Home {} {
     }
 
     # Runs a script while `lynt serve` serves a project in another process; `url` is its address in the script
-    proc with_server {dir script {lynt ""}} {
+    proc with_server {dir script {lynt ""} {options --no-hot}} {
         if {$lynt eq ""} { set lynt [file join [::lyn::root_dir] bin lynt] }
         set probe [socket -server {apply {{args} {}}} -myaddr 127.0.0.1 0]
         set port [lindex [fconfigure $probe -sockname] 2]
         close $probe
-        set server [open "|[list [info nameofexecutable] $lynt serve $dir --port=$port --no-hot] 2>@1" r]
+        set server [open "|[list [info nameofexecutable] $lynt serve $dir --port=$port {*}$options] 2>@1" r]
         set rc [catch {
             for {set i 0} {[catch {close [socket 127.0.0.1 $port]}]} {incr i} {
                 if {$i > 300} { error "The server doesn't start" }
