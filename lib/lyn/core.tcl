@@ -76,7 +76,7 @@ namespace eval ::lyn::html {
             foreach it [::lyn::json::jval $v] { if {[::lyn::ssr::on $it]} { lappend out [::lyn::ssr::shown $it] } }
         } else {
             foreach {k it} [::lyn::json::jval $v] {
-                if {[::lyn::ssr::on $it]} { lappend out [expr {[string is digit $k] ? [::lyn::ssr::shown $it] : $k}] }
+                if {[::lyn::ssr::on $it]} { lappend out [if {[string is digit $k]} {::lyn::ssr::shown $it} else {set k}] }
             }
         }
         return [join $out " "]
@@ -108,11 +108,11 @@ namespace eval ::lyn::html {
             return " style=\"[escape [join $out ";"]]\""
         }
         if {$name eq "class"} {
-            set cls [expr {$type in {array object} ? [_tokens $v] : [::lyn::ssr::shown $v]}]
+            set cls [if {$type in {array object}} {_tokens $v} else {::lyn::ssr::shown $v}]
             return [expr {$cls eq "" ? "" : " class=\"[escape $cls]\""}]
         }
         if {$type eq "bool"} { return " $name" }
-        set text [expr {$type in {array object} ? [_tokens $v] : [::lyn::ssr::shown $v]}]
+        set text [if {$type in {array object}} {_tokens $v} else {::lyn::ssr::shown $v}]
         if {$lower in {href xlink:href src action formaction poster cite srcset}} { set text [safe_url $text $lower] }
         return " $name=\"[escape $text]\""
     }
@@ -264,7 +264,7 @@ namespace eval ::lyn::csv {
             set idx 0
             foreach h $headers {
                 if {$h ne ""} {
-                    dict set row $h [expr {$idx < [llength $vals] ? [string trim [lindex $vals $idx]] : ""}]
+                    dict set row $h [if {$idx < [llength $vals]} {string trim [lindex $vals $idx]}]
                 }
                 incr idx
             }
@@ -309,19 +309,22 @@ namespace eval ::lyn::csv {
 
 namespace eval ::lyn::util {
     # The bytes of a text. Tcl 8.5 has no characters beyond \uffff: it keeps the bytes of one it reads as four
-    # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive.
+    # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive. On some machines
+    # the last three of those four are \uff80-\uffbf: 0x80-0xbf with its sign.
+    variable beyond "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}|\[\ud800-\udfff\]"
     proc utf8 {text} {
+        variable beyond
         set bytes [encoding convertto utf-8 $text]
-        if {![regexp "\[\xf0-\xf4\]\[\x80-\xbf\]{3}|\[\ud800-\udfff\]" $text]} { return $bytes }
+        if {![regexp $beyond $text]} { return $bytes }
         set out ""
         set at 0
-        set pattern "\xc3\[\xb0-\xb4\](?:\xc2\[\x80-\xbf\]){3}|\xed\[\xa0-\xaf\]\[\x80-\xbf\]\xed\[\xb0-\xbf\]\[\x80-\xbf\]"
+        set pattern "\xc3\[\xb0-\xb4\](?:(?:\xc2|\xef\xbe)\[\x80-\xbf\]){3}|\xed\[\xa0-\xaf\]\[\x80-\xbf\]\xed\[\xb0-\xbf\]\[\x80-\xbf\]"
         foreach span [regexp -all -inline -indices $pattern $bytes] {
             foreach {from to} $span {}
             append out [string range $bytes $at [expr {$from - 1}]]
-            binary scan [string range $bytes $from $to] cu* b
-            if {[llength $b] == 8} {
-                append out [binary format c4 [list [expr {[lindex $b 1] + 0x40}] [lindex $b 3] [lindex $b 5] [lindex $b 7]]]
+            binary scan [string map {"\xef\xbe" "" "\xc2" "" "\xc3" ""} [string range $bytes $from $to]] cu* b
+            if {[llength $b] == 4} {
+                append out [binary format c4 [list [expr {[lindex $b 0] + 0x40}] [lindex $b 1] [lindex $b 2] [lindex $b 3]]]
             } else {
                 foreach {_ b1 b2 _ b4 b5} $b {}
                 set cp [expr {0x10000 + (((($b1 & 0x0f) << 6) | ($b2 & 0x3f)) << 10) + ((($b4 & 0x0f) << 6) | ($b5 & 0x3f))}]
@@ -375,7 +378,7 @@ namespace eval ::lyn::util {
                 if {[string length $out] >= 2} { break }
             }
         }
-        return [expr {$out ne "" ? $out : "U"}]
+        return [if {$out ne ""} {set out} else {format %s "U"}]
     }
     proc date_iso {{ts ""}} {
         if {$ts eq ""} { set ts [clock seconds] }
@@ -397,7 +400,7 @@ namespace eval ::lyn::util {
         set s [string tolower [string trim $str]]
         regsub -all {[^a-z0-9]+} $s "_" s
         set s [string trim $s "_"]
-        return [expr {$s ne "" ? $s : "item"}]
+        return [if {$s ne ""} {set s} else {format %s "item"}]
     }
     proc as_int {v {def 0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }

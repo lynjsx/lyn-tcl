@@ -150,7 +150,7 @@ namespace eval ::lyn::env {
         foreach k [lsort [dict keys $loaded]] {
             set v [loaded_value $k]
             set secret [expr {[_is_sensitive_key $k] && $v ne ""}]
-            lappend out [dict create key $k value [expr {$secret ? [mask_middle $v] : $v}] masked $secret]
+            lappend out [dict create key $k value [if {$secret} {mask_middle $v} else {set v}] masked $secret]
         }
         return $out
     }

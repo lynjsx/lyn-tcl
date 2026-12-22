@@ -125,7 +125,7 @@ namespace eval ::lyn::ssr {
             undefined { return undefined }
             array {
                 set out [list]
-                foreach it $p { lappend out [expr {[lindex $it 1] in {null undefined} ? "" : [str $it]}] }
+                foreach it $p { lappend out [if {[lindex $it 1] in {null undefined}} {} else {str $it}] }
                 return [join $out ,]
             }
             object { return "\[object Object\]" }
@@ -643,7 +643,7 @@ namespace eval ::lyn::ssr {
         set a [arg $args 0]
         switch -- $name {
             Number { if {[llength $args] == 0} { return [num 0] }; return [num [number $a]] }
-            String { return [::lyn::json::jstr [expr {[llength $args] == 0 ? "" : [str $a]}]] }
+            String { return [::lyn::json::jstr [if {[llength $args] == 0} {} else {str $a}]] }
             Boolean { return [::lyn::json::jbool [truthy $a]] }
             isNaN { return [::lyn::json::jbool [expr {[number $a] eq "NaN"}]] }
             parseInt {
@@ -659,7 +659,7 @@ namespace eval ::lyn::ssr {
             can { return [::lyn::json::jbool [::lyn::permissions::allowed [str $a]]] }
             initials {
                 set out ""
-                foreach w [regexp -all -inline {\S+} [expr {[truthy $a] ? [str $a] : ""}]] { append out [string index $w 0] }
+                foreach w [regexp -all -inline {\S+} [if {[truthy $a]} {str $a}]] { append out [string index $w 0] }
                 set out [string toupper [string range $out 0 1]]
                 return [::lyn::json::jstr [expr {$out eq "" ? "??" : $out}]]
             }
@@ -806,8 +806,8 @@ namespace eval ::lyn::ssr {
                 }
                 join {
                     set out [list]
-                    foreach it $p { lappend out [expr {[lindex $it 1] in {null undefined} ? "" : [str $it]}] }
-                    return [list $T string [join $out [expr {[llength $args] ? [str $a] : ","}]]]
+                    foreach it $p { lappend out [if {[lindex $it 1] in {null undefined}} {} else {str $it}] }
+                    return [list $T string [join $out [if {[llength $args]} {str $a} else {format %s ","}]]]
                 }
                 slice {
                     foreach {x y} [range_of $args [llength $p]] {}
@@ -891,10 +891,10 @@ namespace eval ::lyn::ssr {
                 concat { foreach v $args { append p [str $v] }; return [list $T string $p] }
                 padStart - padEnd {
                     set want [expr {int([number $a]) - $len}]
-                    set fill [expr {[llength $args] > 1 ? [str [lindex $args 1]] : " "}]
+                    set fill [if {[llength $args] > 1} {str [lindex $args 1]} else {format %s " "}]
                     if {$want <= 0 || $fill eq ""} { return $o }
                     set pad [string range [string repeat $fill $want] 0 [expr {$want - 1}]]
-                    return [list $T string [expr {$name eq "padStart" ? "$pad$p" : "$p$pad"}]]
+                    return [list $T string [if {$name eq "padStart"} {format %s "$pad$p"} else {format %s "$p$pad"}]]
                 }
                 split {
                     if {[llength $args] == 0} { return [list $T array [list $o]] }
@@ -1017,7 +1017,7 @@ namespace eval ::lyn::ssr {
                 fail [lindex $sc 0] [lindex $target 1] "'$name' can't be changed while the markup is worked out: change it in a handler"
             }
             mem - idx {
-                set key [expr {[lindex $target 0] eq "mem" ? [lindex $target 3] : [str [ev [lindex $target 3] $sc]]}]
+                set key [if {[lindex $target 0] eq "mem"} {lindex $target 3} else {str [ev [lindex $target 3] $sc]}]
                 set o [ev [lindex $target 2] $sc]
                 if {[lindex $o 1] eq "object"} {
                     set d [lindex $o 2]
@@ -1222,7 +1222,7 @@ namespace eval ::lyn::ssr {
                     }
                     return [::lyn::compiler::_to_jval [lindex $a $b]]
                 }
-                join { return [list $T string [join $a [expr {[llength $v] > 1 ? $b : " "}]]] }
+                join { return [list $T string [join $a [if {[llength $v] > 1} {set b} else {format %s " "}]]] }
                 dictget - dictexists {
                     set cur [lindex $typed 0]
                     foreach k [lrange $v 1 end] {
@@ -1240,7 +1240,7 @@ namespace eval ::lyn::ssr {
                 jdouble { return [::lyn::json::jdouble $a] }
                 jbool { return [::lyn::json::jbool $a] }
                 jnull { return [::lyn::json::jnull] }
-                jval { return [::lyn::compiler::_to_jval [expr {[lindex $typed 0 1] eq "string" ? $a : [lindex $typed 0]}]] }
+                jval { return [::lyn::compiler::_to_jval [if {[lindex $typed 0 1] eq "string"} {set a} else {lindex $typed 0}]] }
                 list { return [list $T array $typed] }
                 jarr { return [list $T array [lindex $typed 0 2]] }
                 obj {
@@ -1339,7 +1339,7 @@ namespace eval ::lyn::ssr {
     }
 
     proc permitted {a sc} {
-        set need [expr {[dict get $a kind] eq "expr" ? [str [ev [dict get $a js] $sc]] : [dict get $a value]}]
+        set need [if {[dict get $a kind] eq "expr"} {str [ev [dict get $a js] $sc]} else {dict get $a value}]
         return [::lyn::permissions::allowed $need]
     }
 
@@ -1355,7 +1355,7 @@ namespace eval ::lyn::ssr {
                 set name [dict get $a name]
                 if {$name eq "html"} {
                     set v [attr_value $a $sc]
-                    return "<$tag$attrs data-pe-html=\"\">[expr {[lindex $v 1] in {null undefined} || $v eq [::lyn::json::jbool 0] ? "" : [shown $v]}]</$tag>"
+                    return "<$tag$attrs data-pe-html=\"\">[if {[lindex $v 1] in {null undefined} || $v eq [::lyn::json::jbool 0]} {} else {shown $v}]</$tag>"
                 }
                 if {$name eq "value" && $lower eq "textarea"} {
                     return "<$tag$attrs>[::lyn::html::escape [shown [attr_value $a $sc]]]</$tag>"

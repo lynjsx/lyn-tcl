@@ -103,7 +103,7 @@ namespace eval ::lyn::redact {
             }
             string {
                 set text [::lyn::json::jval $v]
-                return [::lyn::json::jstr [expr {[string length $text] > 1024 ? "[string range $text 0 1023]\u2026" : $text}]]
+                return [::lyn::json::jstr [if {[string length $text] > 1024} {format %s "[string range $text 0 1023]\u2026"} else {set text}]]
             }
         }
         return $v

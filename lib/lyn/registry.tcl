@@ -37,7 +37,7 @@ namespace eval ::lyn::registry {
 
     # Whether a path is one inside the repository, of one of these kinds
     proc _file {path pattern} {
-        if {![regexp {^[A-Za-z0-9._/ -]{1,300}$} $path] || [string match /* $path] || [string first // $path] >= 0} { return 0 }
+        if {![regexp {^[A-Za-z0-9._/ -]+$} $path] || [string length $path] > 300 || [string match /* $path] || [string first // $path] >= 0} { return 0 }
         foreach part [split $path /] { if {$part in {. .. ""}} { return 0 } }
         return [regexp -nocase $pattern $path]
     }
@@ -61,7 +61,7 @@ namespace eval ::lyn::registry {
                 if {[lindex [dict get $opts -errorcode] 0] in {LYN_OUTBOUND_SSRF LYN_OUTBOUND_INVALID}} { return -options $opts $res }
                 if {$try == 3} { _no "GitHub can't be reached: $res" 502 }
             } else {
-                set bytes [expr {[dict exists $res bytes] ? [dict get $res bytes] : [::lyn::util::utf8 [dict get $res body]]}]
+                set bytes [if {[dict exists $res bytes]} {dict get $res bytes} else {::lyn::util::utf8 [dict get $res body]}]
                 if {[string length $bytes] > $max_bytes} { _no "$url is larger than $max_bytes bytes" 502 }
                 set got [dict create status [dict get $res status] body $bytes]
                 if {[dict get $got status] ni {502 503 504}} { return $got }
@@ -94,7 +94,7 @@ namespace eval ::lyn::registry {
         if {$status in {404 409 422}} { return "" }
         if {$status in {301 302 307 308}} { _no "$repo has moved on GitHub: use its current owner/name" 502 }
         set v [_json [dict get $got body]]
-        set sha [expr {$status == 200 && [::lyn::json::jtype $v] eq "object" ? [::lyn::json::jget_str $v sha ""] : ""}]
+        set sha [if {$status == 200 && [::lyn::json::jtype $v] eq "object"} {::lyn::json::jget_str $v sha ""}]
         # Not the branch's name instead: then nothing would say which code was installed
         if {![is_commit $sha]} { _no "Could not resolve $repo@$branch to a commit ([_why $status])" 502 }
         set sha [string tolower $sha]
@@ -127,8 +127,8 @@ namespace eval ::lyn::registry {
     # item: a dict with name version description category author website contributedAt tags file demo docs faq image kind
     proc _item {repo commit item} {
         set out [dict create]
-        foreach k {name version description category author file kind} { dict set out $k [::lyn::json::jstr [dict get $item $k]] }
-        foreach k {website contributedAt demo docs faq image} { dict set out $k [::lyn::json::jmaybe [dict get $item $k]] }
+        foreach k {name version description category author contributedAt file kind} { dict set out $k [::lyn::json::jstr [dict get $item $k]] }
+        foreach k {website demo docs faq image} { dict set out $k [::lyn::json::jmaybe [dict get $item $k]] }
         dict set out imageUrl [::lyn::json::jmaybe [expr {[dict get $item image] eq "" ? "" : [raw_url $repo $commit [dict get $item image]]}]]
         set tags [list]
         foreach t [dict get $item tags] { lappend tags [::lyn::json::jstr $t] }
@@ -321,7 +321,7 @@ namespace eval ::lyn::registry {
         set file [string trimleft $file /]
         if {![is_component $file]} { _no "Only .lynt or .lyn-ui.json component files can be installed: '$file'" 422 }
         if {$commit ne "" && ![is_commit $commit]} { _no "Not a commit: '$commit'" 422 }
-        set got [preview $file $repo [expr {$commit ne "" ? $commit : $branch}]]
+        set got [preview $file $repo [if {$commit ne ""} {set commit} else {set branch}]]
         set lock [read_lock $proj]
         dict for {_ e} $lock {
             if {[dict exists $e sourceSha256] && [dict get $e repo] eq $repo && [dict get $e file] eq $file && [dict get $e commit] eq [dict get $got commit] && [dict get $e sourceSha256] ne [dict get $got sha256]} {

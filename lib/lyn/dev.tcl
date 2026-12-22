@@ -73,7 +73,7 @@ namespace eval ::lyn::dev {
         return [::lyn::json::jstr $text]
     }
 
-    proc _cut {text max mark} { return [expr {[string length $text] > $max ? "[string range $text 0 [expr {$max - 1}]]$mark" : $text}] }
+    proc _cut {text max mark} { return [if {[string length $text] > $max} {format %s "[string range $text 0 [expr {$max - 1}]]$mark"} else {set text}] }
 
     # An entry as Studio shows it. What is secret in one place (a password in the body) is taken out of all others
     proc _entry {req res durationMs route queries errMsg} {

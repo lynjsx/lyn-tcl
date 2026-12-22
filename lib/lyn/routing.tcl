@@ -270,7 +270,7 @@ namespace eval ::lyn::routing {
                         lappend segs $name
                     } else {
                         dict set used $name 1
-                        set val [expr {[dict exists $props $name] ? [::lyn::json::unwrap [dict get $props $name]] : ""}]
+                        set val [if {[dict exists $props $name]} {::lyn::json::unwrap [dict get $props $name]}]
                         lappend segs [::lyn::html::url_encode $val]
                     }
                 }
@@ -454,7 +454,7 @@ namespace eval ::lyn::routing {
                 set bodyHtml "<lyn-slot data-pe-slot=\"[::lyn::html::escape $outerSlot]\">${bodyHtml}</lyn-slot>"
             }
         }
-        set finalTitle [expr {$pageTitle ne "" ? $pageTitle : [::lyn::page::get_title]}]
+        set finalTitle [if {$pageTitle ne ""} {set pageTitle} else {::lyn::page::get_title}]
         set doc [::lyn::page::document $bodyHtml [dict create \
             title $finalTitle \
             headTags [::lyn::page::get_head_tags] \

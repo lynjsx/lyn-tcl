@@ -31,7 +31,8 @@ namespace eval ::lyn::json {
     }
 
     proc jtype {v} { return [expr {[is_jval $v] ? [lindex $v 1] : ""}] }
-    proc jval {v} { return [expr {[is_jval $v] ? [lindex $v 2] : $v}] }
+    # (`expr {c ? $a : $b}` would make 7 of the text 007 and 1.5 of 1.50: `if` hands a text on as it is, here and elsewhere)
+    proc jval {v} { return [if {[is_jval $v]} {lindex $v 2} else {set v}] }
 
     # Unwrap typed jval recursively into plain Tcl values (dict/list/scalar)
     proc unwrap {v} {

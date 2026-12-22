@@ -25,7 +25,7 @@ namespace eval ::lyn::validator {
                 }
             }
             set exists [dict exists $dataDict $field]
-            set rawVal [expr {$exists ? [dict get $dataDict $field] : ""}]
+            set rawVal [if {$exists} {dict get $dataDict $field}]
             set jtype "string"
             if {[::lyn::json::is_jval $rawVal]} {
                 set jtype [::lyn::json::jtype $rawVal]
@@ -167,15 +167,15 @@ namespace eval ::lyn::validator {
                     }
                     confirmed {
                         set confKey "${field}_confirmation"
-                        set confVal [expr {[dict exists $dataDict $confKey] ? [::lyn::json::unwrap [dict get $dataDict $confKey]] : ""}]
+                        set confVal [if {[dict exists $dataDict $confKey]} {::lyn::json::unwrap [dict get $dataDict $confKey]}]
                         if {"$val" ne "$confVal"} { lappend fieldErrs "The $field confirmation does not match." }
                     }
                     same {
-                        set other [expr {[dict exists $dataDict $param] ? [::lyn::json::unwrap [dict get $dataDict $param]] : ""}]
+                        set other [if {[dict exists $dataDict $param]} {::lyn::json::unwrap [dict get $dataDict $param]}]
                         if {"$val" ne "$other"} { lappend fieldErrs "The $field and $param must match." }
                     }
                     different {
-                        set other [expr {[dict exists $dataDict $param] ? [::lyn::json::unwrap [dict get $dataDict $param]] : ""}]
+                        set other [if {[dict exists $dataDict $param]} {::lyn::json::unwrap [dict get $dataDict $param]}]
                         if {"$val" eq "$other"} { lappend fieldErrs "The $field and $param must be different." }
                     }
                 }

@@ -430,7 +430,7 @@ namespace eval ::lyn::outbound {
         set ip [_pin $host $addr $allowPrivate]
 
         set files [dict create]
-        foreach f {body out head} { dict set files $f [::lyn::util::private_temp_file http [expr {$f eq "body" ? $body : ""}]] }
+        foreach f {body out head} { dict set files $f [::lyn::util::private_temp_file http [if {$f eq "body"} {set body}]] }
         set conf [list \
             "url = [_quote $url]" \
             "max-redirs = 0" \
@@ -482,6 +482,6 @@ namespace eval ::lyn::outbound {
         }
         set ct [expr {[dict exists $rHdrs content-type] ? [dict get $rHdrs content-type] : ""}]
         set text [expr {$ct eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $ct]}]
-        return [dict create status $status headers $rHdrs body [expr {$text ? [encoding convertfrom utf-8 $out] : $out}] bytes $out]
+        return [dict create status $status headers $rHdrs body [if {$text} {encoding convertfrom utf-8 $out} else {set out}] bytes $out]
     }
 }

@@ -144,7 +144,7 @@ namespace eval ::lyn::project {
     # A path as it is said to people: from the project's folder when it is in it
     proc short_path {proj path} {
         set root [dict get $proj rootDir]/
-        return [expr {[string first $root $path] == 0 ? [string range $path [string length $root] end] : $path}]
+        return [if {[string first $root $path] == 0} {string range $path [string length $root] end} else {set path}]
     }
 
     # The Tcl namespace of the files in a folder: a source folder's and the folders below it, app::pages for ui/pages

@@ -144,8 +144,8 @@ namespace eval ::lyn::uikit {
                 if {$n ne "" && $n in $all && $n ni $own && $n ni $uses} { lappend uses $n }
             }
         }
-        foreach k {name version author description} { set $k [expr {[dict exists $about $k] ? [dict get $about $k] : ""}] }
-        set name [clean_name [expr {$name ne "" ? $name : [lindex $own 0]}]]
+        foreach k {name version author description} { set $k [if {[dict exists $about $k]} {dict get $about $k}] }
+        set name [clean_name [if {$name ne ""} {set name} else {lindex $own 0}]]
         if {$version eq ""} { set version 1.0.0 }
         if {$description eq ""} { set description "Shareable Lyn UI component ($name)" }
         set out [list schema [::lyn::json::jstr $::lyn::uikit::schema] name [::lyn::json::jstr $name] version [::lyn::json::jstr $version] \

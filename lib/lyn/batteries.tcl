@@ -74,7 +74,7 @@ namespace eval ::lyn::cache {
 
     proc get {key {default ""}} {
         foreach {found val} [_find $key] {}
-        return [expr {$found ? $val : $default}]
+        return [if {$found} {set val} else {set default}]
     }
 
     proc remember {key ttlSeconds body} {
@@ -361,7 +361,7 @@ namespace eval ::lyn::storage {
             return $data
         }
         set res [_s3 $d GET $clean]
-        return [expr {[dict get $res status] == 404 ? "" : [dict get $res bytes]}]
+        return [if {[dict get $res status] == 404} {} else {dict get $res bytes}]
     }
 
     proc exists {key {diskName "local"}} {
@@ -575,8 +575,8 @@ namespace eval ::lyn::mailer {
         set sender [_sender $msg]
         set to [list]
         foreach r [_recipients $msg] { lappend to [_header_address $r] }
-        set text [expr {[dict exists $msg text] ? [dict get $msg text] : ""}]
-        set html [expr {[dict exists $msg html] ? [dict get $msg html] : ""}]
+        set text [if {[dict exists $msg text]} {dict get $msg text}]
+        set html [if {[dict exists $msg html]} {dict get $msg html}]
         set id "[::lyn::crypto::random_hex 16]@[lindex [split [lindex $sender 1] @] end]"
         set mime "From: [_header_address $sender]\r\nTo: [join $to ",\r\n "]\r\nSubject: [_header_text [dict get $msg subject]]\r\n"
         append mime "Date: [clock format [clock seconds] -format {%a, %d %b %Y %H:%M:%S +0000} -gmt 1]\r\nMessage-ID: <$id>\r\nMIME-Version: 1.0\r\n"
@@ -739,7 +739,7 @@ namespace eval ::lyn::queue {
         set now [clock seconds]
         set avail [expr {$now + max(0, $delaySeconds)}]
         if {$owner eq ""} { set owner [::lyn::auth::id] }
-        set payloadJson [expr {[::lyn::json::is_jval $payload] ? [::lyn::json::encode $payload] : [::lyn::json::encode [::lyn::json::from_dict $payload]]}]
+        set payloadJson [if {[::lyn::json::is_jval $payload]} {::lyn::json::encode $payload} else {::lyn::json::encode [::lyn::json::from_dict $payload]}]
 
         return [::lyn::db::transaction {
             if {$uniqueKey ne ""} {
@@ -749,14 +749,14 @@ namespace eval ::lyn::queue {
             set jid [::lyn::db::insert_get_id {
                 INSERT INTO _lyn_jobs (queue, name, payload, attempts, max_attempts, priority, available_at, unique_key, created_at, owner)
                 VALUES (?, ?, ?, 0, 3, 0, ?, ?, ?, ?)
-            } [list $queueName $name $payloadJson $avail [expr {$uniqueKey ne "" ? $uniqueKey : "__LYN_NULL__"}] $now [expr {$owner ne "" ? "$owner" : "__LYN_NULL__"}]]]
+            } [list $queueName $name $payloadJson $avail [if {$uniqueKey ne ""} {set uniqueKey} else {format %s "__LYN_NULL__"}] $now [if {$owner ne ""} {set owner} else {format %s "__LYN_NULL__"}]]]
             if {$uniqueKey ne ""} {
                 ::lyn::db::execute {INSERT INTO _lyn_job_unique_keys (queue, unique_key, job_id, created_at) VALUES (?, ?, ?, ?)} [list $queueName $uniqueKey $jid $now]
             }
             ::lyn::db::execute {
                 INSERT INTO _lyn_job_progress (job_id, queue, name, status, progress, message, updated_at, expires_at, owner)
                 VALUES (?, ?, ?, 'pending', 0, 'Queued', ?, ?, ?)
-            } [list $jid $queueName $name $now [expr {$now + 86400}] [expr {$owner ne "" ? "$owner" : "__LYN_NULL__"}]]
+            } [list $jid $queueName $name $now [expr {$now + 86400}] [if {$owner ne ""} {set owner} else {format %s "__LYN_NULL__"}]]
             return $jid
         }]
     }
@@ -768,7 +768,7 @@ namespace eval ::lyn::queue {
         if {[dict exists $held $jobId] && ![_renew $jobId [dict get $held $jobId]]} {
             return -code error -errorcode {LYN JOB LOST} "Job $jobId was silent for more than 60 seconds, so another worker has it now"
         }
-        set resJson [expr {$resultJval ne "" ? ([::lyn::json::is_jval $resultJval] ? [::lyn::json::encode $resultJval] : $resultJval) : ""}]
+        set resJson [if {$resultJval ne ""} {if {[::lyn::json::is_jval $resultJval]} {::lyn::json::encode $resultJval} else {set resultJval}}]
         if {$resJson ne ""} {
             ::lyn::db::execute {UPDATE _lyn_job_progress SET status=?, progress=?, message=?, result=?, updated_at=? WHERE job_id=?} \
                 [list $status $progress $message $resJson $now $jobId]
@@ -1125,7 +1125,7 @@ namespace eval ::lyn::live {
     proc publish {channel {event "change"} {payload ""}} {
         variable mem_events; variable mem_seq
         set now [clock seconds]
-        set pJson [expr {$payload ne "" ? ([::lyn::json::is_jval $payload] ? [::lyn::json::encode $payload] : $payload) : ""}]
+        set pJson [if {$payload ne ""} {if {[::lyn::json::is_jval $payload]} {::lyn::json::encode $payload} else {set payload}}]
         if {[::lyn::db::is_connected]} {
             _ensure_table
             set id [::lyn::db::insert_get_id {INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES (?, ?, ?, ?)} [list $channel $event $pJson $now]]
@@ -1152,7 +1152,7 @@ namespace eval ::lyn::live {
             return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Method not allowed"]] 405 [list [list "Allow" "GET"]]]
         }
         set q [dict get $req query]
-        set rawCh [expr {[dict exists $q channels] ? [dict get $q channels] : ""}]
+        set rawCh [if {[dict exists $q channels]} {dict get $q channels}]
         set channels [list]
         foreach p [split $rawCh ","] {
             set c [string trim $p]

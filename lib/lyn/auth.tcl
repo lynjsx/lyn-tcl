@@ -450,7 +450,7 @@ namespace eval ::lyn::auth {
         set tok [dict get $req bearerToken]
         if {$tok eq ""} { return }
         if {![catch {verify_token $tok "access" 1} claims]} {
-            set active_jti [expr {[dict exists $claims jti] ? [dict get $claims jti] : ""}]
+            set active_jti [if {[dict exists $claims jti]} {dict get $claims jti}]
             set active_exp [expr {[dict exists $claims exp] ? [dict get $claims exp] : 0}]
             if {[dict exists $claims user]} {
                 set propagated_user [strip_password [dict get $claims user]]
@@ -479,7 +479,7 @@ namespace eval ::lyn::auth {
     proc session_id {} {
         variable session_user_key
         set u [::lyn::session::get $session_user_key ""]
-        return [expr {$u ne "" && [dict exists $u id] ? [dict get $u id] : ""}]
+        return [if {$u ne "" && [dict exists $u id]} {dict get $u id}]
     }
 
     proc check {} { return [expr {[user] ne ""}] }
@@ -523,7 +523,7 @@ namespace eval ::lyn::auth {
     # The account with an id, or with an email address; "" when there is none. An id is compared as text: "7x" isn't 7
     proc find_account {id {email ""}} {
         variable user_loader; variable accounts_loader; variable table_name; variable identifier_col
-        if {$user_loader ne ""} { return [strip_password [uplevel #0 [list {*}$user_loader [expr {$id ne "" ? $id : $email}]]]] }
+        if {$user_loader ne ""} { return [strip_password [uplevel #0 [list {*}$user_loader [if {$id ne ""} {set id} else {set email}]]]] }
         if {$accounts_loader eq "" && [::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
             set have [list]
             foreach c [::lyn::db::columns $table_name] { lappend have [dict get $c name] }
@@ -562,7 +562,7 @@ namespace eval ::lyn::auth {
                 ::lyn::throw_http 409 "The app decides itself who is signed in (-sessionUserResolver, or a token), so Studio can't switch the account. A resolver that starts from ::lyn::session::get $session_user_key can be switched."
             }
         }
-        if {$before ne "" && [::lyn::session::get $impersonate_key ""] eq ""} { ::lyn::session::put $impersonate_key [expr {$kept ne "" ? $kept : $before}] }
+        if {$before ne "" && [::lyn::session::get $impersonate_key ""] eq ""} { ::lyn::session::put $impersonate_key [if {$kept ne ""} {set kept} else {set before}] }
         return $target
     }
 
@@ -586,7 +586,7 @@ namespace eval ::lyn::auth {
     proc impersonator_id {} {
         variable impersonate_key
         set who [::lyn::session::get $impersonate_key ""]
-        return [expr {$who ne "" && [dict exists $who id] ? [dict get $who id] : ""}]
+        return [if {$who ne "" && [dict exists $who id]} {dict get $who id}]
     }
 
     proc impersonatable_accounts {{limit 50}} {
@@ -608,7 +608,7 @@ namespace eval ::lyn::auth {
 
     proc _resolve_secret {{override ""}} {
         variable secret
-        set s [expr {$override ne "" ? $override : ($secret ne "" ? $secret : [::lyn::env::get APP_KEY ""])}]
+        set s [if {$override ne ""} {set override} elseif {$secret ne ""} {set secret} else {::lyn::env::get APP_KEY ""}]
         return [::lyn::env::check_secret $s "Auth signing secret"]
     }
 
@@ -655,11 +655,11 @@ namespace eval ::lyn::auth {
             ::lyn::throw_http 401 "Invalid token type"
         }
         if {$checkRevoked} {
-            set jti [expr {[dict exists $claims jti] ? [dict get $claims jti] : ""}]
+            set jti [if {[dict exists $claims jti]} {dict get $claims jti}]
             if {$jti ne "" && [dict exists $revocations "jti:$jti"] && [dict get $revocations "jti:$jti"] >= $now} {
                 ::lyn::throw_http 401 "Token has been revoked (H-17)"
             }
-            set sub [expr {[dict exists $claims sub] ? [dict get $claims sub] : ""}]
+            set sub [if {[dict exists $claims sub]} {dict get $claims sub}]
             set iat [expr {[dict exists $claims iat] ? [dict get $claims iat] : 0}]
             if {$sub ne "" && [dict exists $revocations "user:$sub"] && $iat <= [dict get $revocations "user:$sub"]} {
                 ::lyn::throw_http 401 "User tokens have been revoked (H-17)"
@@ -775,7 +775,7 @@ namespace eval ::lyn::oauth {
     proc callback {name req} {
         set p [_provider $name]
         set q [dict get $req query]
-        set verifier [verify_state $name [expr {[dict exists $q state] ? [dict get $q state] : ""}]]
+        set verifier [verify_state $name [if {[dict exists $q state]} {dict get $q state}]]
         if {[dict exists $q error]} { ::lyn::throw_http 403 "The sign-in was refused" }
         if {![dict exists $q code] || [dict get $q code] eq ""} { ::lyn::throw_http 400 "Missing authorization code" }
         set form [list]
@@ -825,7 +825,7 @@ namespace eval ::lyn::oauth {
 
     proc _text {obj key} {
         set v [::lyn::json::jget $obj $key]
-        return [expr {[::lyn::json::jtype $v] eq "string" ? [::lyn::json::jval $v] : ""}]
+        return [if {[::lyn::json::jtype $v] eq "string"} {::lyn::json::jval $v}]
     }
 
     proc _fetch {p method url headers {body ""}} {

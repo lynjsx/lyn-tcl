@@ -171,7 +171,7 @@ namespace eval ::lyn::permissions {
         variable defined_objects; variable active
         set k [normalize_key $key]
         set active 1
-        set record [dict create key $k label [expr {$label ne "" ? $label : [label_of $k]}] category [expr {$category ne "" ? $category : [category_of $k]}] \
+        set record [dict create key $k label [if {$label ne ""} {set label} else {label_of $k}] category [if {$category ne ""} {set category} else {category_of $k}] \
             description $description isCustom $isCustom]
         if {$isCustom && [::lyn::db::is_connected]} {
             ensure_tables
@@ -228,7 +228,7 @@ namespace eval ::lyn::permissions {
         if {$name eq ""} { ::lyn::throw_http 422 "$noun name is required." }
         set slug [string trim $slug]
         if {$slug eq "" && $id ne ""} { return [list $name ""] }
-        set slug [::lyn::util::slugify [expr {$slug ne "" ? $slug : $name}]]
+        set slug [::lyn::util::slugify [if {$slug ne ""} {set slug} else {set name}]]
         if {$slug eq ""} { set slug [expr {$noun eq "Role" ? "role" : "group"}] }
         foreach x $all { if {[dict get $x slug] eq $slug && [dict get $x id] ne $id} { ::lyn::throw_http 422 "$noun slug '$slug' already exists." } }
         return [list $name $slug]
@@ -281,7 +281,7 @@ namespace eval ::lyn::permissions {
             set old [role $id]
             if {$old eq ""} { ::lyn::throw_http 422 "Role #$id not found." }
             foreach {name slug} [_named Role [all_roles] $id $name $slug] {}
-            ::lyn::db::execute {UPDATE _lyn_roles SET name = ?, slug = ?, description = ? WHERE id = ?} [list $name [expr {$slug ne "" ? $slug : [dict get $old slug]}] $description $id]
+            ::lyn::db::execute {UPDATE _lyn_roles SET name = ?, slug = ?, description = ? WHERE id = ?} [list $name [if {$slug ne ""} {set slug} else {dict get $old slug}] $description $id]
             _set_permissions $id $perms
             role $id
         }]
@@ -384,7 +384,7 @@ namespace eval ::lyn::permissions {
             set old [group $id]
             if {$old eq ""} { ::lyn::throw_http 422 "User group #$id not found." }
             foreach {name slug} [_named "User group" [all_groups] $id $name $slug] {}
-            ::lyn::db::execute {UPDATE _lyn_user_groups SET name = ?, slug = ?, description = ? WHERE id = ?} [list $name [expr {$slug ne "" ? $slug : [dict get $old slug]}] $description $id]
+            ::lyn::db::execute {UPDATE _lyn_user_groups SET name = ?, slug = ?, description = ? WHERE id = ?} [list $name [if {$slug ne ""} {set slug} else {dict get $old slug}] $description $id]
             _set_group $id $roleIds $memberIds
             group $id
         }]
@@ -437,14 +437,14 @@ namespace eval ::lyn::permissions {
         if {$u eq ""} { return $out }
         if {$roles eq ""} { set roles [all_roles] }
         if {$groups eq ""} { set groups [all_groups] }
-        set uid [expr {[dict exists $u id] ? [string trim [dict get $u id]] : ""}]
+        set uid [if {[dict exists $u id]} {string trim [dict get $u id]}]
         if {$uid ne ""} {
             foreach g $groups {
                 if {$uid in [dict get $g memberIds]} { foreach id [dict get $g roleIds] { dict lappend out $id "group: [dict get $g name]" } }
             }
             foreach id [roles_of $uid] { dict lappend out $id "direct assignment" }
         }
-        set slug [expr {[dict exists $u role] ? [string tolower [string trim [dict get $u role]]] : ""}]
+        set slug [if {[dict exists $u role]} {string tolower [string trim [dict get $u role]]}]
         if {$slug ne ""} {
             foreach r $roles { if {[string tolower [dict get $r slug]] eq $slug} { dict lappend out [dict get $r id] "user.role ($slug)" } }
         }

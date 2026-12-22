@@ -158,6 +158,21 @@ namespace eval ::lyn::db {
         return $out
     }
 
+    # Text as the database keeps it, UTF-8. Tcl 8.5 has characters beyond \uffff in two forms of its own (see ::lyn::util::utf8),
+    # and SQLite would store those: what it reads from bytes itself is right
+    proc _native {cmd text} {
+        if {![regexp $::lyn::util::beyond $text]} { return $text }
+        set _lyn_bytes [::lyn::util::utf8 $text]
+        return [$cmd onecolumn {SELECT CAST(@_lyn_bytes AS TEXT)}]
+    }
+
+    # The table with this name as `tables` gives it, or ""
+    proc find_table {given {name "default"}} {
+        set wanted [::lyn::util::utf8 $given]
+        foreach t [tables $name] { if {$t eq $given || [::lyn::util::utf8 $t] eq $wanted} { return $t } }
+        return ""
+    }
+
     proc _log_query {sql fromUs rows {bindings {}} {name default}} {
         variable query_listener
         if {$query_listener ne ""} {
@@ -186,6 +201,7 @@ namespace eval ::lyn::db {
     # another one, which asks for the type of each value; without, a value that looks like a number is one
     proc typed_rows {sql keep {name "default"} {types 1}} {
         set cmd [_cmd $name]
+        set sql [_native $cmd $sql]
         set from [clock microseconds]
         set columns [_columns_of $cmd [expr {$types ? "SELECT * FROM (\n$sql\n) LIMIT 0" : $sql}] $types]
         set rows [list]
@@ -224,7 +240,7 @@ namespace eval ::lyn::db {
     # Execute SELECT returning list of dicts (NULL values stored as empty string; use query_typed for null distinction)
     proc query {sql {bindings {}} {name "default"}} {
         set cmd [_cmd $name]
-        set rewritten [_rewrite_sql $sql [llength $bindings]]
+        set rewritten [_native $cmd [_rewrite_sql $sql [llength $bindings]]]
         set idx 0
         foreach b $bindings {
             if {[::lyn::json::is_jval $b]} {
@@ -233,12 +249,12 @@ namespace eval ::lyn::db {
                     # Leave variable unset so SQLite binds NULL!
                     unset -nocomplain __p${idx}
                 } else {
-                    set __p${idx} [::lyn::json::unwrap $b]
+                    set __p${idx} [_native $cmd [::lyn::json::unwrap $b]]
                 }
             } elseif {$b eq "__LYN_NULL__"} {
                 unset -nocomplain __p${idx}
             } else {
-                set __p${idx} $b
+                set __p${idx} [_native $cmd $b]
             }
             incr idx
         }
@@ -257,19 +273,19 @@ namespace eval ::lyn::db {
 
     proc execute {sql {bindings {}} {name "default"}} {
         set cmd [_cmd $name]
-        set rewritten [_rewrite_sql $sql [llength $bindings]]
+        set rewritten [_native $cmd [_rewrite_sql $sql [llength $bindings]]]
         set idx 0
         foreach b $bindings {
             if {[::lyn::json::is_jval $b]} {
                 if {[::lyn::json::jtype $b] eq "null"} {
                     unset -nocomplain __p${idx}
                 } else {
-                    set __p${idx} [::lyn::json::unwrap $b]
+                    set __p${idx} [_native $cmd [::lyn::json::unwrap $b]]
                 }
             } elseif {$b eq "__LYN_NULL__"} {
                 unset -nocomplain __p${idx}
             } else {
-                set __p${idx} $b
+                set __p${idx} [_native $cmd $b]
             }
             incr idx
         }
@@ -286,7 +302,7 @@ namespace eval ::lyn::db {
         set _lyn_cmd [_cmd $_lyn_name]
         set _lyn_from [clock microseconds]
         set _lyn_before [$_lyn_cmd total_changes]
-        $_lyn_cmd eval $_lyn_sql
+        $_lyn_cmd eval [_native $_lyn_cmd $_lyn_sql]
         set _lyn_changes [expr {[$_lyn_cmd total_changes] - $_lyn_before}]
         _log_query $_lyn_sql $_lyn_from $_lyn_changes {} $_lyn_name
         return $_lyn_changes

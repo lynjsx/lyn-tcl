@@ -97,12 +97,12 @@ namespace eval ::lyn::admin {
 
     proc slug {name} {
         set slug [string trim [regsub -all {[^A-Za-z0-9]+} $name -] -]
-        return [expr {$slug eq "" ? "general" : [string tolower $slug]}]
+        return [if {$slug eq ""} {format %s "general"} else {string tolower $slug}]
     }
 
     # ------------------------------------------------------------------ finding the panels
 
-    proc _get {dict key {default ""}} { return [expr {[dict exists $dict $key] ? [dict get $dict $key] : $default}] }
+    proc _get {dict key {default ""}} { return [if {[dict exists $dict $key]} {dict get $dict $key} else {set default}] }
     proc _attrs {function} { return [_get $function attributes [::lyn::attributes::empty]] }
 
     # Whether an endpoint or function is for administrators by its address, name, namespace or guard
@@ -354,7 +354,7 @@ namespace eval ::lyn::admin {
     proc title_of {adm} {
         if {[dict get $adm title] ne ""} { return [dict get $adm title] }
         set proj [dict get [::lyn::app::get [dict get $adm appId]] project]
-        set name [expr {$proj ne "" ? [string trim [_get [dict get $proj config] name]] : ""}]
+        set name [if {$proj ne ""} {string trim [_get [dict get $proj config] name]}]
         return [expr {$name eq "" ? "Lyn Admin" : "$name Admin"}]
     }
 
@@ -827,7 +827,7 @@ namespace eval ::lyn::admin {
     proc _api_invoke {adm req} {
         set b [::lyn::body::read $req]
         set idV [::lyn::json::jget $b id]
-        set id [expr {[::lyn::json::jtype $idV] eq "string" ? [string trim [::lyn::json::jval $idV]] : ""}]
+        set id [if {[::lyn::json::jtype $idV] eq "string"} {string trim [::lyn::json::jval $idV]}]
         if {$id eq ""} { return [_no "Specify an admin item id" 400] }
         set given [::lyn::body::map $b args]
         set found [discover $adm]

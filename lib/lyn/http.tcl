@@ -23,7 +23,7 @@ namespace eval ::lyn::upload {
         while {[string length [::lyn::util::utf8 $s]] > 200} {
             set s [string range $s 0 end-1]
         }
-        return [expr {$s ne "" ? $s : "upload.bin"}]
+        return [if {$s ne ""} {set s} else {format %s "upload.bin"}]
     }
 
     # H-29: Server-side magic-byte MIME sniffing (never trusts client Content-Type alone)
@@ -280,7 +280,7 @@ namespace eval ::lyn::http {
         set formFields [dict create]
         set files [dict create]
         if {$baseCt eq "multipart/form-data" && [regexp -nocase {boundary=(?:"([^"]+)"|([^\s;]+))} $ct -> b1 b2]} {
-            set boundary [expr {$b1 ne "" ? $b1 : $b2}]
+            set boundary [if {$b1 ne ""} {set b1} else {set b2}]
             foreach {formFields files} [parse_multipart $body $boundary] {}
         } elseif {$baseCt eq "application/x-www-form-urlencoded"} {
             set formFields [::lyn::html::parse_query [encoding convertfrom utf-8 $body]]

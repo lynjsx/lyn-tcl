@@ -223,7 +223,7 @@ namespace eval ::lyn::compiler {
         set out [list]
         foreach n $names {
             upvar 1 $n v
-            lappend out $n [info exists v] [expr {[info exists v] ? $v : ""}]
+            lappend out $n [info exists v] [if {[info exists v]} {set v}]
         }
         return $out
     }
@@ -399,7 +399,7 @@ namespace eval ::lyn::compiler {
             dict for {k x} [::lyn::json::jval $f] {
                 if {$k in {name type}} { _fail $at "@Admin: the field '$name' has its name and type from the proc; 'input' says how it is shown" }
                 if {$k eq "options" && [::lyn::json::jtype $x] eq "object"} { set k optionLabels }
-                dict set field $k [expr {$k eq "default" ? $x : [::lyn::json::unwrap $x]}]
+                dict set field $k [if {$k eq "default"} {set x} else {::lyn::json::unwrap $x}]
             }
             lappend out $field
         }
@@ -424,7 +424,7 @@ namespace eval ::lyn::compiler {
             if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $name]} { _fail $at "'$name' isn't a parameter name" }
             if {$type ni {any int integer double float number bool boolean string array object file}} { _fail $at "Unknown type '$type' of parameter $name" }
             set has [expr {[llength $item] > 1}]
-            lappend out [dict create name $name type $type optional $has default [expr {$has ? [lindex $item 1] : ""}]]
+            lappend out [dict create name $name type $type optional $has default [if {$has} {lindex $item 1}]]
         }
         return $out
     }
@@ -874,7 +874,7 @@ namespace eval ::lyn::compiler {
                     foreach {_ _ cmd name words raw} $it {}
                     _not_state $name $env $at
                     set dep [_depends_any [concat $name [_names_of [::lyn::flow::variables [_range_of $it]]]] $env]
-                    set old [expr {[dict exists $env $name] ? [dict get $env $name] : ""}]
+                    set old [if {[dict exists $env $name]} {dict get $env $name}]
                     if {$dep eq "state"} {
                         set ok [_try {
                             if {$cmd eq "lappend" || [lindex $old 0] eq "stale"} { ::lyn::flow::_no $at "\[$cmd ...\]" }
@@ -1299,7 +1299,7 @@ namespace eval ::lyn::compiler {
         set trees [list]
         set idx 0
         foreach b $branches {
-            set condText [expr {[lindex $b 0] eq "" ? "" : [::lyn::flow::text [lindex $b 0]]}]
+            set condText [if {[lindex $b 0] eq ""} {} else {::lyn::flow::text [lindex $b 0]}]
             if {$idx == 0} {
                 _piece $at "if $condText \u007b"
             } elseif {[lindex $b 0] eq ""} {
@@ -1542,7 +1542,7 @@ namespace eval ::lyn::compiler {
         }
     }
 
-    proc _key_js {k} { return [expr {[regexp {^[A-Za-z_][A-Za-z0-9_]*$} $k] ? $k : [_js_str $k]}] }
+    proc _key_js {k} { return [if {[regexp {^[A-Za-z_][A-Za-z0-9_]*$} $k]} {set k} else {_js_str $k}] }
 
     proc _params_js {params} {
         set out [list]

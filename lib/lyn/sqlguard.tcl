@@ -95,7 +95,7 @@ namespace eval ::lyn::sqlguard {
         set i -1
         foreach t $tokens {
             incr i
-            foreach {kind text} $t {}
+            foreach {kind text at} $t {}
             set upper [string toupper [expr {$kind eq "name" ? [string range $text 1 end-1] : $text}]]
             if {$kind eq "word" && $i > 0} {
                 # SQLite reads 1INTO as 1 INTO

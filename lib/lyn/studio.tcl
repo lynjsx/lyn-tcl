@@ -202,7 +202,7 @@ namespace eval ::lyn::studio {
         if {[dict exists $attrs service] && [dict get $attrs service] ne ""} { lappend out "@Service(\"[dict get $attrs service]\")" }
         return $out
     }
-    proc _field {dict key {default ""}} { return [expr {[dict exists $dict $key] ? [dict get $dict $key] : $default}] }
+    proc _field {dict key {default ""}} { return [if {[dict exists $dict $key]} {dict get $dict $key} else {set default}] }
 
     # Every page, endpoint and server function: {kind method target symbol attributes spec}
     proc _everything {st} {
@@ -393,7 +393,7 @@ namespace eval ::lyn::studio {
 
     proc _query {req name {default ""}} {
         set q [dict get $req query]
-        return [expr {[dict exists $q $name] ? [string trim [dict get $q $name]] : $default}]
+        return [if {[dict exists $q $name]} {string trim [dict get $q $name]} else {set default}]
     }
     proc _query_number {req name default min max} {
         set v [_query $req $name]
@@ -406,8 +406,8 @@ namespace eval ::lyn::studio {
         _need_db
         # Not trimmed: a table's name may start with a space
         set q [dict get $req query]
-        set table [expr {[dict exists $q table] ? [dict get $q table] : ""}]
-        if {$table eq "" || $table ni [::lyn::db::tables]} { ::lyn::throw_http 404 "Unknown table" }
+        set table [::lyn::db::find_table [if {[dict exists $q table]} {dict get $q table}]]
+        if {$table eq ""} { ::lyn::throw_http 404 "Unknown table" }
         set perPage [_query_number $req perPage 25 1 100]
         set page [_query_number $req page 1 1 1000000000]
         set total [_count $table]
@@ -635,8 +635,8 @@ namespace eval ::lyn::studio {
         return [list componentsDir [::lyn::json::jstr [::lyn::project::short_path $proj $dir]] componentsNamespace [::lyn::json::jstr [::lyn::project::namespace_of $proj $dir]]]
     }
 
-    proc _repo {v} { return [expr {$v eq "" ? $::lyn::portinfo::components_repo : $v}] }
-    proc _branch {v} { return [expr {$v eq "" ? "main" : $v}] }
+    proc _repo {v} { return [if {$v eq ""} {set ::lyn::portinfo::components_repo} else {set v}] }
+    proc _branch {v} { return [if {$v eq ""} {format %s "main"} else {set v}] }
 
     proc _ui_remote {st req} {
         set proj [_need_project $st]
@@ -713,12 +713,12 @@ namespace eval ::lyn::studio {
     proc _ui_export {st req} {
         set b [::lyn::body::read $req]
         set file [string trimleft [string trim [::lyn::body::text $b file]] /]
+        set about [dict create]
+        foreach k {name version author description} { dict set about $k [string trim [::lyn::body::text $b $k]] }
         if {$file eq "" || ".." in [file split $file]} { ::lyn::throw_http 400 "Valid project .lynt file is required" }
         set proj [_need_project $st]
         set path [file normalize [file join [dict get $proj rootDir] $file]]
         if {$path ni [::lyn::project::discover_source_files $proj]} { ::lyn::throw_http 404 "Only .lynt files inside configured project sources can be exported" }
-        set about [dict create]
-        foreach k {name version author description} { dict set about $k [string trim [::lyn::body::text $b $k]] }
         return [_ok bundle [::lyn::uikit::export $proj $path $about]]
     }
 

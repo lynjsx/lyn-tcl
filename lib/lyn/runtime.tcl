@@ -105,7 +105,7 @@ namespace eval ::lyn::browser_runtime {
         _ensure_loaded
         variable version
         set q [dict get $req query]
-        set part [expr {[dict exists $q part] ? [dict get $q part] : ""}]
+        set part [if {[dict exists $q part]} {dict get $q part}]
         if {$part ne ""} {
             if {$part ni {nav hmr}} {
                 return [::lyn::http::response_text "Not Found" 404]
@@ -118,7 +118,7 @@ namespace eval ::lyn::browser_runtime {
         if {$js eq ""} {
             return [::lyn::http::response_text "Runtime asset missing" 500]
         }
-        set reqV [expr {[dict exists $q v] ? [dict get $q v] : ""}]
+        set reqV [if {[dict exists $q v]} {dict get $q v}]
         set cc [expr {$reqV eq $version && $version ne "" ? "public, max-age=31536000, immutable" : "no-cache"}]
         return [::lyn::http::response 200 [list \
             [list "Content-Type" "application/javascript; charset=utf-8"] \
@@ -281,7 +281,7 @@ namespace eval ::lyn::page {
     proc _inline {js} { return [regsub -all -nocase {</(script)} $js {<\\/\1}] }
 
     proc document {bodyHtml opts} {
-        set title [expr {[dict exists $opts title] && [dict get $opts title] ne "" ? [dict get $opts title] : "Lyn-Tcl App"}]
+        set title [if {[dict exists $opts title] && [dict get $opts title] ne ""} {dict get $opts title} else {format %s "Lyn-Tcl App"}]
         set headTags [expr {[dict exists $opts headTags] ? [dict get $opts headTags] : [list]}]
         set componentJs [expr {[dict exists $opts componentJs] ? [dict get $opts componentJs] : ""}]
         set hasInteractive [expr {[dict exists $opts hasInteractive] ? [dict get $opts hasInteractive] : 0}]
@@ -291,7 +291,7 @@ namespace eval ::lyn::page {
         set runtimePath [expr {[dict exists $opts runtimePath] ? [dict get $opts runtimePath] : "/_lyn/lyn.js"}]
         set hmrPath [expr {[dict exists $opts hmrPath] ? [dict get $opts hmrPath] : ""}]
         set layoutChain [expr {[dict exists $opts layoutChain] ? [dict get $opts layoutChain] : [list]}]
-        set cspNonce [expr {[dict exists $opts cspNonce] ? [dict get $opts cspNonce] : ""}]
+        set cspNonce [if {[dict exists $opts cspNonce]} {dict get $opts cspNonce}]
 
         set bodyAttr [expr {[dict exists $opts bodyStyle] ? " style=\"[::lyn::html::escape [dict get $opts bodyStyle]]\"" : ""}]
         set ver [::lyn::browser_runtime::version]

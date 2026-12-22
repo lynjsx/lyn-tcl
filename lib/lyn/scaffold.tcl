@@ -10,7 +10,7 @@ namespace eval ::lyn::scaffold {
     proc app_name {dir} {
         set out [list]
         foreach w [split [regsub -all {[^[:alnum:]]+} [file tail [file normalize $dir]] " "] " "] { if {$w ne ""} { lappend out [string toupper $w 0 0] } }
-        return [expr {[llength $out] ? [join $out " "] : "Lyn App"}]
+        return [if {[llength $out]} {join $out " "} else {format %s "Lyn App"}]
     }
 
     # lyn.json with every key, so that each is easy to find and change

@@ -40,8 +40,8 @@ namespace eval ::lyn::cli {
         return [list $words $options]
     }
 
-    proc _dir {words {at 0}} { return [expr {[llength $words] > $at ? [lindex $words $at] : "."}] }
-    proc _option {options name {default ""}} { return [expr {[dict exists $options $name] ? [dict get $options $name] : $default}] }
+    proc _dir {words {at 0}} { return [if {[llength $words] > $at} {lindex $words $at} else {format %s "."}] }
+    proc _option {options name {default ""}} { return [if {[dict exists $options $name]} {dict get $options $name} else {set default}] }
     # The name that a generator needs
     proc _name {words usage} {
         if {[lindex $words 0] eq ""} { error "Usage: lynt $usage" }
@@ -280,7 +280,7 @@ More:
                 _created $proj [::lyn::uikit::install $proj [::lyn::project::_read $what] $force]
             }
             ui:export {
-                set file [file normalize [expr {[file isfile $what] ? $what : [file join [dict get $proj rootDir] $what]}]]
+                set file [file normalize [if {[file isfile $what]} {set what} else {file join [dict get $proj rootDir] $what}]]
                 if {![file isfile $file]} { error "There is no file '$what'" }
                 set bundle [::lyn::uikit::export $proj $file $options]
                 set out [_option $options out [file join [dict get $proj rootDir] dist ui [::lyn::json::jget_str $bundle name].lyn-ui.json]]

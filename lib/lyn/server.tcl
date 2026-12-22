@@ -241,7 +241,7 @@ namespace eval ::lyn::server {
         fileevent $chan readable {}
         after cancel [dict get $st timer]
         set rawHdr [string range $buf 0 [expr {$hdrEnd - 1}]]
-        set rawBody [expr {$cl > 0 ? [string range $buf $bodyStart [expr {$bodyStart + $cl - 1}]] : ""}]
+        set rawBody [if {$cl > 0} {string range $buf $bodyStart [expr {$bodyStart + $cl - 1}]}]
         set hdrLines [split $rawHdr "\n"]
         set reqLine [string trim [lindex $hdrLines 0]]
         if {![regexp {^([A-Z]+)\s+(\S+)\s+HTTP/} $reqLine -> method uri]} {
@@ -282,7 +282,7 @@ namespace eval ::lyn::server {
         set ct [::lyn::http::get_header $res Content-Type ""]
         # Text is written in UTF-8; a file from public/ and every other type are bytes already
         set isText [expr {![dict exists $res bytes] && ($ct eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $ct])}]
-        set bodyBytes [expr {$isText ? [::lyn::util::utf8 $body] : $body}]
+        set bodyBytes [if {$isText} {::lyn::util::utf8 $body} else {set body}]
         set resp "HTTP/1.1 $status $reason\r\n"
         set hasLen 0
         foreach pair [dict get $res headers] {
@@ -294,7 +294,7 @@ namespace eval ::lyn::server {
             append resp "Content-Length: [string length $bodyBytes]\r\n"
         }
         append resp "Connection: close\r\n\r\n"
-        _send $chan "$resp[expr {$headOnly ? "" : $bodyBytes}]" 0
+        _send $chan "$resp[if {$headOnly} {} else {set bodyBytes}]" 0
     }
 
     # Writes part by part, as the visitor takes it, and gives up on one that stops reading
