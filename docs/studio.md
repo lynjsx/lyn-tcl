@@ -13,8 +13,9 @@
 | Sign in as | Take on an account without its password |
 | UI kit | Add components and pages to the project |
 
-It answers only this computer, under the name `localhost` or an address, and neither a page of another site nor a request that came through a
-proxy. Another name that you use for this computer goes into `LYN_STUDIO_HOSTS`. In production it doesn't exist.
+It answers only this computer, under the name `localhost` or an address, and neither a page of another site nor visitors of a tunnel or
+proxy, with the [exceptions that Lyn can't detect](security.md#your-development-server). Another name that you use for this computer goes
+into `LYN_STUDIO_HOSTS`. In production it doesn't exist.
 
 ## Components: the component graph
 

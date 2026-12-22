@@ -411,6 +411,7 @@ namespace eval ::lyn::auth {
         set clean [strip_password $userDict]
         ::lyn::session::regenerate $req
         ::lyn::session::forget $impersonate_key
+        ::lyn::session::forget _lyn_admin_quick
         ::lyn::session::put $session_user_key $clean
     }
 

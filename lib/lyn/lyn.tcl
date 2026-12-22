@@ -7,6 +7,7 @@ foreach _mod {
     crypto.tcl
     env.tcl
     http.tcl
+    visitor.tcl
     middleware.tcl
     db.tcl
     auth.tcl
