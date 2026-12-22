@@ -5,6 +5,7 @@
 # connections, to start programs or to read the environment. Around that:
 #
 #   - a folder of its own, removed afterwards, and only the variables of the environment that are named here;
+#   - on macOS the system's sandbox: no network, and nothing to write but that folder;
 #   - a limit on its time, its memory and what it gives back; the process is killed when it goes over;
 #   - one run at a time for each demo.
 #
@@ -64,7 +65,7 @@ namespace eval ::lyn::demo {
         # The shell sets the limits that this system has, and becomes the process
         set limits "ulimit -c 0 2>/dev/null; ulimit -f 40000 2>/dev/null; ulimit -v $memory_kb 2>/dev/null; exec \"\$@\""
         set out [file join $dir out.html]; set err [file join $dir err.txt]; set done [file join $dir done]
-        set pid [lindex [exec /bin/sh -c $limits sh /usr/bin/env -i {*}$env [info nameofexecutable] [file join [::lyn::root_dir] lib lyn demo_child.tcl] $dir $max_bytes </dev/null >$out 2>$err &] end]
+        set pid [lindex [exec /bin/sh -c $limits sh /usr/bin/env -i {*}$env {*}[_sandbox $dir] [info nameofexecutable] [file join [::lyn::root_dir] lib lyn demo_child.tcl] $dir $max_bytes </dev/null >$out 2>$err &] end]
         set until [expr {[clock milliseconds] + $seconds * 1000}]
         set over ""
         while {![file exists $done]} {
@@ -80,6 +81,14 @@ namespace eval ::lyn::demo {
             error "The demo doesn't work: [expr {$why ne {} ? [string map [list $dir/ {}] $why] : {its process ended}}]"
         }
         return [encoding convertfrom utf-8 [::lyn::outbound::_read $out]]
+    }
+
+    # What starts a command in macOS's own sandbox: no network, and no file outside the folder can be written. The safe interpreter
+    # has no command for either: this is for what gets past it. Nothing on other systems
+    proc _sandbox {dir} {
+        if {![file executable /usr/bin/sandbox-exec]} { return [list] }
+        set folder [string map {\\ \\\\ \" \\\"} [::lyn::server::_realpath_dir $dir]]
+        return [list /usr/bin/sandbox-exec -p "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"$folder\") (literal \"/dev/null\"))"]
     }
 
     # Whether a process still runs. One that ended counts until Tcl has taken its result: so this looks at its state

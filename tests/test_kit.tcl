@@ -345,6 +345,25 @@ namespace eval ::lyntest {
         foreach {::lyn::demo::seconds ::lyn::demo::max_bytes} $kept {}
         assert_eq [_left_over] ""
 
+        # What gets past the safe interpreter: on macOS the system still has no network for it, and nothing to write outside its folder
+        set mine [make_temp_dir sandbox]
+        set inside [::lyn::demo::_sandbox $mine]
+        assert_eq [expr {[llength $inside] > 0}] [file executable /usr/bin/sandbox-exec]
+        if {[llength $inside]} {
+            exec {*}$inside /bin/sh -c "echo ok > '$mine/in.txt'"
+            assert_eq [string trim [get_file $mine/in.txt]] ok
+            assert_throws {exec {*}$inside /bin/sh -c "echo no > '$mine-out.txt'" 2>@1} "not permitted"
+            assert_true {![file exists $mine-out.txt]}
+            set listener [socket -server list -myaddr 127.0.0.1 0]
+            set port [lindex [fconfigure $listener -sockname] 2]
+            set dial {if {[catch {close [socket 127.0.0.1 %d]} why]} { puts "no: $why" } else { puts connected }}
+            put_file $mine dial.tcl [format $dial $port]
+            assert_eq [exec [info nameofexecutable] $mine/dial.tcl] connected
+            assert_contains [exec {*}$inside [info nameofexecutable] $mine/dial.tcl] "no: "
+            close $listener
+        }
+        file delete -force $mine
+
         # One at a time for each demo; what a stopped server left doesn't count for ever
         set demo "proc Demo \{\} \{ return (<p>fine</p>) \}"
         set lock [::lyn::demo::_lock [::lyn::crypto::sha256_hex "$component\x00$demo"]]

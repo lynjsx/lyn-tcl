@@ -73,7 +73,11 @@ from there for people anywhere. A visitor is local only when all of this holds:
 - every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
   `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is loopback too. Each part is one address with an
   optional port; anything else (`unknown`, a quote left open) counts as remote;
-- `X-Forwarded-Host`, when sent, is a local name or the same as `Host`.
+- `X-Forwarded-Host` and `Forwarded`'s `host=`, when sent, are a local name or the same as `Host`;
+- when `Via` or an `X-Forwarded-*` header is there, one of them says for whom: a proxy that names no address is refused.
+
+A `Host` is a name (or an IPv4 address, or an IPv6 one in brackets) with maybe `:` and a port, and nothing else: read
+all of it, so that `localhost:80@evil.test` and `[::1].evil.test` are no names of this computer.
 
 Compare header names with every character other than letters and digits read as `-`: CGI-style servers give
 `X_Forwarded_For` and `X.Forwarded.For` the name of the real header, so look at the names as they were sent. Headers
@@ -362,6 +366,11 @@ machine, so whoever can push to the repository can run code there. The pages and
   a time limit (10 s) and limits on output and memory; kill the whole process group when it goes over one. Where the
   language can also restrict files, programs and network, do so (lyn-tcl runs the demo's Tcl in a safe interpreter, which
   has no `open`, `exec` or `socket`). It is a layer, not a container: keep the click.
+- **What limits it is a list of what it may use**, not of what is harmful. A demo that can open any connection is out:
+  it calls Studio's own API at `127.0.0.1` with the header and reads every secret.
+- **It can't write files** once its code runs.
+- **Use the operating system's sandbox where there is one**: on macOS `/usr/bin/sandbox-exec` is always there (no
+  network, and nothing to write but its folder).
 - Answers: `200` the HTML page; `400` text without `file` or `demo`; `500` text with what went wrong (it didn't
   compile, it was stopped). The demo is from the commit the component is from.
 

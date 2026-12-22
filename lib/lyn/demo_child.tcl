@@ -21,6 +21,8 @@ if {[catch {
     # (these two are the outer interpreter's: a safe one of Tcl 8.6 keeps most of what they do for itself)
     foreach command {file encoding} { interp alias $box $command {} $command }
     interp eval $box {package provide sqlite3 3}
+    # (it has no environment but this)
+    interp eval $box [list set ::env(TMPDIR) [file join $dir tmp]]
     set here [file dirname [file normalize [info script]]]
     foreach module {core json crypto env http middleware db auth permissions validation batteries runtime js jsx flow ssr compiler routing rpc admin} {
         interp invokehidden $box source [file join $here $module.tcl]
