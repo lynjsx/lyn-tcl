@@ -4,6 +4,11 @@
 set _tests_dir [file dirname [file normalize [info script]]]
 source [file join $_tests_dir .. lib lyn lyn.tcl]
 
+# Temporary files of a run go into a folder of its own, which is removed at the end: other runs at the same time don't see them
+set _tests_tmp [file join [::lyn::util::temp_dir] "lyn-tcl-tests-[pid]-[clock clicks]"]
+file mkdir $_tests_tmp
+set ::env(TMPDIR) $_tests_tmp
+
 namespace eval ::lyntest {
     variable passed 0
     variable failed 0
@@ -221,6 +226,7 @@ foreach s $_suites {
 }
 
 ::lyntest::stop_stand_ins
+catch {file delete -force $_tests_tmp}
 
 puts "\n========================================"
 puts "TOTAL: $::lyntest::passed passed, $::lyntest::failed failed"
