@@ -202,6 +202,7 @@ set _suites {
     test_admin.tcl
     test_visitor.tcl
     test_ui.tcl
+    test_project.tcl
     test_studio_graph.tcl
     test_docs.tcl
     test_demos_parity.tcl

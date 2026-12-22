@@ -396,6 +396,8 @@ namespace eval ::lyn::util {
         if {$ts eq "" || $ts == 0} { return "" }
         return [clock format $ts -format "%b %d, %H:%M" -gmt 1]
     }
+    # Whether a path is in a folder. (Not with `string match`: a folder may be called "shop [old]")
+    proc is_below {dir path} { return [expr {[string first "$dir/" $path] == 0}] }
     proc slugify {str} {
         set s [string tolower [string trim $str]]
         regsub -all {[^a-z0-9]+} $s "_" s

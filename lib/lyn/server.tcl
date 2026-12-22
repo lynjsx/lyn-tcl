@@ -38,7 +38,7 @@ namespace eval ::lyn::server {
             return ""
         }
         set fileReal [_realpath $candidate]
-        if {![string match "${rootReal}/*" $fileReal]} {
+        if {![::lyn::util::is_below $rootReal $fileReal]} {
             return ""
         }
         set fh [open $fileReal rb]

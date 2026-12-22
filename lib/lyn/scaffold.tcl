@@ -19,7 +19,9 @@ namespace eval ::lyn::scaffold {
         foreach {k v} {pages ui/pages components ui/components public public cache .lyn-cache navigation spa bootstrap app/boot.tcl database database/app.sqlite migrations database/migrations} {
             lappend j $k [::lyn::json::jstr $v]
         }
-        return "[::lyn::json::encode [::lyn::json::obj name [::lyn::json::jstr $name] sources [::lyn::json::obj ui [::lyn::json::jstr app]] {*}$j port [::lyn::json::jint 8080]] 0 1]\n"
+        set text [::lyn::json::encode [::lyn::json::obj name [::lyn::json::jstr $name] sources [::lyn::json::obj ui [::lyn::json::jstr app]] {*}$j port [::lyn::json::jint 8080]] 0 1]
+        # With four spaces, as the other Lyn frameworks write it
+        return "[regsub -all -line {^ +} $text {&&}]\n"
     }
 
     proc _files {} {

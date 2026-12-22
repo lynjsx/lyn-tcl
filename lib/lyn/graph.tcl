@@ -186,7 +186,7 @@ namespace eval ::lyn::graph {
     }
 
     proc _display {root path} {
-        if {[string match "$root/*" $path]} { return [string range $path [expr {[string length $root] + 1}] end] }
+        if {[::lyn::util::is_below $root $path]} { return [string range $path [expr {[string length $root] + 1}] end] }
         return $path
     }
 

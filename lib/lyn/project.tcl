@@ -303,7 +303,7 @@ namespace eval ::lyn::project {
         set rel [dict get $proj config pages]
         if {$rel eq "" || [llength [dict get $comp attrs routes]] > 0} { return [list "" ""] }
         set dir [file normalize [file join [dict get $proj rootDir] $rel]]
-        if {![string match "$dir/*" $file]} { return [list "" ""] }
+        if {![::lyn::util::is_below $dir $file]} { return [list "" ""] }
         set rel [string range $file [expr {[string length $dir] + 1}] end]
         set base [string tolower [file rootname [file tail $rel]]]
         if {$base eq "layout"} { return [list layout [string trimleft [file dirname $rel] .]] }
@@ -316,7 +316,7 @@ namespace eval ::lyn::project {
     proc _layouts_for {proj layouts page} {
         set dir [file normalize [file join [dict get $proj rootDir] [dict get $proj config pages]]]
         set folder ""
-        if {[dict exists $page sourceFile] && [string match "$dir/*" [dict get $page sourceFile]]} {
+        if {[dict exists $page sourceFile] && [::lyn::util::is_below $dir [dict get $page sourceFile]]} {
             set folder [file dirname [string range [dict get $page sourceFile] [expr {[string length $dir] + 1}] end]]
         }
         set out [list]
@@ -407,10 +407,12 @@ namespace eval ::lyn::project {
         foreach {key line message} [dict get $proj config problems] {
             _add_error errors [dict create file $cfgPath line $line] $message
         }
-        set config [llength $errors]
-        foreach {files compiled} [_compile $proj errors] {}
-        if {[llength $files] == 0} { return $errors }
-        if {[llength $errors] > $config && [llength $compiled] == 0} { return $errors }
+        # (apart, because the compiler stops where it finds some)
+        set found [list]
+        foreach {files compiled} [_compile $proj found] {}
+        set stopped [expr {[llength $files] == 0 || ([llength $found] && ![llength $compiled])}]
+        lappend errors {*}$found
+        if {$stopped} { return $errors }
         set scan [scan_tcl $proj]
         foreach f $files {
             ::lyn::compiler::check_tcl $f [dict get $scan procs] errors [expr {"commands" in [dict get $scan open]}]

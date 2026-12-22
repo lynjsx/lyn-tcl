@@ -115,10 +115,6 @@ More:
         if {$format ni {text json github}} { error "--format is text, json or github, not '$format'" }
         set proj [::lyn::project::new [_dir $words]]
         set errors [::lyn::project::check $proj]
-        # What is wrong in lyn.json counts too: an app with a mistyped setting runs, but not as it was meant to
-        foreach {key line message} [dict get $proj config problems] {
-            lappend errors [dict create file [file join [dict get $proj rootDir] lyn.json] line $line column 1 message "lyn.json:$line: $message"]
-        }
         if {$format eq "json"} {
             set list [list]
             foreach e $errors { lappend list [::lyn::json::from_dict $e {line column}] }
@@ -165,12 +161,12 @@ More:
             if {![string match "*address already in use*" $why]} { error "Can't listen on $host:$port: $why" }
             error "Port $port is already in use on $host, perhaps by another `lynt serve`. Stop that program, or choose another port: --port=[expr {$port < 65535 ? $port + 1 : 8081}]"
         }
-        # Studio answers to localhost and IP addresses. A name that you give here is your own
-        if {$host ne "localhost" && ![regexp {^[0-9.]+$} $host]} {
-            ::lyn::env::set_var LYN_STUDIO_HOSTS [string trimleft "[::lyn::env::get LYN_STUDIO_HOSTS {}],$host" ,]
+        set production [::lyn::env::is_production]
+        # Studio and the console answer to localhost and IP addresses. A name that you give here is your own
+        if {!$production && $host ne "localhost" && ![regexp {^[0-9.]+$|:} $host]} {
+            foreach key {LYN_STUDIO_HOSTS LYN_ADMIN_HOSTS} { ::lyn::env::set_var $key [string trimleft "[::lyn::env::get $key {}],$host" ,] }
         }
         set app [::lyn::app::new [dict create project $proj]]
-        set production [::lyn::env::is_production]
         if {!$production} {
             if {![_option $options no-hot 0]} { ::lyn::app::hot $app }
             ::lyn::app::enable_studio $app
@@ -178,7 +174,7 @@ More:
         # (the bootstrap file may have turned it on with settings of its own)
         if {[dict get [::lyn::app::get $app] admin] eq "" && (!$production || [_option $options admin 0])} { ::lyn::app::enable_admin $app }
         set server [::lyn::app::serve $app $host $port 0]
-        set url "http://[expr {$host eq {0.0.0.0} ? {localhost} : $host}]:[dict get $server port]"
+        set url "http://[expr {$host eq {0.0.0.0} ? {localhost} : [string match *:* $host] ? "\[$host\]" : $host}]:[dict get $server port]"
         say "Lyn-Tcl serving [dict get $proj rootDir]"
         say "  URL:    $url/"
         if {!$production} { say "  Studio: $url/_lyn/studio" }
