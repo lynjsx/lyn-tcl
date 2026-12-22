@@ -8,6 +8,7 @@ namespace eval ::lyn::db {
     variable in_tx [dict create]
     variable after_commit_cbs [dict create]
     variable query_listener ""
+    variable waiting [dict create]    ;# name -> dsn of a database that is opened by the first query
     variable allowed_ops {= != <> < <= > >= LIKE {NOT LIKE} IS {IS NOT}}
 
     proc reset {} {
@@ -21,6 +22,7 @@ namespace eval ::lyn::db {
         }
         set connections [dict create]
         set conn_dsn [dict create]
+        variable waiting [dict create]
         set in_tx [dict create]
         set after_commit_cbs [dict create]
         set query_listener ""
@@ -49,11 +51,41 @@ namespace eval ::lyn::db {
         return [join $parts "."]
     }
 
+    # A name of a table or a column as it is, in quotes: order-items, select, one with a quote or an emoji. For names that come
+    # from the database itself; what a visitor sends goes through quote_ident
+    proc quote_any {name} {
+        if {$name eq "" || [string first \x00 $name] >= 0} {
+            return -code error -errorcode {LYN_SQL_IDENT} "Invalid SQL identifier (H-21)"
+        }
+        return "\"[string map {\" \"\"} $name]\""
+    }
+
+    # Names a database without opening it: the first query does, and creates the file then
+    proc connect_later {dsn {name "default"}} {
+        variable waiting; variable connections; variable conn_dsn
+        if {[dict exists $connections $name]} {
+            catch {[dict get $connections $name] close}
+            dict unset connections $name
+        }
+        dict set waiting $name $dsn
+        dict set conn_dsn $name $dsn
+    }
+
+    # Whether the file of a database that waits isn't there yet: asking it for its tables shouldn't create it
+    proc _untouched {name} {
+        variable waiting; variable connections
+        if {[dict exists $connections $name] || ![dict exists $waiting $name]} { return 0 }
+        set path [dict get $waiting $name]
+        if {[string match "sqlite:*" $path]} { set path [string range $path 7 end] }
+        return [expr {$path ne ":memory:" && ![file exists $path]}]
+    }
+
     proc connect {dsn {name "default"}} {
         variable connections
         variable conn_dsn
         variable in_tx
         variable after_commit_cbs
+        variable waiting
 
         if {[dict exists $connections $name]} {
             catch {[dict get $connections $name] close}
@@ -74,6 +106,7 @@ namespace eval ::lyn::db {
         }
         catch {$cmd eval {PRAGMA foreign_keys=ON;}}
         dict set connections $name $cmd
+        dict unset waiting $name
         dict set conn_dsn $name $dsn
         dict set in_tx $name 0
         dict set after_commit_cbs $name [list]
@@ -81,8 +114,8 @@ namespace eval ::lyn::db {
     }
 
     proc is_connected {{name "default"}} {
-        variable connections
-        return [dict exists $connections $name]
+        variable connections; variable waiting
+        return [expr {[dict exists $connections $name] || [dict exists $waiting $name]}]
     }
 
     proc dsn {{name "default"}} {
@@ -92,7 +125,8 @@ namespace eval ::lyn::db {
     }
 
     proc _cmd {{name "default"}} {
-        variable connections
+        variable connections; variable waiting
+        if {![dict exists $connections $name] && [dict exists $waiting $name]} { connect [dict get $waiting $name] $name }
         if {![dict exists $connections $name]} {
             return -code error "Database connection '$name' is not connected"
         }
@@ -124,11 +158,67 @@ namespace eval ::lyn::db {
         return $out
     }
 
-    proc _log_query {sql ms rows} {
+    proc _log_query {sql fromUs rows {bindings {}} {name default}} {
         variable query_listener
         if {$query_listener ne ""} {
-            catch {uplevel #0 [list {*}$query_listener [dict create sql $sql durationMs $ms rows $rows]]}
+            set now [clock microseconds]
+            catch {uplevel #0 [list {*}$query_listener [dict create sql $sql durationMs [::lyn::util::round2 [expr {($now - $fromUs) / 1000.0}]] rows $rows \
+                bindings $bindings connection $name time [expr {$fromUs / 1000000.0}]]]}
         }
+    }
+
+    # A value of the database for Studio, with the type that SQLite says it has. JavaScript would round a whole number past
+    # 2^53, and bytes aren't text: both are told as text
+    proc typed_value {v type} {
+        switch -- $type {
+            null { return [::lyn::json::jnull] }
+            integer { return [expr {$v > 9007199254740991 || $v < -9007199254740991 ? [::lyn::json::jstr $v] : [::lyn::json::jint $v]}] }
+            real { return [::lyn::json::jdouble $v] }
+            blob {
+                binary scan [string range $v 0 31] H* hex
+                return [::lyn::json::jstr "binary, [string length $v] bytes: 0x$hex[expr {[string length $v] > 32 ? "..." : ""}]"]
+            }
+        }
+        return [::lyn::json::jstr $v]
+    }
+
+    # {rows count columns} of a statement: the first `keep` rows as typed objects. `types`: the statement can be put into
+    # another one, which asks for the type of each value; without, a value that looks like a number is one
+    proc typed_rows {sql keep {name "default"} {types 1}} {
+        set cmd [_cmd $name]
+        set from [clock microseconds]
+        set columns [_columns_of $cmd [expr {$types ? "SELECT * FROM (\n$sql\n) LIMIT 0" : $sql}] $types]
+        set rows [list]
+        set count 0
+        if {$types} {
+            set names [list]; set asked [list]
+            for {set i 0} {$i < [llength $columns]} {incr i} { lappend names c$i; lappend asked "c$i, typeof(c$i) AS t$i" }
+            $cmd eval "WITH _lyn([join $names ,]) AS (\n$sql\n) SELECT [join $asked ,] FROM _lyn" cell {
+                if {[incr count] > $keep} { continue }
+                set row [dict create]
+                set i 0
+                foreach c $columns { dict set row $c [typed_value $cell(c$i) $cell(t$i)]; incr i }
+                lappend rows [::lyn::json::jobj $row]
+            }
+        } else {
+            $cmd eval $sql cell {
+                if {[incr count] > $keep} { continue }
+                set row [dict create]
+                foreach c $cell(*) {
+                    dict set row $c [typed_value $cell($c) [expr {[regexp {^-?(?:0|[1-9][0-9]*)$} $cell($c)] && [string is wideinteger -strict $cell($c)] ? "integer" : "text"}]]
+                }
+                lappend rows [::lyn::json::jobj $row]
+            }
+        }
+        _log_query $sql $from $count {} $name
+        return [list $rows $count $columns]
+    }
+
+    # The names of a statement's columns, also when it gives no row
+    proc _columns_of {cmd sql run} {
+        if {!$run} { return [list] }
+        $cmd eval $sql cell {}
+        return $cell(*)
     }
 
     # Execute SELECT returning list of dicts (NULL values stored as empty string; use query_typed for null distinction)
@@ -152,7 +242,7 @@ namespace eval ::lyn::db {
             }
             incr idx
         }
-        set t0 [clock milliseconds]
+        set t0 [clock microseconds]
         set rows [list]
         $cmd eval $rewritten rowArr {
             set d [dict create]
@@ -161,7 +251,7 @@ namespace eval ::lyn::db {
             }
             lappend rows $d
         }
-        _log_query $sql [expr {[clock milliseconds] - $t0}] [llength $rows]
+        _log_query $sql $t0 [llength $rows] $bindings $name
         return $rows
     }
 
@@ -183,10 +273,10 @@ namespace eval ::lyn::db {
             }
             incr idx
         }
-        set t0 [clock milliseconds]
+        set t0 [clock microseconds]
         $cmd eval $rewritten
         set changes [$cmd changes]
-        _log_query $sql [expr {[clock milliseconds] - $t0}] $changes
+        _log_query $sql $t0 $changes $bindings $name
         return $changes
     }
 
@@ -257,16 +347,15 @@ namespace eval ::lyn::db {
     }
 
     proc tables {{name "default"}} {
-        if {![is_connected $name]} { return [list] }
-        set rows [query {SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC} {} $name]
+        if {![is_connected $name] || [_untouched $name]} { return [list] }
+        set rows [query {SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name ASC} {} $name]
         set out [list]
         foreach r $rows { lappend out [dict get $r name] }
         return $out
     }
 
     proc columns {tableName {name "default"}} {
-        set q [quote_ident $tableName]
-        return [query "PRAGMA table_info($q)" {} $name]
+        return [query "PRAGMA table_info([quote_any $tableName])" {} $name]
     }
 
     # --- QueryBuilder (H-21 safe identifiers & operator allowlist) ---

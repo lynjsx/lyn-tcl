@@ -23,6 +23,14 @@ namespace eval ::lyn::context {
         variable store
         return [dict exists $store $key]
     }
+
+    # {key typed-value …} of everything in it
+    proc all {} {
+        variable store
+        set out [dict create]
+        dict for {k v} $store { dict set out $k [expr {[::lyn::json::is_jval $v] ? $v : [::lyn::json::jstr $v]}] }
+        return $out
+    }
 }
 
 namespace eval ::lyn::browser_runtime {

@@ -300,6 +300,7 @@ namespace eval ::lyn::routing {
                 lappend matchedWrong [dict get $ep method]
                 continue
             }
+            ::lyn::app::note_route endpoint [dict get $ep pattern] [dict get $ep name] $pathParams
             # H-06 body size checks
             set isMp [expr {[dict get $req baseContentType] eq "multipart/form-data"}]
             set maxB [expr {$isMp ? $::lyn::http::default_max_upload_bytes : 1048576}]
@@ -374,6 +375,7 @@ namespace eval ::lyn::routing {
         foreach p [dict get $tbl pages] {
             foreach {ok pathParams} [match_segments [dict get $p segments] $canonical] {}
             if {!$ok} { continue }
+            ::lyn::app::note_route page [dict get $p pattern] [dict get $p componentName] $pathParams
             set props $pathParams
             dict for {qk qv} [dict get $req query] {
                 if {![dict exists $props $qk] && $qk ne "children"} { dict set props $qk [::lyn::json::jstr $qv] }

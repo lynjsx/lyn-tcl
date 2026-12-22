@@ -3,17 +3,20 @@
 namespace eval ::lyn::env {
     variable overrides [dict create]
     variable unset_keys [dict create]
+    variable loaded [dict create]    ;# what .env files said, for Studio
 
     proc reset {} {
         variable overrides
         variable unset_keys
+        variable loaded [dict create]
         set overrides [dict create]
         set unset_keys [dict create]
     }
 
     proc parse {content} {
         set out [dict create]
-        foreach rawLine [split $content "\n"] {
+        # Windows editors put a mark in front of the first name
+        foreach rawLine [split [string trimleft $content \ufeff] "\n"] {
             set line [string trim $rawLine]
             if {$line eq "" || [string index $line 0] eq "#"} { continue }
             if {[string match "export *" $line]} {
@@ -44,6 +47,7 @@ namespace eval ::lyn::env {
 
     proc load {path {overrideExisting 0}} {
         variable overrides
+        variable loaded
         if {![file isfile $path]} { return [dict create] }
         set fh [open $path r]
         fconfigure $fh -encoding utf-8
@@ -51,6 +55,7 @@ namespace eval ::lyn::env {
         close $fh
         set parsed [parse $content]
         dict for {k v} $parsed {
+            dict set loaded $k $v
             if {$overrideExisting || [get $k ""] eq ""} {
                 dict set overrides $k $v
             }
@@ -120,22 +125,32 @@ namespace eval ::lyn::env {
         return 0
     }
 
-    # Masked env map for Studio (H-01: never expose secrets in Studio)
-    proc masked_dict {} {
-        variable overrides
-        variable unset_keys
-        set all [dict create]
-        foreach k [array names ::env] {
-            if {![dict exists $unset_keys $k]} { dict set all $k $::env($k) }
-        }
-        dict for {k v} $overrides { dict set all $k $v }
-        set out [dict create]
-        foreach k [lsort [dict keys $all]] {
-            if {[_is_sensitive_key $k]} {
-                dict set out $k "••••••••"
-            } else {
-                dict set out $k [dict get $all $k]
-            }
+    # The value of a variable that a .env file set, as the app has it now. The variables of the process itself (PATH, keys of
+    # other programs) are nobody's business here
+    proc loaded_value {key} {
+        variable loaded
+        if {![dict exists $loaded $key]} { return "" }
+        return [get $key [dict get $loaded $key]]
+    }
+    proc is_loaded {key} { variable loaded; return [dict exists $loaded $key] }
+
+    # A secret with its middle hidden, so that two of them can be told apart; a short one is hidden whole
+    proc mask_middle {value} {
+        set n [string length $value]
+        set dots "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
+        if {$n < 8} { return $dots }
+        set keep [expr {$n >= 16 ? 4 : 2}]
+        return "[string range $value 0 [expr {$keep - 1}]]$dots[string range $value end-[expr {$keep - 1}] end]"
+    }
+
+    # For Studio: {key value masked} of each variable that .env set
+    proc partly_masked {} {
+        variable loaded
+        set out [list]
+        foreach k [lsort [dict keys $loaded]] {
+            set v [loaded_value $k]
+            set secret [expr {[_is_sensitive_key $k] && $v ne ""}]
+            lappend out [dict create key $k value [expr {$secret ? [mask_middle $v] : $v}] masked $secret]
         }
         return $out
     }

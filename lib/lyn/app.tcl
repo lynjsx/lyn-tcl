@@ -162,7 +162,7 @@ namespace eval ::lyn::app {
 
     proc _reset_request_state {} {
         variable _captured_queries [list]
-        variable _route_meta [list app ""]
+        note_route app "" ""
         ::lyn::auth::begin_request
         ::lyn::mesh::begin_request
         ::lyn::session::finish
@@ -184,7 +184,7 @@ namespace eval ::lyn::app {
     }
 
     proc _handle {appId req} {
-        set startMs [clock milliseconds]
+        set startUs [clock microseconds]
         if {[::lyn::mesh::is_node]} { return [::lyn::mesh::serve_node $req] }
         ::lyn::session::start $req
         ::lyn::auth::authenticate_from_request $req
@@ -200,13 +200,13 @@ namespace eval ::lyn::app {
         }
         set hmr [dict get $app hmr]
         if {$hmr ne "" && $path eq "/_lyn/hmr"} {
+            # Only the developer's own browser asks whether the files changed
             if {$st ne ""} {
                 set ref [::lyn::studio::refuse_request $st $req]
                 if {$ref ne ""} { return $ref }
-            } else {
-                if {[::lyn::env::is_production] || [::lyn::http::not_this_computer $req] ne "" || [::lyn::http::is_cross_site $req]} {
-                    return [::lyn::http::response_text "Forbidden" 403]
-                }
+            } elseif {[::lyn::env::is_production] || ![::lyn::visitor::is_local $req] || [::lyn::http::is_cross_site $req] ||
+                [::lyn::visitor::unknown_host [dict get $req host] [::lyn::visitor::names [::lyn::env::get LYN_STUDIO_HOSTS ""]]] ne ""} {
+                return [::lyn::http::response_text "Forbidden" 403]
             }
             return [::lyn::dev::hmr_response $hmr $req]
         }
@@ -218,7 +218,7 @@ namespace eval ::lyn::app {
             ::lyn::db::set_query_listener ::lyn::app::_record_query
         }
 
-        set ::lyn::app::_route_meta [list "app" $path]
+        note_route app "" $path
         set errMsg ""
         set rc [catch {
             ::lyn::middleware::run $req [dict get $app middlewares] [list ::lyn::app::_dispatch_core $appId]
@@ -251,8 +251,8 @@ namespace eval ::lyn::app {
         }
 
         if {$prof ne "" && ![string match "/_lyn/lyn.js*" $path] && $path ne "/_lyn/hmr"} {
-            set dur [expr {[clock milliseconds] - $startMs}]
-            ::lyn::dev::profiler_record $prof $req $res $dur [lindex $::lyn::app::_route_meta 0] [lindex $::lyn::app::_route_meta 1] $::lyn::app::_captured_queries $errMsg
+            set dur [::lyn::util::round2 [expr {([clock microseconds] - $startUs) / 1000.0}]]
+            ::lyn::dev::profiler_record $prof $req $res $dur $::lyn::app::_route $::lyn::app::_captured_queries $errMsg
         }
         return $res
     }
@@ -273,6 +273,12 @@ namespace eval ::lyn::app {
         return [::lyn::http::response_html "<!doctype html><html><body><h1>$status [::lyn::html::escape $msg]</h1></body></html>" $status {{Cache-Control no-store}}]
     }
 
+    # What answers this request, for the profiler: kind is page, endpoint, rpc or something of Lyn itself
+    variable _route {kind app pattern {} handler {} params {}}
+    proc note_route {kind pattern handler {params {}}} {
+        variable _route [dict create kind $kind pattern $pattern handler $handler params $params]
+    }
+
     proc _record_query {qEntry} {
         lappend ::lyn::app::_captured_queries $qEntry
     }
@@ -284,7 +290,7 @@ namespace eval ::lyn::app {
 
         # 1. RPC (`POST /_lyn/rpc`)
         if {$path eq [dict get $app rpcPath]} {
-            set ::lyn::app::_route_meta [list "rpc" "ServerRegistry"]
+            note_route rpc $path ""
             return [::lyn::rpc::handle $req]
         }
 
@@ -293,20 +299,20 @@ namespace eval ::lyn::app {
         if {$adm ne ""} {
             set ap [dict get $adm prefix]
             if {$path eq $ap || [string match "${ap}/*" $path]} {
-                set ::lyn::app::_route_meta [list "admin" "AdminPanel"]
+                note_route admin $ap ::lyn::admin::handle
                 return [::lyn::admin::handle $adm $req]
             }
         }
 
         # 3. Realtime Live Hub (`GET /_lyn/live`)
         if {$path eq "/_lyn/live"} {
-            set ::lyn::app::_route_meta [list "live" "Live"]
+            note_route live $path ::lyn::live::handle
             return [::lyn::live::handle $req]
         }
 
         # 4. Embedded Browser Runtime (`GET /_lyn/lyn.js`)
         if {$path eq [dict get $app runtimePath]} {
-            set ::lyn::app::_route_meta [list "runtime" "BrowserRuntime"]
+            note_route runtime $path ::lyn::browser_runtime::handle_request
             return [::lyn::browser_runtime::handle_request $req]
         }
 
@@ -315,7 +321,7 @@ namespace eval ::lyn::app {
         if {($meth eq "GET" || $meth eq "HEAD") && $proj ne "" && [dict get $proj publicDir] ne ""} {
             set sres [::lyn::server::serve_static_file $path [dict get $proj publicDir] [expr {$meth eq "HEAD"}]]
             if {$sres ne ""} {
-                set ::lyn::app::_route_meta [list "static" $path]
+                note_route static $path public
                 return $sres
             }
         }
@@ -336,12 +342,8 @@ namespace eval ::lyn::app {
         set tbl [routes $appId]
         # 6. Endpoints first, then Pages
         foreach {matched epRes} [::lyn::routing::handle_endpoint $tbl $req] {}
-        if {$matched} {
-            set ::lyn::app::_route_meta [list "endpoint" $path]
-            return $epRes
-        }
+        if {$matched} { return $epRes }
 
-        set ::lyn::app::_route_meta [list "page" $path]
         set t0 [clock milliseconds]
         set hmrP [expr {[dict get $app hmr] ne "" ? "/_lyn/hmr" : ""}]
         set pageRes [::lyn::routing::handle_page $tbl $req $hmrP [dict get $app rpcPath] [dict get $app cspNonce]]

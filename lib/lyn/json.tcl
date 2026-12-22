@@ -244,8 +244,10 @@ namespace eval ::lyn::json {
                 if {$code < 0x20} {
                     return -code error -errorcode {LYN_JSON_SYNTAX} "Unescaped control char in JSON string at offset $i"
                 }
-                append out $ch
-                incr i
+                # All the ordinary characters that follow, at once
+                set to [expr {[regexp -indices -start $i {["\\\x00-\x1f]} $s m] ? [lindex $m 0] : $n}]
+                append out [string range $s $i [expr {$to - 1}]]
+                set i $to
             }
         }
         return -code error -errorcode {LYN_JSON_SYNTAX} "Unterminated JSON string"
@@ -255,8 +257,7 @@ namespace eval ::lyn::json {
         upvar 1 $stateVar state
         set s [lindex $state 0]
         set i [lindex $state 1]
-        set sub [string range $s $i end]
-        if {![regexp {^(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][+-]?[0-9]+)?} $sub match intPart fracPart expPart]} {
+        if {![regexp -start $i {\A(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][+-]?[0-9]+)?} $s match intPart fracPart expPart]} {
             return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid JSON number at offset $i"
         }
         lset state 1 [expr {$i + [string length $match]}]
@@ -379,6 +380,26 @@ namespace eval ::lyn::json {
             }
         }
         return "\"$out\""
+    }
+
+    # A value for a <script> or an attribute of a page, whatever is in it: < > & ' and " leave as \u003C \u003E \u0026 \u0027 \u0022
+    proc encode_script {v} {
+        switch -- [jtype $v] {
+            array {
+                set out [list]
+                foreach it [jval $v] { lappend out [encode_script $it] }
+                return "\[[join $out ,]\]"
+            }
+            object {
+                set out [list]
+                foreach {k it} [jval $v] { lappend out "[encode_script [jstr $k]]:[encode_script $it]" }
+                return "\{[join $out ,]\}"
+            }
+            string {
+                return "\"[string map {\\\\ \\\\ \\\" \\u0022 < \\u003C > \\u003E & \\u0026 ' \\u0027} [string range [escape_string [jval $v]] 1 end-1]]\""
+            }
+        }
+        return [encode $v]
     }
 
     proc encode {v {htmlSafe 0} {pretty 0} {indent 0}} {

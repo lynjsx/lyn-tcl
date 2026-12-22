@@ -312,7 +312,7 @@ namespace eval ::lyn::util {
     # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive.
     proc utf8 {text} {
         set bytes [encoding convertto utf-8 $text]
-        if {![regexp "\[\xf0-\xf4\]\[\x80-\xbf\]{3}|\[\ud800-\udbff\]\[\udc00-\udfff\]" $text]} { return $bytes }
+        if {![regexp "\[\xf0-\xf4\]\[\x80-\xbf\]{3}|\[\ud800-\udfff\]" $text]} { return $bytes }
         set out ""
         set at 0
         set pattern "\xc3\[\xb0-\xb4\](?:\xc2\[\x80-\xbf\]){3}|\xed\[\xa0-\xaf\]\[\x80-\xbf\]\xed\[\xb0-\xbf\]\[\x80-\xbf\]"
@@ -330,7 +330,9 @@ namespace eval ::lyn::util {
             }
             set at [expr {$to + 1}]
         }
-        return [append out [string range $bytes $at end]]
+        append out [string range $bytes $at end]
+        # Half of such a character isn't text: a reader would give up on all of it
+        return [regsub -all "\xed\[\xa0-\xbf\]\[\x80-\xbf\]" $out "\xef\xbf\xbd"]
     }
 
     # The folder for temporary files: TMPDIR, or else the system's own

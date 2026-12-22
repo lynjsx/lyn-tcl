@@ -248,13 +248,20 @@ namespace eval ::lyn::server {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
             return
         }
+        # A folded line, a name with a space and a second Host are read in one way here and in another by a proxy
         set hdrList [list]
+        set hosts 0
         foreach hl [lrange $hdrLines 1 end] {
-            set col [string first ":" $hl]
-            if {$col > 0} {
-                lappend hdrList [string trim [string range $hl 0 [expr {$col - 1}]]] \
-                                [string trim [string range $hl [expr {$col + 1}] end]]
+            if {![regexp {^([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\x00-\x08\x0a-\x1f\x7f]*)$} [string trimright $hl "\r"] -> name value]} {
+                _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
+                return
             }
+            if {[string tolower $name] eq "host"} { incr hosts }
+            lappend hdrList $name [string trim $value]
+        }
+        if {$hosts > 1} {
+            _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
+            return
         }
         if {[catch {::lyn::http::request_new $method $uri $hdrList $rawBody [dict get $st peerIp]} req]} {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]

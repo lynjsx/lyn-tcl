@@ -106,6 +106,58 @@ namespace eval ::lyn::cache {
         }
     }
 
+    # Removes everything that was put here; in Redis only what has our prefix
+    proc flush {} {
+        variable mem; variable tags; variable redis
+        if {$redis ne ""} {
+            foreach k [_redis_keys 0] { command DEL $k }
+            return
+        }
+        set mem [dict create]; set tags [dict create]
+    }
+
+    # What is in it, for Studio: {store name listed 1 entries {{key bytes expiresAt} …}} without a value of any. expiresAt is ""
+    # for what stays. At most `limit` entries, and not the lists of tags
+    proc listing {{limit 200}} {
+        variable mem; variable redis
+        set entries [list]
+        if {$redis ne ""} {
+            set prefix [dict get $redis prefix]
+            foreach k [_redis_keys $limit] {
+                set key [string range $k [string length $prefix] end]
+                if {[string match tag:* $key]} { continue }
+                set ttl [command TTL $k]
+                lappend entries [dict create key $key bytes [expr {max(0, [command STRLEN $k] - 1)}] expiresAt [expr {$ttl > 0 ? [clock seconds] + $ttl : ""}]]
+            }
+            return [dict create store redis entries $entries]
+        }
+        set now [clock seconds]
+        dict for {k e} $mem {
+            foreach {val exp} $e {}
+            if {$exp > 0 && $exp < $now} { continue }
+            if {[llength $entries] >= $limit} { break }
+            lappend entries [dict create key $k bytes [string length [::lyn::util::utf8 [string range [_pack $val] 1 end]]] expiresAt [expr {$exp > 0 ? $exp : ""}]]
+        }
+        return [dict create store memory entries $entries]
+    }
+
+    # The keys with our prefix; all of them for 0
+    proc _redis_keys {limit} {
+        variable redis
+        set match [string map {* \\* ? \\? \[ \\\[ \\ \\\\} [dict get $redis prefix]]*
+        set out [list]
+        set cursor 0
+        while 1 {
+            foreach {cursor keys} [command SCAN $cursor MATCH $match COUNT 200] {}
+            foreach k $keys {
+                set k [encoding convertfrom utf-8 $k]
+                if {$k ni $out} { lappend out $k }
+            }
+            if {$cursor eq "0" || ($limit > 0 && [llength $out] >= $limit)} { break }
+        }
+        return [expr {$limit > 0 ? [lrange $out 0 [expr {$limit - 1}]] : $out}]
+    }
+
     proc _key {key} { variable redis; return "[dict get $redis prefix]$key" }
 
     # Text and typed values, told apart when they come back
@@ -653,8 +705,16 @@ namespace eval ::lyn::queue {
                 payload TEXT NOT NULL,
                 attempts INTEGER NOT NULL,
                 error_message TEXT NOT NULL,
-                failed_at INTEGER NOT NULL
+                failed_at INTEGER NOT NULL,
+                exception_class TEXT NOT NULL DEFAULT 'error',
+                trace TEXT NULL
             )
+        }
+        # A table that an older version made
+        set have [list]
+        foreach c [::lyn::db::columns _lyn_failed_jobs] { lappend have [dict get $c name] }
+        foreach {name type} {exception_class {TEXT NOT NULL DEFAULT 'error'} trace {TEXT NULL}} {
+            if {$name ni $have} { ::lyn::db::execute "ALTER TABLE _lyn_failed_jobs ADD COLUMN $name $type" }
         }
         ::lyn::db::execute {
             CREATE TABLE IF NOT EXISTS _lyn_job_progress (
@@ -774,10 +834,12 @@ namespace eval ::lyn::queue {
             }
             set before $held
             dict set held $jid [dict get $claimed attempts]
-            set rc [catch {uplevel #0 [list {*}[dict get $handlers $jname] $payload $jobCtx]} err]
+            set rc [catch {uplevel #0 [list {*}[dict get $handlers $jname] $payload $jobCtx]} err opts]
             set held $before
             if {$rc != 0} {
-                _record_failure $claimed $err
+                # What Tcl has for the kind of an error: the first word of its code (LYN_HTTP, POSIX, ARITH)
+                set kind [expr {[dict exists $opts -errorcode] ? [lindex [dict get $opts -errorcode] 0] : ""}]
+                _record_failure $claimed $err [expr {$kind in {"" NONE} ? "error" : $kind}] [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
             } else {
                 ::lyn::db::transaction {
                     if {[_holds $jid [dict get $claimed attempts]]} {
@@ -794,15 +856,17 @@ namespace eval ::lyn::queue {
         return $processed
     }
 
-    proc _record_failure {job err} {
+    proc _record_failure {job err {kind error} {trace ""}} {
         set jid [dict get $job id]
         set now [clock seconds]
         ::lyn::db::transaction {
             # A worker that lost the job has nothing to say about it any more
             if {[_holds $jid [dict get $job attempts]]} {
                 update_progress $jid "failed" 100 "Failed" "" $err
-                ::lyn::db::execute {INSERT INTO _lyn_failed_jobs (queue, name, payload, attempts, error_message, failed_at) VALUES (?, ?, ?, ?, ?, ?)} \
-                    [list [dict get $job queue] [dict get $job name] [dict get $job payload] [dict get $job attempts] $err $now]
+                # Tcl's trace repeats the payload, so only development keeps it
+                ::lyn::db::execute {INSERT INTO _lyn_failed_jobs (queue, name, payload, attempts, error_message, failed_at, exception_class, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?)} \
+                    [list [dict get $job queue] [dict get $job name] [dict get $job payload] [dict get $job attempts] $err $now $kind \
+                        [expr {$trace eq "" || [::lyn::env::is_production] ? "__LYN_NULL__" : $trace}]]
                 ::lyn::db::execute {DELETE FROM _lyn_jobs WHERE id = ?} [list $jid]
                 ::lyn::db::execute {DELETE FROM _lyn_job_unique_keys WHERE job_id = ?} [list $jid]
             }
@@ -840,6 +904,18 @@ namespace eval ::lyn::queue {
         return [dict create pending $p delayed $d reserved $r failed $f]
     }
 
+    # How many jobs each queue has
+    proc queues {} {
+        if {![::lyn::db::is_connected]} { return [dict create] }
+        ensure_tables
+        set out [dict create]
+        foreach r [::lyn::db::query {SELECT queue, COUNT(*) AS c FROM _lyn_jobs GROUP BY queue ORDER BY queue}] { dict set out [dict get $r queue] [dict get $r c] }
+        return $out
+    }
+
+    # Whether the tables are there: looking at an empty queue shouldn't create them
+    proc is_initialized {} { return [expr {[::lyn::db::is_connected] && "_lyn_jobs" in [::lyn::db::tables]}] }
+
     proc failed {{limit 50}} {
         if {![::lyn::db::is_connected]} { return [list] }
         ensure_tables
@@ -857,24 +933,29 @@ namespace eval ::lyn::queue {
         return [::lyn::db::query {SELECT * FROM _lyn_job_progress ORDER BY updated_at DESC, id DESC LIMIT ?} [list $limit]]
     }
 
-    # Removes one failed job, or all of them. Returns how many.
+    # Removes one failed job, or all of them. Returns how many. An id is compared as text: "7x" isn't 7
     proc forget_failed {{id ""}} {
         ensure_tables
         if {$id eq ""} { return [::lyn::db::execute {DELETE FROM _lyn_failed_jobs}] }
-        return [::lyn::db::execute {DELETE FROM _lyn_failed_jobs WHERE id = ?} [list $id]]
+        return [::lyn::db::execute {DELETE FROM _lyn_failed_jobs WHERE CAST(id AS TEXT) = ?} [list $id]]
     }
 
-    proc retry_failed {{id ""}} {
+    # Puts one failed job, or all of them, back in the queue. Returns the ids of the new jobs. Who removes the row runs it: two
+    # at the same time don't put a job back twice
+    proc retry {{id ""}} {
         ensure_tables
-        set rows [expr {$id ne "" ? [::lyn::db::query {SELECT * FROM _lyn_failed_jobs WHERE id = ?} [list $id]] : [::lyn::db::query {SELECT * FROM _lyn_failed_jobs}]}]
-        set count 0
+        set rows [expr {$id ne "" ? [::lyn::db::query {SELECT * FROM _lyn_failed_jobs WHERE CAST(id AS TEXT) = ?} [list $id]] : [::lyn::db::query {SELECT * FROM _lyn_failed_jobs ORDER BY id}]}]
+        set out [list]
         foreach r $rows {
-            dispatch [dict get $r name] [::lyn::json::parse [dict get $r payload]] [dict get $r queue]
-            ::lyn::db::execute {DELETE FROM _lyn_failed_jobs WHERE id = ?} [list [dict get $r id]]
-            incr count
+            ::lyn::db::transaction {
+                if {[::lyn::db::execute {DELETE FROM _lyn_failed_jobs WHERE id = ?} [list [dict get $r id]]]} {
+                    lappend out [dispatch [dict get $r name] [::lyn::json::parse [dict get $r payload]] [dict get $r queue]]
+                }
+            }
         }
-        return $count
+        return $out
     }
+    proc retry_failed {{id ""}} { return [llength [retry $id]] }
 }
 
 # ==============================================================================

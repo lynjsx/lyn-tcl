@@ -51,101 +51,110 @@ namespace eval ::lyn::dev {
         ]]
     }
 
+    # ------------------------------------------------------------------ the profiler: the last requests, in memory
+
     proc profiler_new {{cacheDir ""}} {
         variable profilers; variable prof_seq
         incr prof_seq
         set id "prof_$prof_seq"
-        dict set profilers $id [dict create entries [list] max 100 cacheDir $cacheDir]
+        dict set profilers $id [dict create entries [list] max 80 cacheDir $cacheDir]
         return $id
     }
 
-    # What the profiler keeps of a request besides its time: nothing secret, and no files
-    proc _details {req res} {
-        set headers [dict create]
-        dict for {k v} [dict get $req headers] {
-            dict set headers $k [expr {[::lyn::env::_is_sensitive_key $k] ? "••••••••" : $v}]
+    # {name value} of the header Content-Type decides how a body is read; what can't be read is redacted as text
+    proc _body {bytes type} {
+        if {[string trim $bytes] eq ""} { return [::lyn::json::jnull] }
+        set text [encoding convertfrom utf-8 $bytes]
+        set first [string index [string trimleft $text] 0]
+        if {([string match -nocase *json* $type] || $first in [list \u007b \u005b]) && [string length $text] < 262144 && ![catch {::lyn::json::parse $text} v]} {
+            if {[::lyn::json::jtype $v] in {object array}} { return $v }
         }
-        set out [dict create]
-        foreach h [dict get $res headers] { dict set out [lindex $h 0] [expr {[::lyn::env::_is_sensitive_key [lindex $h 0]] ? "••••••••" : [lindex $h 1]}] }
-        set query [redact [::lyn::json::from_dict [dict get $req query]]]
-        set uri [dict get $req path]
-        if {[llength [::lyn::json::jval $query]] > 0} {
-            set parts [list]
-            dict for {k v} [::lyn::json::jval $query] { lappend parts "$k=[::lyn::json::jval $v]" }
-            append uri ?[join $parts &]
+        if {[string match -nocase *x-www-form-urlencoded* $type]} { return [::lyn::json::from_dict [::lyn::html::parse_query $text]] }
+        return [::lyn::json::jstr $text]
+    }
+
+    proc _cut {text max mark} { return [expr {[string length $text] > $max ? "[string range $text 0 [expr {$max - 1}]]$mark" : $text}] }
+
+    # An entry as Studio shows it. What is secret in one place (a password in the body) is taken out of all others
+    proc _entry {req res durationMs route queries errMsg} {
+        ::lyn::redact::begin
+        set query [::lyn::redact::value [::lyn::json::from_dict [dict get $req query]]]
+        set params [expr {[dict exists $route params] ? [dict get $route params] : [dict create]}]
+        set places [dict create]
+        dict for {k v} $params { dict set places $k [expr {[::lyn::json::is_jval $v] ? $v : [::lyn::json::jstr $v]}] }
+        set places [::lyn::redact::value [::lyn::json::jobj $places]]
+        set rpc [::lyn::json::jnull]
+        set parsed [_body [dict get $req body] [::lyn::http::header $req Content-Type ""]]
+        if {[::lyn::json::jtype $parsed] eq "string"} {
+            set body [::lyn::json::jstr [::lyn::redact::text [_cut [::lyn::json::jval $parsed] 4096 "\u2026 (truncated)"]]]
+        } elseif {[dict get $route kind] eq "rpc"} {
+            set body [::lyn::redact::value [::lyn::redact::rpc $parsed]]
+            set rpc $body
+        } else { set body [::lyn::redact::value $parsed] }
+
+        set type [::lyn::http::get_header $res Content-Type ""]
+        set out [dict get $res body]
+        # A file is bytes, the rest is text
+        set size [expr {[dict exists $res bytes] ? [string length $out] : [string length [::lyn::util::utf8 $out]]}]
+        set preview [::lyn::json::jnull]
+        if {$out ne "" && ![dict exists $res bytes]} {
+            if {[string match -nocase *json* $type] && [string length $out] < 262144 && ![catch {::lyn::json::parse $out} v]} {
+                set preview [::lyn::redact::value $v]
+            } else { set preview [::lyn::json::jstr [::lyn::redact::text [_cut [::lyn::redact::forget $out] 512 \u2026]]] }
         }
-        set body [::lyn::json::jnull]
-        if {[string match -nocase *json* [::lyn::http::header $req Content-Type ""]] && [string length [dict get $req body]] < 65536 &&
-            ![catch {::lyn::json::parse [encoding convertfrom utf-8 [dict get $req body]]} parsed]} {
-            set body [redact [_named_args $parsed]]
+        set sent [list]
+        foreach h [dict get $res headers] { lappend sent [lindex $h 0] [lindex $h 1] }
+
+        set list [list]
+        set ms 0.0
+        foreach q $queries {
+            set ms [expr {$ms + [dict get $q durationMs]}]
+            if {[llength $list] >= 50} { continue }
+            set sql [string trim [dict get $q sql]]
+            lappend list [::lyn::json::obj connection [::lyn::json::jstr [dict get $q connection]] sql [::lyn::json::jstr [::lyn::redact::forget $sql]] \
+                bindings [::lyn::redact::bindings $sql [dict get $q bindings]] durationMs [::lyn::json::jdouble [dict get $q durationMs]] \
+                rows [::lyn::json::jint [dict get $q rows]] time [::lyn::json::jdouble [dict get $q time]]]
         }
         set u [::lyn::auth::user]
         set user [dict create]
-        foreach k {id name email} { if {$u ne "" && [dict exists $u $k]} { dict set user $k [dict get $u $k] } }
-        return [list uri $uri ip [dict get $req remoteAddr] query $query headers $headers body $body user $user \
-            impersonating [::lyn::auth::is_impersonating] responseHeaders $out size [string length [dict get $res body]]]
-    }
-
-    # {"fn": "signIn", "args": ["a@b.c", "secret"]} with the arguments by name, so that the secret ones show
-    proc _named_args {v} {
-        if {[::lyn::json::jtype $v] ne "object"} { return $v }
-        set d [::lyn::json::jval $v]
-        if {![dict exists $d fn] || ![dict exists $d args] || [::lyn::json::jtype [dict get $d args]] ne "array"} { return $v }
-        set spec [::lyn::rpc::get [::lyn::json::jval [dict get $d fn]]]
-        set named [dict create]
-        set i 0
-        foreach a [::lyn::json::jval [dict get $d args]] {
-            set p [expr {$spec ne "" ? [lindex [dict get $spec params] $i] : ""}]
-            incr i
-            dict set named [expr {$p ne "" ? [dict get $p name] : "argument $i"}] $a
+        foreach k {id name fullName email role status} { if {$u ne "" && [dict exists $u $k]} { dict set user $k [dict get $u $k] } }
+        set handled [::lyn::json::jnull]
+        if {[dict get $route kind] in {page endpoint rpc}} {
+            set handled [::lyn::json::obj kind [::lyn::json::jstr [dict get $route kind]] pattern [::lyn::json::jstr [dict get $route pattern]] \
+                handler [::lyn::json::jstr [dict get $route handler]] params $places]
         }
-        return [::lyn::json::obj fn [dict get $d fn] args [::lyn::json::jobj $named]]
+        set now [clock milliseconds]
+        return [::lyn::json::obj \
+            id [::lyn::json::jstr [::lyn::crypto::random_hex 6]] time [::lyn::json::jstr [clock format [expr {$now / 1000}] -format %H:%M:%S]] \
+            timestamp [::lyn::json::jdouble [expr {$now / 1000.0}]] method [::lyn::json::jstr [dict get $req method]] \
+            uri [::lyn::json::jstr [::lyn::redact::text [dict get $req uri]]] path [::lyn::json::jstr [::lyn::redact::forget [dict get $req path]]] \
+            ip [::lyn::json::jstr [dict get $req remoteAddr]] status [::lyn::json::jint [dict get $res status]] \
+            durationMs [::lyn::json::jdouble $durationMs] memoryMb [::lyn::json::jdouble [memory_mb]] route $handled \
+            params [::lyn::json::obj query $query route $places body $body rpc $rpc] headers [::lyn::redact::headers [dict get $req headers]] \
+            context [::lyn::json::obj user [expr {[dict size $user] ? [::lyn::json::from_dict $user {id}] : [::lyn::json::jnull]}] \
+                isImpersonating [::lyn::json::jbool [::lyn::auth::is_impersonating]] values [::lyn::redact::value [::lyn::json::jobj [::lyn::context::all]]]] \
+            response [::lyn::json::obj status [::lyn::json::jint [dict get $res status]] size [::lyn::json::jint $size] headers [::lyn::redact::headers $sent] preview $preview] \
+            queryCount [::lyn::json::jint [llength $queries]] totalSqlMs [::lyn::json::jdouble [::lyn::util::round2 $ms]] queries [::lyn::json::jarr $list] \
+            error [expr {$errMsg eq "" ? [::lyn::json::jnull] : [::lyn::json::jstr [::lyn::redact::text $errMsg]]}]]
     }
 
-    # A typed value with dots in place of passwords, tokens and keys
-    proc redact {v} {
-        switch -- [::lyn::json::jtype $v] {
-            object {
-                set out [dict create]
-                dict for {k it} [::lyn::json::jval $v] { dict set out $k [expr {[::lyn::env::_is_sensitive_key $k] ? [::lyn::json::jstr "••••••••"] : [redact $it]}] }
-                return [::lyn::json::jobj $out]
-            }
-            array {
-                set out [list]
-                foreach it [::lyn::json::jval $v] { lappend out [redact $it] }
-                return [::lyn::json::jarr $out]
-            }
-        }
-        return $v
+    # What this process takes of the memory, where the system says it in a file; else 0
+    proc memory_mb {} {
+        if {[catch {open /proc/self/statm r} fh]} { return 0.0 }
+        set pages [lindex [gets $fh] 1]
+        close $fh
+        return [::lyn::util::round2 [expr {$pages * 4096.0 / 1048576}]]
     }
 
-    proc profiler_record {profId req res durationMs routeKind handler queries {errMsg ""}} {
+    # route: {kind pattern handler params}; queries: {sql bindings durationMs rows connection time} each
+    proc profiler_record {profId req res durationMs route queries {errMsg ""}} {
         variable profilers
         if {![dict exists $profilers $profId]} { return }
-        set p [dict get $profilers $profId]
-        set entries [dict get $p entries]
-        set entry [dict create \
-            id [::lyn::crypto::random_hex 6] \
-            time [::lyn::util::datetime_iso] \
-            method [dict get $req method] \
-            path [dict get $req path] \
-            {*}[_details $req $res] \
-            status [dict get $res status] \
-            durationMs $durationMs \
-            kind $routeKind \
-            handler $handler \
-            queries $queries \
-            queryCount [llength $queries] \
-            error $errMsg \
-        ]
-        set entries [linsert $entries 0 $entry]
-        if {[llength $entries] > [dict get $p max]} {
-            set entries [lrange $entries 0 [expr {[dict get $p max] - 1}]]
-        }
-        dict set p entries $entries
-        dict set profilers $profId $p
+        set entries [linsert [dict get $profilers $profId entries] 0 [_entry $req $res $durationMs $route $queries $errMsg]]
+        dict set profilers $profId entries [lrange $entries 0 [expr {[dict get $profilers $profId max] - 1}]]
     }
 
+    # The requests as typed objects, the newest first
     proc profiler_entries {profId} {
         variable profilers
         if {![dict exists $profilers $profId]} { return [list] }

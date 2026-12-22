@@ -157,6 +157,13 @@ const redis = net.createServer(s => {
       case 'PING': return '+PONG\r\n';
       case 'SELECT': return '+OK\r\n';
       case 'SET': { const px = rest.length > 2 ? Number(rest[2]) * (/^EX$/i.test(rest[1]) ? 1000 : 1) : 0; store.set(k, { v: rest[0], until: px ? Date.now() + px : 0 }); return '+OK\r\n'; }
+      case 'STRLEN': { const e = alive(k); return `:${e ? e.v.length : 0}\r\n`; }
+      case 'TTL': { const e = alive(k); return `:${!e ? -2 : e.until ? Math.ceil((e.until - Date.now()) / 1000) : -1}\r\n`; }
+      case 'SCAN': { // two pages, the pattern is a prefix and *
+        const all = [...store.keys()].filter(x => alive(x) && x.startsWith(rest[1].toString().replace(/\*$/, '').replace(/\\(.)/g, '$1')));
+        const half = Math.ceil(all.length / 2), page = k === '0' ? all.slice(0, half) : all.slice(half);
+        return Buffer.concat([Buffer.from('*2\r\n'), bulk(Buffer.from(k === '0' && all.length > 1 ? '7' : '0')), Buffer.from(`*${page.length}\r\n`), ...page.map(x => bulk(Buffer.from(x)))]);
+      }
       case 'GET': { const e = alive(k); return bulk(e && e.v); }
       case 'DEL': { let n = 0; for (const x of a.slice(1)) n += store.delete(x.toString()) ? 1 : 0; return `:${n}\r\n`; }
       case 'SADD': { const e = alive(k) || { v: new Set(), until: 0 }; rest.forEach(x => e.v.add(x.toString())); store.set(k, e); return `:${rest.length}\r\n`; }
