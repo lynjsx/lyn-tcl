@@ -207,11 +207,13 @@ namespace eval ::lyn::routing {
         switch -- $type {
             int {
                 if {![regexp {^-?(?:0|[1-9][0-9]{0,18})$} $raw]} { return [list 0 ""] }
+                if {[::lyn::util::whole $raw] eq ""} { return [list 0 ""] }
                 return [list 1 [::lyn::json::jint $raw]]
             }
             double - float {
-                if {![string is double -strict $raw]} { return [list 0 ""] }
-                return [list 1 [::lyn::json::jdouble $raw]]
+                set n [::lyn::util::decimal $raw]
+                if {$n eq ""} { return [list 0 ""] }
+                return [list 1 [::lyn::json::jdouble $n]]
             }
             bool {
                 set lo [string tolower $raw]

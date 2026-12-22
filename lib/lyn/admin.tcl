@@ -162,28 +162,14 @@ namespace eval ::lyn::admin {
         return text
     }
 
-    proc _typed_default {type v} {
-        if {[::lyn::json::is_jval $v]} { return $v }
-        switch -- $type {
-            int { return [expr {[string is wideinteger -strict $v] ? [::lyn::json::jint $v] : [::lyn::json::jnull]}] }
-            float { return [expr {[string is double -strict $v] ? [::lyn::json::jdouble $v] : [::lyn::json::jnull]}] }
-            bool { return [expr {[string is boolean -strict $v] ? [::lyn::json::jbool [expr {$v ? 1 : 0}]] : [::lyn::json::jnull]}] }
-            array {
-                if {$v eq ""} { return [::lyn::json::jarr [list]] }
-                return [expr {[catch {::lyn::json::parse $v} parsed] ? [::lyn::json::jnull] : $parsed}]
-            }
-        }
-        return [::lyn::json::jstr $v]
-    }
-
     # A parameter as the page gets it. `p` is {name type optional default}, `over` what the app says about the field
     proc _param {p over where} {
         set name [dict get $p name]
         set given [string tolower [_get $over type [dict get $p type]]]
         set type [_get {int int integer int double float float float number float bool bool boolean bool string string array array object array} $given mixed]
         set default [::lyn::json::jnull]
-        if {[dict exists $over default]} { set default [_typed_default $type [dict get $over default]]
-        } elseif {[dict get $p optional]} { set default [_typed_default $type [dict get $p default]] }
+        if {[dict exists $over default]} { set default [::lyn::rpc::typed_default $type [dict get $over default]]
+        } elseif {[dict get $p optional]} { set default [::lyn::rpc::typed_default $type [dict get $p default]] }
         set options [list]
         foreach v [_get $over options] { lappend options [list $v $v] }
         dict for {v label} [_get $over optionLabels] { lappend options [list $v $label] }
@@ -769,8 +755,10 @@ namespace eval ::lyn::admin {
 
     proc _number {v} {
         if {$v eq ""} { return [::lyn::json::jnull] }
-        if {[string is wideinteger -strict $v]} { return [::lyn::json::jint $v] }
-        return [expr {[string is double -strict $v] ? [::lyn::json::jdouble $v] : [::lyn::json::jstr $v]}]
+        # (007 and 1.50 are how somebody wants it written)
+        set n [::lyn::util::decimal $v]
+        if {$n ne $v} { return [::lyn::json::jstr $v] }
+        return [expr {[::lyn::util::whole $v] ne "" ? [::lyn::json::jint $v] : [::lyn::json::jdouble $v]}]
     }
 
     proc _param_json {p} {

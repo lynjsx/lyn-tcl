@@ -221,7 +221,7 @@ namespace eval ::lyn::db {
                 if {[incr count] > $keep} { continue }
                 set row [dict create]
                 foreach c $cell(*) {
-                    dict set row $c [typed_value $cell($c) [expr {[regexp {^-?(?:0|[1-9][0-9]*)$} $cell($c)] && [string is wideinteger -strict $cell($c)] ? "integer" : "text"}]]
+                    dict set row $c [typed_value $cell($c) [expr {$cell($c) ne "" && [::lyn::util::whole $cell($c)] eq $cell($c) ? "integer" : "text"}]]
                 }
                 lappend rows [::lyn::json::jobj $row]
             }

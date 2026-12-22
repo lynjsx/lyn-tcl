@@ -95,9 +95,8 @@ namespace eval ::lyn::env {
     }
 
     proc int {key {default 0}} {
-        set v [string trim [get $key ""]]
-        if {[string is integer -strict $v]} { return [expr {int($v)}] }
-        return $default
+        set n [::lyn::util::whole [get $key ""]]
+        return [if {$n eq ""} {set default} else {set n}]
     }
 
     # H-02: fail-closed production detection

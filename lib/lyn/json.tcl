@@ -264,7 +264,7 @@ namespace eval ::lyn::json {
         lset state 1 [expr {$i + [string length $match]}]
         if {$fracPart eq "" && $expPart eq ""} {
             # wide() wraps silently, so a number that doesn't fit becomes a double
-            if {![string is wideinteger -strict $match]} {
+            if {$match > 9223372036854775807 || $match < -9223372036854775808} {
                 return [list $::lyn::json::tag double [expr {double($match)}]]
             }
             return [list $::lyn::json::tag int [expr {wide($match)}]]
@@ -490,10 +490,10 @@ namespace eval ::lyn::json {
                 dict set out $k [jnull]
             } elseif {$k in $boolKeys} {
                 dict set out $k [jbool $v]
-            } elseif {$k in $intKeys && [string is wideinteger -strict $v]} {
-                dict set out $k [jint $v]
-            } elseif {$k in $doubleKeys && [string is double -strict $v]} {
-                dict set out $k [jdouble $v]
+            } elseif {$k in $intKeys && [::lyn::util::whole $v] ne ""} {
+                dict set out $k [jint [::lyn::util::whole $v]]
+            } elseif {$k in $doubleKeys && [::lyn::util::decimal $v] ne ""} {
+                dict set out $k [jdouble [::lyn::util::decimal $v]]
             } elseif {[is_jval $v]} {
                 dict set out $k $v
             } else {

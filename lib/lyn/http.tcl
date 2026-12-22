@@ -71,7 +71,7 @@ namespace eval ::lyn::upload {
             if {[string match "<!doctype html*" $txt] || [string match "<html*" $txt] || [string match "<script*" $txt]} {
                 return "text/html"
             }
-            if {([string match "\{*" $txt] || [string match "\[*]" $txt]) && ![catch {::lyn::json::parse [encoding convertfrom utf-8 $binData]}]} {
+            if {[regexp {^[\{\[]} $txt] && ![catch {::lyn::json::parse [encoding convertfrom utf-8 $binData]}]} {
                 return "application/json"
             }
             if {[string match -nocase "*.csv" $fallbackName]} {

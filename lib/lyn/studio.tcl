@@ -479,7 +479,7 @@ namespace eval ::lyn::studio {
         return [::lyn::json::obj pending [::lyn::json::jint [dict get $stats pending]] delayed [::lyn::json::jint [dict get $stats delayed]] \
             reserved [::lyn::json::jint [dict get $stats reserved]] failed [::lyn::json::jint [dict get $stats failed]] queues [::lyn::json::jobj $queues]]
     }
-    proc _number_or_null {v} { return [expr {[string is wideinteger -strict $v] ? [::lyn::json::jint $v] : [::lyn::json::jnull]}] }
+    proc _number_or_null {v} { return [expr {[::lyn::util::whole $v] ne "" ? [::lyn::json::jint [::lyn::util::whole $v]] : [::lyn::json::jnull]}] }
     # A payload without the secrets in it. One that isn't JSON is a text
     proc _payload {text} {
         if {[catch {::lyn::json::parse $text} v]} { return [::lyn::json::jstr [::lyn::redact::text $text]] }

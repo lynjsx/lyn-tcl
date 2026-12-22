@@ -86,7 +86,7 @@ namespace eval ::lyn::ssr {
 
     # A typed number: whole ones are ints, as JavaScript writes them
     proc num {x} {
-        if {[string is wideinteger -strict $x]} {
+        if {[string is wideinteger -strict $x] && abs($x) < 9223372036854775808} {
             return [list $::lyn::json::tag int $x]
         }
         if {$x eq "NaN"} { return [list $::lyn::json::tag double NaN] }
@@ -96,12 +96,17 @@ namespace eval ::lyn::ssr {
     }
 
     proc number_text {x} {
-        if {[string is wideinteger -strict $x]} { return $x }
+        if {[string is wideinteger -strict $x] && abs($x) < 9223372036854775808} { return $x }
         if {$x eq "NaN"} { return NaN }
         if {$x eq "Inf"} { return Infinity }
         if {$x eq "-Inf"} { return -Infinity }
-        if {abs($x) < 1e21 && $x == floor($x)} { return [format %.0f $x] }
         set s [expr {double($x)}]
+        if {abs($x) < 1e21 && $x == floor($x)} {
+            # The digits that tell it from its neighbours, and zeros after them
+            if {![regexp {^(-?)([0-9.]+)e\+([0-9]+)$} $s -> neg m e]} { return [format %.0f $x] }
+            set digits [string map {. ""} $m]
+            return "$neg$digits[string repeat 0 [expr {$e + 1 - [string length $digits]}]]"
+        }
         if {[regexp {^(-?)([0-9.]+)e([+-])0*([0-9]+)$} $s -> neg m sign e]} {
             if {$sign eq "-" && $e <= 6} {
                 set digits [string map {. ""} $m]

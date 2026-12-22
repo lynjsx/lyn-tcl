@@ -404,18 +404,33 @@ namespace eval ::lyn::util {
         set s [string trim $s "_"]
         return [if {$s ne ""} {set s} else {format %s "item"}]
     }
+    # The whole number that a text writes, as people write it, or "" when it is none or needs more than 64 bits. Tcl's own
+    # checks aren't enough for what a visitor sends: 010 would count as 8, 0x1f as a number, and 2^63 would become negative
+    proc whole {v} {
+        if {![regexp {^\s*([+-]?)0*([0-9]+)\s*$} $v -> sign digits]} { return "" }
+        set n [if {$sign eq "-" && $digits ne "0"} {set _ "-$digits"} else {set digits}]
+        return [if {$n > 9223372036854775807 || $n < -9223372036854775808} {} else {set n}]
+    }
+    # The number that a text writes, with or without decimals, or "": 08.50 is 8.5; 0x1f, NaN, Inf and 1e999 are none
+    proc decimal {v} {
+        set n [whole $v]
+        if {$n ne ""} { return $n }
+        if {![regexp {^\s*([+-]?)0*([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\s*$} $v -> sign digits e]} { return "" }
+        if {![string match *.* $digits] && $e eq ""} { append digits .0 }
+        if {[catch {expr {double("$sign$digits$e")}} n] || $n == Inf || $n == -Inf} { return "" }
+        return $n
+    }
     proc as_int {v {def 0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }
-        set v [string trim "$v"]
-        if {[string is wideinteger -strict $v]} { return [expr {wide($v)}] }
-        if {[string is double -strict $v]} { return [expr {wide(round(double($v)))}] }
-        return $def
+        set n [whole $v]
+        if {$n ne ""} { return $n }
+        set n [decimal $v]
+        return [expr {$n eq "" || abs($n) >= 9223372036854775807 ? $def : round($n)}]
     }
     proc as_double {v {def 0.0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }
-        set v [string trim "$v"]
-        if {[string is double -strict $v]} { return [expr {double($v)}] }
-        return $def
+        set n [decimal $v]
+        return [expr {$n eq "" ? $def : double($n)}]
     }
     proc as_bool {v {def 0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }

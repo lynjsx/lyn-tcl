@@ -238,6 +238,21 @@ namespace eval ::lyn::rpc {
         return [by_name [dict get $spec params] [::lyn::json::jval $argsV] error]
     }
 
+    # The default of a parameter, a text in the head of a proc, as a value of its type; null when it isn't one: {day:int ""}
+    proc typed_default {type v} {
+        if {[::lyn::json::is_jval $v]} { return $v }
+        switch -- [string tolower $type] {
+            int - integer { set v [::lyn::util::whole $v]; return [expr {$v ne "" ? [::lyn::json::jint $v] : [::lyn::json::jnull]}] }
+            float - double - number { set v [::lyn::util::decimal $v]; return [expr {$v ne "" ? [::lyn::json::jdouble $v] : [::lyn::json::jnull]}] }
+            bool - boolean { return [expr {[string is boolean -strict $v] ? [::lyn::json::jbool $v] : [::lyn::json::jnull]}] }
+            array - object {
+                if {$v eq ""} { return [list $::lyn::json::tag [string tolower $type] {}] }
+                return [expr {[catch {::lyn::json::parse $v} parsed] || [::lyn::json::jtype $parsed] ni {array object} ? [::lyn::json::jnull] : $parsed}]
+            }
+        }
+        return [::lyn::json::jstr $v]
+    }
+
     # {name value …} in the order of the parameters, with the defaults of those that aren't given
     proc by_name {params named errorVar} {
         upvar 1 $errorVar error
@@ -249,8 +264,7 @@ namespace eval ::lyn::rpc {
                 lappend out [dict get $named $n]
                 dict unset named $n
             } elseif {[dict exists $p optional] && [dict get $p optional]} {
-                set def [expr {[dict exists $p default] ? [dict get $p default] : [::lyn::json::jnull]}]
-                lappend out [expr {[::lyn::json::is_jval $def] ? $def : [::lyn::json::jstr $def]}]
+                lappend out [expr {[dict exists $p default] ? [typed_default [dict get $p type] [dict get $p default]] : [::lyn::json::jnull]}]
             } else {
                 set error "Missing required argument '$n'"
                 return [list]

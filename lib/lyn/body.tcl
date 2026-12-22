@@ -42,8 +42,9 @@ namespace eval ::lyn::body {
     proc number {b key default min max} {
         foreach {type v} [_field $b $key] {}
         if {$type eq "null"} { return $default }
-        if {$type ne "int" && !($type eq "string" && [string is wideinteger -strict $v] && [string trim $v] eq $v)} { _wrong $key "a whole number" }
-        return [expr {$v < $min ? $min : $v > $max ? $max : wide($v)}]
+        set n [::lyn::util::whole $v]
+        if {$type ni {int string} || $n eq "" || [string trim $v] ne $v} { _wrong $key "a whole number" }
+        return [expr {$n < $min ? $min : $n > $max ? $max : $n}]
     }
 
     # An id as it was sent, a number or a text; "" when there is none

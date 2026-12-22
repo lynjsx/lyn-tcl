@@ -88,7 +88,8 @@ namespace eval shop {
 }
 ```
 
-An error undoes everything. A transaction inside another is a savepoint. `after_commit` runs when the outermost one is written.
+An error undoes everything. `return` ends the transaction, which is then written, and gives its value to whoever started it: the lines after
+the transaction still run. A transaction inside another is a savepoint. `after_commit` runs when the outermost one is written.
 
 ## Migrations
 

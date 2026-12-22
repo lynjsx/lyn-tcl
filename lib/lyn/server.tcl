@@ -206,15 +206,21 @@ namespace eval ::lyn::server {
             dict set st headerEnd $idx
             set hdrPart [string range $buf 0 [expr {$idx - 1}]]
             set cl 0
+            set given ""
             if {[regexp -nocase -line {^Transfer-Encoding:} $hdrPart]} {
                 # Better than taking a body in pieces for an empty one
                 _write_and_close $chan [::lyn::http::response_text "Send the body with a Content-Length" 411]
                 return
             }
             foreach line [lrange [split $hdrPart "\n"] 1 end] {
-                if {[regexp -nocase {^Content-Length:\s*([0-9]+)} [string trim $line] -> val]} {
-                    set cl [expr {wide($val)}]
+                if {![regexp -nocase {^Content-Length:(.*)$} [string trim $line] -> val]} { continue }
+                # One that isn't a number, or two that differ, would be read in one way here and in another by a proxy
+                if {![regexp {^\s*0*([0-9]+)$} $val -> val] || $given ni [list "" $val]} {
+                    _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
+                    return
                 }
+                set given $val
+                set cl $val
             }
             # H-06: Reject oversized bodies immediately before buffering
             if {$cl > $maxBody} {

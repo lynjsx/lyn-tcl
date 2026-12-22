@@ -97,6 +97,6 @@ lynt schedule:list
 * * * * * lynt schedule:run /srv/shop && lynt queue:work /srv/shop     # in a crontab
 ```
 
-Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17` and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`. The
+Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17` and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The
 times are UTC. A time that can't be read stops the app at the start. `schedule:run` runs what is due in this minute, so it has to be called
 every minute; what was missed isn't made up for.

@@ -973,9 +973,11 @@ namespace eval ::lyn::schedule {
             if {$part eq "*"} {
                 if {(($val - $minV) % $step) == 0} { return 1 }
             } elseif {[regexp {^([0-9]+)-([0-9]+)$} $part -> lo hi]} {
+                # (08 isn't a number for Tcl)
+                scan $lo %d lo; scan $hi %d hi
                 if {$val >= $lo && $val <= $hi && (($val - $lo) % $step) == 0} { return 1 }
-            } elseif {[string is integer -strict $part]} {
-                if {$val == $part} { return 1 }
+            } elseif {[string is digit -strict $part]} {
+                if {$val == [scan $part %d]} { return 1 }
             }
         }
         return 0
@@ -988,6 +990,7 @@ namespace eval ::lyn::schedule {
             @daily - @midnight { set cronExpr "0 0 * * *" }
             @weekly  { set cronExpr "0 0 * * 0" }
             @monthly { set cronExpr "0 0 1 * *" }
+            @yearly - @annually { set cronExpr "0 0 1 1 *" }
             @every_minute { set cronExpr "* * * * *" }
         }
         set fields [regexp -all -inline {\S+} $cronExpr]
@@ -1006,7 +1009,7 @@ namespace eval ::lyn::schedule {
     }
 
     proc _check {expression} {
-        if {[string tolower [string trim $expression]] in {@hourly @daily @midnight @weekly @monthly @every_minute}} { return }
+        if {[string tolower [string trim $expression]] in {@hourly @daily @midnight @weekly @monthly @yearly @annually @every_minute}} { return }
         set fields [regexp -all -inline {\S+} $expression]
         set ok [expr {[llength $fields] == 5}]
         foreach f $fields {min max} {0 59 0 23 1 31 1 12 0 7} {
@@ -1014,9 +1017,10 @@ namespace eval ::lyn::schedule {
             foreach part [split $f ","] {
                 if {![regexp {^(?:\*|([0-9]+)(?:-([0-9]+))?)(?:/([1-9][0-9]*))?$} $part -> lo hi]} { set ok 0; break }
                 foreach n [list $lo $hi] { if {$n ne "" && ([scan $n %d] < $min || [scan $n %d] > $max)} { set ok 0 } }
+                if {$hi ne "" && [scan $hi %d] < [scan $lo %d]} { set ok 0 }
             }
         }
-        if {!$ok} { return -code error "Can't read the time '$expression': five fields such as \"30 8 * * 1-5\" (minute, hour, day, month, weekday), or @hourly, @daily, @weekly, @monthly" }
+        if {!$ok} { return -code error "Can't read the time '$expression': five fields such as \"30 8 * * 1-5\" (minute, hour, day, month, weekday), or @hourly, @daily, @weekly, @monthly, @yearly" }
     }
 
     proc call {name expression cmd {description ""}} {
