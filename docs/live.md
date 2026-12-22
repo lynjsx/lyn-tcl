@@ -52,7 +52,7 @@ answer.
 A channel is closed until `::lyn::live::channel` opens it. The command gets the user (an empty text for a visitor) and the parts of the name:
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 ::lyn::live::channel notes {apply {{user params} { return 1 }}}
 
 ::lyn::live::channel "room:{id}" {apply {{user params} {

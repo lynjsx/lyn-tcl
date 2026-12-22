@@ -62,7 +62,7 @@ DROP TABLE users;
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 namespace eval shop {
     # Who is signed in, read again for each request
     proc current_user {} {
@@ -137,7 +137,7 @@ namespace eval shop::pages {
 ## Gates
 
 ```tcl
-# gates.tcl
+# app/gates.tcl
 ::lyn::auth::define_gate staff {apply {{user args} { expr {[dict get $user role] eq "staff"} }}}
 # with a value: ::lyn::auth::can owns [list $order]
 ::lyn::auth::define_gate owns {apply {{user order} { expr {[dict get $order user_id] == [dict get $user id]} }}}
@@ -150,7 +150,7 @@ namespace eval shop::pages {
 They live in tables of the database, which Lyn makes when they are first used.
 
 ```tcl
-# roles.tcl
+# app/roles.tcl
 namespace eval shop {
     proc make_roles {} {
         ::lyn::permissions::define orders.refund "Give money back" Orders
@@ -192,7 +192,7 @@ namespace eval shop::pages {
 ## Middleware
 
 ```tcl
-# middlewares.tcl
+# app/middlewares.tcl
 namespace eval shop {
     # for pages and functions that name it: # @Middleware("active")
     proc only_active {req next} {
@@ -207,22 +207,24 @@ namespace eval shop {
         puts "[dict get $res status] [dict get $req method] [dict get $req path] [expr {[clock milliseconds] - $start}] ms"
         return $res
     }
-
-    proc boot {app dir} {
-        ::lyn::app::use $app ::shop::log_requests
-        make_roles
-    }
 }
 ::lyn::middleware::register_named active ::shop::only_active
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 foreach file {gates roles middlewares} { source [file join [file dirname [info script]] $file.tcl] }
+
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId ::shop::log_requests
+        ::shop::make_roles
+    }
+}
 ```
 
 A middleware that isn't registered refuses: `lynt check` names it, and the page answers 403.
@@ -239,7 +241,7 @@ there for one more request: `::lyn::session::pull_flash note`.
 The cookie holds a random id only; the data stays in the server's memory, so a restart signs everybody out.
 
 ```tcl
-# sessions.tcl
+# app/sessions.tcl
 ::lyn::session::configure -lifetime 43200 -maxSessions 50000
 ```
 
@@ -290,7 +292,7 @@ namespace eval shop::api {
 ```
 
 ```tcl
-# oauth.tcl
+# app/oauth.tcl
 ::lyn::oauth::provider github [dict create \
     client_id [::lyn::env::get GITHUB_ID] \
     client_secret [::lyn::env::get GITHUB_SECRET] \

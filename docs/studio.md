@@ -34,7 +34,7 @@ compiler's own reading of the `.lynt` files; nothing runs.
     to the variable (`$cart = [...$cart, $sku]`, `$count++`); otherwise it reads it.
   - `server:plan`, a value of the request on the server: `::lyn::context::set_val plan ...` writes it, `::lyn::context::get` and
     `::lyn::context::has` read it, in a `.lynt` proc or in a Tcl file of the project (then the file is the writer, like
-    `bootstrap.tcl`). `[context "plan" ...]` starts with that value, so a component with that context reads it too.
+    `app/boot.tcl`). `[context "plan" ...]` starts with that value, so a component with that context reads it too.
 - Click a box for its details: the props, what it renders and with which props, who renders it (and a required prop that they leave
   out), the layouts around it and its contexts. Clicking a context lists who writes and who reads it.
 - The list on the left filters by name, address or file; scroll to zoom and drag to move. Components that nothing renders, and

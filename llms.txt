@@ -15,7 +15,7 @@ lynt migrate                                   # also migrate:status, migrate:ro
 lynt make:crud Member                          # also make, make:model, make:migration, ui:add
 ```
 
-`lyn.json`: `{"navigation": "spa", "bootstrap": "bootstrap.tcl", "boot": "::shop::boot"}` (`"ssr"`: links load pages in full). `bootstrap.tcl` is sourced once at the start: gates, channels, jobs, mail. `boot` is called after it with the app and its folder, for `::lyn::app::use $app …`. `.env`: `APP_ENV`, `APP_KEY`, `DB_DSN=sqlite:database/app.sqlite`.
+`lyn.json`: `{"name": "Shop", "navigation": "spa", "bootstrap": "app/boot.tcl", "database": "database/app.sqlite", "port": 8080}` (`"mpa"`: links load pages in full; also `sources`, `pages`, `components`, `public`, `cache`, `migrations`). `app/boot.tcl` is sourced once at the start: gates, channels, jobs, mail. Its `proc boot {appId rootDir}` in `namespace eval app` is called after that, for `::lyn::app::use $appId …`. `.env`: `APP_ENV`, `APP_KEY`, `DB_DSN=sqlite:database/app.sqlite`.
 
 ## A page
 

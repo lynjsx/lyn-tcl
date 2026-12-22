@@ -90,8 +90,7 @@ namespace eval notes::components {
 ```
 
 ```tcl
-# bootstrap.tcl
-::lyn::db::connect sqlite:[file join [file dirname [info script]] notes.sqlite]
+# app/boot.tcl
 ::lyn::db::execute {CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)}
 ::lyn::live::channel notes {apply {{user params} { return 1 }}}
 ```
@@ -99,7 +98,7 @@ namespace eval notes::components {
 `lyn.json`:
 
 ```json
-{ "bootstrap": "bootstrap.tcl" }
+{ "bootstrap": "app/boot.tcl", "database": "database/notes.sqlite" }
 ```
 
 - The procs marked `# @Server` run on the server. Handlers call them as if they were local, without `await`.
@@ -114,7 +113,7 @@ git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
 
 lynt new hello
-lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio
+lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio, the Admin Console at /_lyn/admin
 ```
 
 To look at one of the example apps:
@@ -143,8 +142,8 @@ lynt serve lyn-tcl/examples/kanban --port=8764
 | Live updates | `[live]` with channels that are closed until you open them | [Live Updates](docs/live.md) |
 | Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
 | Storage, mail, cache | Local disk and S3, SMTP, memory and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
-| Admin console | `/_lyn/admin`: procs marked `@Admin`, roles and permissions | [Admin Console](docs/admin.md) |
-| Tools | A test client, a language server, Studio, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
+| Admin Console | `/_lyn/admin`: procs marked `@Admin` or named for it, roles, groups and permissions | [Admin Console](docs/admin.md) |
+| Tools | One [project layout](docs/project-structure.md) for every Lyn framework, a test client, a language server, Studio, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.txt](llms.txt).
 

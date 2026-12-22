@@ -126,16 +126,16 @@ A browser tells where a request comes from, and the server refuses changes (`POS
 ## CORS
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::cors_mw {origins https://partner.example methods "GET, OPTIONS"}]
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::cors_mw {origins https://partner.example methods "GET, OPTIONS"}]
     }
 }
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 | Option | Default |

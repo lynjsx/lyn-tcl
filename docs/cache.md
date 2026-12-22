@@ -22,7 +22,7 @@ namespace eval shop::pages {
 | `::lyn::cache::flush_tag prices` | Removes all that have the tag |
 
 ```tcl
-# prices.tcl
+# app/prices.tcl
 namespace eval shop {
     proc save_price {id price} {
         ::lyn::db::execute {UPDATE teas SET price = ? WHERE id = ?} [list $price $id]
@@ -44,7 +44,7 @@ namespace eval shop {
 The cache is in the memory of the server, with 10,000 entries at most. With several servers, share it:
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 source [file join [file dirname [info script]] prices.tcl]
 ::lyn::cache::use_redis 127.0.0.1 6379 [dict create password [::lyn::env::get REDIS_PASSWORD] prefix shop:]
 ```

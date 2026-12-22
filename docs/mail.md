@@ -46,12 +46,12 @@ Addresses and subjects with a line break are errors, so nobody adds recipients o
 ## The server
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 ::lyn::mailer::default_from shop@example.com "Tea shop"
 if {[::lyn::env::is_production]} {
     ::lyn::mailer::use_smtp smtp.example.com 587 [dict create user shop password [::lyn::env::get MAIL_PASSWORD]]
 } else {
-    ::lyn::mailer::use_log [file join [file dirname [info script]] mail.txt]
+    ::lyn::mailer::use_log [file join [file dirname [info script]] .. mail.txt]
 }
 ```
 

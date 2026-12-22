@@ -37,11 +37,11 @@ There is no `Content-Security-Policy` until you set one. This one fits apps with
 need `'unsafe-inline'`:
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 10.0.0.0/8}]
-        ::lyn::app::use $app [list ::lyn::middleware::security_headers_mw {
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 10.0.0.0/8}]
+        ::lyn::app::use $appId [list ::lyn::middleware::security_headers_mw {
             csp "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'"
             frameOptions SAMEORIGIN
         }]
@@ -50,7 +50,7 @@ namespace eval shop {
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 | Option | Default |
@@ -70,7 +70,7 @@ HTTPS was used (`X-Forwarded-Proto`). Without it every visitor has the proxy's a
 ## Requests to other servers
 
 ```tcl
-# preview.tcl
+# app/preview.tcl
 namespace eval shop {
     # A visitor gave the address: servers inside your own network are refused
     proc page_title {url} {

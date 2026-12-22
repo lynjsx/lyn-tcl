@@ -46,7 +46,7 @@ Values always go through `?`, never into the text.
 ## Without writing SQL
 
 ```tcl
-# models/lists.tcl
+# app/models/lists.tcl
 namespace eval shop {
     proc latest {{word ""}} {
         set q [::lyn::db::qb teas]
@@ -75,7 +75,7 @@ Table and column names are checked: only letters, digits and `_`.
 ## Transactions
 
 ```tcl
-# models/transfer.tcl
+# app/models/transfer.tcl
 namespace eval shop {
     proc move_money {from to cents} {
         ::lyn::db::transaction {
@@ -114,7 +114,7 @@ Files run in the order of their names, each once and in a transaction. `migrate:
 ## Models
 
 ```tcl
-# models/Member.tcl
+# app/models/Member.tcl
 ::lyn::model::define Member {table members fillable {name email}}
 
 namespace eval shop {
@@ -126,10 +126,10 @@ namespace eval shop {
 `::lyn::model::find Member 7` gives one row, `::lyn::model::all Member` every row. `guarded {role}` instead of `fillable` names the columns
 that a form can't set, `hidden {password}` those that `find` and `all` leave out, `primaryKey` another key than `id`.
 
-Source the files in `models/` from the [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file):
+Source the files in `app/models/` from the [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file):
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 foreach file [glob -directory [file join [file dirname [info script]] models] *.tcl] { source $file }
 ```
 

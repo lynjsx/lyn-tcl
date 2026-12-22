@@ -58,16 +58,16 @@ shop.example.com {
 And tell Lyn to believe it, or every visitor has the proxy's address:
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 ::1}]
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 ::1}]
     }
 }
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.

@@ -3,7 +3,7 @@
 ## Background jobs
 
 ```tcl
-# jobs.tcl
+# app/jobs.tcl
 namespace eval shop {
     proc export_orders {payload job} {
         set id [dict get $job id]
@@ -18,7 +18,7 @@ namespace eval shop {
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 foreach file {jobs tasks} { source [file join [file dirname [info script]] $file.tcl] }
 ```
 
@@ -87,7 +87,7 @@ lynt queue:work            # runs the jobs that wait, then stops
 ## Schedules
 
 ```tcl
-# tasks.tcl
+# app/tasks.tcl
 ::lyn::schedule::call clean-up "0 3 * * *" { ::lyn::db::execute {DELETE FROM drafts WHERE created_at < strftime('%s', 'now') - 604800} } "Removes old drafts"
 ::lyn::schedule::call digest "30 8 * * 1-5" ::shop::morning_mail "Mail on working days"
 ```

@@ -115,13 +115,13 @@ names the columns that are whole numbers. See [Values for markup](components.md#
 mail and other Tcl files:
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 source [file join [file dirname [info script]] shop.tcl]
 ::lyn::live::channel teas {apply {{user params} { return 1 }}}
 ```
 
 ```tcl
-# shop.tcl
+# app/shop.tcl
 namespace eval shop {
     proc count_teas {} { return [dict get [lindex [::lyn::db::query {SELECT COUNT(*) AS n FROM teas}] 0] n] }
 }

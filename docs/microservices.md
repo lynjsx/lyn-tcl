@@ -57,7 +57,7 @@ lynt service:keygen
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 # The caller has its private key, the others its public key
 if {[::lyn::env::get GATEWAY_PRIVATE_KEY] ne ""} {
     ::lyn::mesh::configure_ed25519 gateway [::lyn::env::get GATEWAY_PRIVATE_KEY] [::lyn::env::get GATEWAY_PUBLIC_KEY]

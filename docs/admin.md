@@ -51,17 +51,17 @@ DROP TABLE orders;
 Turn it on with `lynt serve --admin`, or from the code:
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::enable_admin $app {title "Shop console" requireLogin 1 ability console.open}
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::enable_admin $appId {title "Shop console" requireLogin 1 ability console.open}
     }
 }
 ::lyn::auth::define_gate console.open {apply {{user args} { expr {[dict get $user role] in {owner clerk}} }}}
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 A proc with `# @Admin` and without `# @Server` can be called by the console only.
@@ -93,7 +93,7 @@ A proc with `# @Admin` and without `# @Server` can be called by the console only
 An item from plain Tcl, with more to say about its inputs:
 
 ```tcl
-# console.tcl
+# app/console.tcl
 ::lyn::admin::group Orders "📦" 1 "What was bought"
 ::lyn::admin::register refund {
     group Orders type form title "Refund" danger 1 confirm "Give the money back?" ability orders.refund
