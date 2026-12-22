@@ -256,7 +256,8 @@ proc P {} {
         assert_not_contains $html s3cret-hash
     }
 
-    test_case "Expressions: the browser shows what the server showed" {
+    # A line of test/expressions.txt is an expression of markup, or after `tcl` a command of Tcl that follows the state
+    test_case "Expressions: the browser shows what the server showed, and both what Tcl gives" {
         clean_slate
         set fh [open [file join [::lyn::root_dir] test expressions.txt]]
         fconfigure $fh -encoding utf-8
@@ -264,8 +265,19 @@ proc P {} {
         close $fh
         set cases [list]
         foreach line $lines {
-            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n return (<p>\{$line\}</p>)\n\}"
+            set tcl [regexp {^tcl (.*)$} $line -> command]
+            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n"
+            if {$tcl} { append source " set b \[state true\]\n set list {a a,b}\n set shown \[$command\]\n" }
+            append source " return (<p>\{[if {$tcl} {format %s {$shown}} else {set line}]\}</p>)\n\}"
             set html [shown $source]
+            if {$tcl && ![regexp {^j(?:str|int|double|bool) } $command]} {
+                set real [apply {{command s n f e l o b list} { eval $command }} $command a,b 3 2.5 "" {3 1 2} {a 1 b x} 1 {a a,b}]
+                # (a whole number has no .0 in the browser)
+                if {[string is double -strict $real]} { regsub {\.0$} $real "" real }
+                regsub -all {<!--.*?-->} $html "" text
+                regexp {<p[^>]*>(.*?)</p>} $text -> text
+                assert_eq $text [::lyn::html::escape $real] $line
+            }
             set js [dict get [::lyn::component::get P] minifiedJs]
             lappend cases [::lyn::json::obj src [::lyn::json::jstr $line] html [::lyn::json::jstr $html] js [::lyn::json::jstr $js]]
         }
@@ -275,8 +287,47 @@ proc P {} {
             helpers [::lyn::json::jstr [::lyn::compiler::_emit_helpers_prelude {hasAwait 0 usesNav 0 usesCan 0 usesFmt 1 usesFmtMoney 1 usesFmtPhp 1 usesInitials 1 usesUpload 0}]] \
             cases [::lyn::json::jarr $cases]]]
         set res [::lyn::json::parse_plain [node_with compare.js $spec]]
-        assert_eq [dict get $res different] {}
-        assert_true {[dict get $res compared] > 100}
+        assert_eq [join [dict get $res different] \n] ""
+        assert_eq [dict get $res compared] [llength $lines]
+    }
+
+    test_case "Expressions: what the server can't work out is an error with its place, never silence" {
+        clean_slate
+        foreach {line message} {
+            {$o.zz.y} "x.lynt:7:11: Can't read 'y' of undefined"
+            {$o.zz[0]} "x.lynt:7:10: Can't read an element of undefined"
+            {$s.name} "x.lynt:7:8: Can't read 'name' of text. A Tcl dict becomes an object with"
+            {$o.zz.y()} "Can't call 'y' of undefined"
+            {$o.zz()} "'zz' isn't a function: this object has no such key"
+            {$o.a()} "This isn't a function"
+            {$n()} "This isn't a function"
+            {$l.find((x) => x > 9)()} "This isn't a function: it is undefined"
+            {[...$n]} "Expected a list but this is int"
+            {(() => { const [a] = $n; return a })()} "Expected a list but this is int"
+            {(() => { const {a} = null; return a })()} "Can't read 'a' of null"
+            {[].reduce((a, b) => a)} "reduce() of an empty list needs a first value"
+            {$l.copyWithin(0)} "The server can't work out .copyWithin() of array: use it in a handler"
+            {$s.normalize()} "The server can't work out .normalize() of string"
+            {$n.toExponential()} "The server can't work out .toExponential() of a number"
+            {Math.cbrt(8)} "The server can't work out Math.cbrt(): use it in a handler"
+            {$s.replace("a", (x) => x)} "replace() with a function isn't worked out on the server"
+            {$n.toLocaleString("en", {style: "percent"})} "toLocaleString() with a style isn't worked out on the server"
+            {window.innerWidth} "'window' only exists in the browser: use it in a handler, not in markup"
+            {new Date()} "'Date' only exists in the browser: use it in a handler, not in markup"
+            {(() => { throw "no " + $n })()} "no 3"
+            {(() => { while (true) {} })()} "This markup doesn't come to an end"
+            {(() => { const f = (x) => f(x + 1); return f(0) })()} "These functions call each other without end"
+            {(() => { try { return 1 } catch (e) { return 2 } })()} "'try' can't be used in markup"
+            {(() => { f().x = 1; function f() { return {} } })()} "This can't be assigned to here"
+            {delete $o.a} "'delete' can't be used in markup"
+            {$n instanceof Object} "'Object' only exists in the browser: use it in a handler, not in markup"
+        } {
+            set ::lyn::ssr::max_steps 3000
+            set rc [catch {shown "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set l \[state \[jarr \[list \[jint 3\]\]\]\]\n set o \[state \[obj a \[jint 1\]\]\]\n return (\n<p>\{$line\}</p>)\n\}"} err]
+            set ::lyn::ssr::max_steps 2000000
+            assert_eq $rc 1 $line
+            assert_contains [string map {<inline> x.lynt} $err] $message $line
+        }
     }
 
     test_case "Development: a changed, new or removed file is taken in, and nothing of it stays" {

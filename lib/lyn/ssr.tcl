@@ -463,8 +463,9 @@ namespace eval ::lyn::ssr {
         switch -- [lindex $v 1] {
             array { return [lindex $v 2] }
             string {
+                # A character beyond U+FFFF is two in Tcl 8.6, and four in Tcl 8.5: here it is one
                 set out [list]
-                foreach c [split [lindex $v 2] ""] { lappend out [::lyn::json::jstr $c] }
+                foreach c [regexp -all -inline {(?:[\ud800-\udbff][\udc00-\udfff]|[\u00f0-\u00f4][\u0080-\u00bf]{3}|.)} [lindex $v 2]] { lappend out [::lyn::json::jstr $c] }
                 return $out
             }
         }
@@ -568,6 +569,8 @@ namespace eval ::lyn::ssr {
             if {[lindex $o 1] eq "object" && [dict exists [lindex $o 2] $name]} {
                 return [apply_fn [dict get [lindex $o 2] $name] [args $e $sc] $inst $at]
             }
+            # value.name?.(): nothing when there is no such function
+            if {[lindex $e 4] && [lindex $o 1] eq "object" && $name ni {hasOwnProperty toString valueOf}} { return [list $::lyn::json::tag short {}] }
             return [method $o $name [args $e $sc] $target $sc [lindex $callee 1]]
         }
         if {[lindex $callee 0] eq "id" && [lindex $callee 2] eq "Page::path"} {
@@ -664,7 +667,7 @@ namespace eval ::lyn::ssr {
                 return [::lyn::json::jstr [expr {$out eq "" ? "??" : $out}]]
             }
             fmt - fmtPhp - fmtMoney {
-                set x [expr {[truthy $a] ? [number $a] : 0}]
+                set x [if {[truthy $a]} {number $a} else {set k 0}]
                 switch -- $name {
                     fmt { set s [localized $x 2 2] }
                     fmtPhp { set s "\u20b1[localized $x 2 2]" }

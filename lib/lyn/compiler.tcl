@@ -1515,7 +1515,8 @@ namespace eval ::lyn::compiler {
                 }
             }
         }
-        return "[_emit $callee][expr {$opt ? "?." : ""}]([_emit_args $args])"
+        # (as it is written: a function that is called at once needs its parentheses)
+        return "[_emit [lindex $e 2]][expr {$opt ? "?." : ""}]([_emit_args $args])"
     }
 
     proc _pattern_js {p} {
@@ -1628,7 +1629,9 @@ namespace eval ::lyn::compiler {
             }
             un {
                 set op [lindex $e 2]
-                return "$op[expr {[string is alpha $op] ? " " : ""}][_emit [lindex $e 3]]"
+                set js [_emit [lindex $e 3]]
+                # - -x isn't --x
+                return "$op[expr {[string is alpha $op] || $op eq [string index $js 0] ? " " : ""}]$js"
             }
             pre { _assignable [lindex $e 3]; return "[lindex $e 2][_emit [lindex $e 3]]" }
             post { _assignable [lindex $e 3]; return "[_emit [lindex $e 3]][lindex $e 2]" }

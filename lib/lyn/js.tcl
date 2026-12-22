@@ -83,7 +83,7 @@ namespace eval ::lyn::js {
         set ch [string index $src $pos]
         if {[regexp -start $pos {\A\$?[[:alpha:]_](?:[[:alnum:]_])*(?:::[A-Za-z_][A-Za-z0-9_]*)*} $src V]} {
             set T id
-        } elseif {[regexp -start $pos {\A(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)} $src V]} {
+        } elseif {[regexp -start $pos {\A(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:[0-9](?:_?[0-9])*\.?(?:[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9]+)?)} $src V]} {
             set T num
         } elseif {$ch eq "\"" || $ch eq "'"} {
             if {$ch eq "'"} {
@@ -438,8 +438,7 @@ namespace eval ::lyn::js {
             num {
                 set v $V
                 next
-                if {[regexp -nocase {^0[xbo]} $v]} { set v [number $v] }
-                return [list num $at $v]
+                return [list num $at [number $v]]
             }
             str {
                 set v [unescape [string range $V 1 end-1]]
@@ -519,7 +518,7 @@ namespace eval ::lyn::js {
     }
 
     proc number {v} {
-        set v [string tolower $v]
+        set v [string map {_ ""} [string tolower $v]]
         switch -- [string range $v 0 1] {
             0x { return [expr wide($v)] }
             0b {

@@ -47,7 +47,8 @@ const { installBrowser, settle } = require('./fake-browser.js');
     const server = (part[1] ?? part[2]).replace(/<!--.*?-->/g, '').replace(/^<p>|<\/p>$/g, '');
     let client;
     try { client = browser(c); } catch (e) { client = 'throws ' + e.message; }
-    if (client !== server) different.push({ src: c.src, server, browser: client });
+    // (the server and the runtime write an apostrophe in two ways)
+    if (client.replaceAll('&#039;', '&#39;') !== server) different.push({ src: c.src, server, browser: client });
   }
   process.stdout.write(JSON.stringify({ compared: spec.cases.length, different }), () => process.exit(0));
 })().catch((e) => {
