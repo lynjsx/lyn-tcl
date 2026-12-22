@@ -712,6 +712,13 @@ namespace eval app::pages {
         ::lyn::env::set_var APP_ENV production
         ::lyn::app::enable_admin $app
         assert_eq [_access $t] "200 401"
+        # Somebody who is signed in to the app isn't signed in here, whatever the role is
+        foreach role {member admin} {
+            ::lyn::testing::acting_as $t [dict create id 1 email ann@x.io role $role]
+            assert_eq [_access $t] "200 401" $role
+            assert_eq [lindex [_admin_send $t rbac/roles {{"name":"boss","permissions":["*"]}}] 0] 401 $role
+        }
+        ::lyn::testing::guest $t
         assert_not_contains [dict get [::lyn::testing::get $t /_lyn/admin/login] body] ann@x.io
         assert_eq [_admin_no $t 403 dev-login {{"id":"1"}}] "Quick admin picker is only available on localhost in development"
         assert_eq "[_login $t bob@x.io] [_login $t ann@x.io] [_access $t]" "403 200 200 200"

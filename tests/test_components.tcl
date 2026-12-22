@@ -329,7 +329,7 @@ proc P {} {
         foreach c [::lyn::uikit::list_components] { exec {*}$lynt ui:add [dict get $c name] $dir }
         assert_contains [exec {*}$lynt check $dir] "0 errors"
         exec {*}$lynt migrate $dir
-        assert_contains [exec {*}$lynt split:plan $dir] "note_add, note_delete"
+        assert_contains [exec {*}$lynt split:plan $dir] "delete_note, list_notes, save_note"
         assert_true {[catch {exec {*}$lynt ui:add Nope $dir 2>@1} out] && [string match "*no UI Kit component*" $out]}
 
         set uri "file://$dir/ui/pages/index.lynt"

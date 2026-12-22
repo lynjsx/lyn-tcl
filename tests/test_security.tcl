@@ -8,8 +8,12 @@ namespace eval ::lyntest {
         set strong [::lyn::crypto::random_hex 32]
         ::lyn::env::set_var APP_KEY $strong
         ::lyn::env::check_secret $strong APP_KEY
-        set masked [::lyn::env::masked_dict]
-        assert_not_contains [dict get $masked APP_KEY] [string range $strong 0 12] "secret must be masked"
+        lassign [make_app [list .env "APP_KEY=$strong\nAPP_NAME=Shop\n" ui/pages/index.lynt {proc Home {} { return (<p>x</p>) }}]] shop t
+        ::lyn::app::enable_studio $shop
+        set shown [::lyn::testing::get $t /_lyn/studio/api/overview {X-Lyn-Studio 1}]
+        assert_eq [dict get $shown status] 200
+        assert_contains [dict get $shown body] APP_KEY
+        assert_not_contains [dict get $shown body] [string range $strong 0 12] "secret must be masked"
 
         set tmpd [make_temp_dir sec_env]
         set privFile [file join $tmpd .env]

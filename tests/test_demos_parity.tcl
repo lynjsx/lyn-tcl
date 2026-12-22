@@ -99,7 +99,7 @@ namespace eval ::lyntest {
         ::lyn::testing::assert_see $rStRoutes "/sprints"
         ::lyn::testing::assert_see $rStRoutes "load_kanban_board"
 
-        ::lyn::testing::assert_ok [::lyn::testing::post_json $t "/_lyn/admin/api/dev-login" [::lyn::json::obj email [::lyn::json::jstr "maya@sprintflow.io"]] {X-Lyn-Admin 1}]
+        ::lyn::testing::assert_ok [::lyn::testing::post_json $t "/_lyn/admin/api/dev-login" [::lyn::json::obj id [::lyn::json::jint [dict get [lindex [::lyn::db::query {SELECT id FROM users WHERE email = 'maya@sprintflow.io'}] 0] id]]] {X-Lyn-Admin 1}]
         ::lyn::testing::assert_ok [::lyn::testing::get $t "/_lyn/admin"]
         ::lyn::testing::assert_status [::lyn::testing::get $t "/_lyn/admin/api/schema"] 403 "Admin API requires X-Lyn-Admin: 1"
         set rSchema [::lyn::testing::get $t "/_lyn/admin/api/schema" {X-Lyn-Admin 1}]
@@ -110,8 +110,10 @@ namespace eval ::lyntest {
         set hdr {X-Lyn-Admin 1 Content-Type application/json}
         set panels [dict get [::lyn::json::parse_plain [dict get $rSchema body]] items]
         assert_eq [llength $panels] 13
+        set ids [dict create]
         foreach p $panels {
             set id [dict get $p id]
+            dict set ids [dict get $p fn] $id
             if {[dict get $p kind] eq "endpoint"} { ::lyn::testing::assert_ok [::lyn::testing::get $t [dict get $p path]]; continue }
             if {![dict get $p autoLoad]} { continue }
             set r [::lyn::testing::post $t /_lyn/admin/api/invoke "{\"id\":\"$id\",\"args\":{}}" $hdr]
@@ -127,7 +129,7 @@ namespace eval ::lyntest {
             admin_run_overdue_audit {{}} {past due date}
             admin_prune_live_events {{}} {pruned}
         } {
-            set r [::lyn::testing::post $t /_lyn/admin/api/invoke "{\"id\":\"$id\",\"args\":$given}" $hdr]
+            set r [::lyn::testing::post $t /_lyn/admin/api/invoke "{\"id\":\"[dict get $ids $id]\",\"args\":$given}" $hdr]
             assert_contains [::lyn::json::parse_plain [dict get $r body]] $expected $id
         }
         assert_eq [::lyn::db::qb_count [::lyn::db::qb users]] 8

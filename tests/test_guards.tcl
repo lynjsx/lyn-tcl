@@ -158,28 +158,6 @@ proc Home {} {
         }
     }
 
-    test_case "Admin: in production only administrators get in, signed in or not" {
-        lassign [_plain_app] app t
-        ::lyn::env::set_var APP_ENV production
-        ::lyn::app::enable_admin $app
-        set save {{"name":"boss","slug":"boss","permissions":["*"]}}
-        set json {X-Lyn-Admin 1 Content-Type application/json}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 401 "stranger"
-        ::lyn::testing::acting_as $t {id 7 email bob@x.io role member}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403 "member"
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin] status] 403 "member, page"
-        assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/rbac/roles $save $json] status] 403 "member makes a role"
-        assert_eq [llength [::lyn::permissions::all_roles]] 0
-        ::lyn::testing::acting_as $t {id 1 email ann@x.io role admin}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 200 "administrator"
-        # A gate named admin decides instead of the role
-        ::lyn::auth::define_gate admin [list apply {{u args} { expr {[dict get $u email] eq "bob@x.io"} }}]
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403 "role, against the gate"
-        ::lyn::testing::acting_as $t {id 7 email bob@x.io role member}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 200 "passes the gate"
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac/roles {X-Lyn-Admin 1}] status] 405 "changes take POST"
-    }
-
     test_case "Admin: the account of the settings" {
         lassign [_plain_app] app t
         ::lyn::env::set_var APP_ENV production
@@ -191,7 +169,7 @@ proc Home {} {
         assert_eq [dict get [apply $in $t admin short] status] 401 "a short password is none"
         ::lyn::env::set_var LYN_ADMIN_PASSWORD a-long-password
         ::lyn::env::set_var LYN_ADMIN_USER boss
-        foreach {name password} {boss another-password admin a-long-password boss ""} { assert_eq [dict get [apply $in $t $name $password] status] 401 "$name $password" }
+        foreach {name password status} {boss another-password 401 admin a-long-password 401 boss "" 422} { assert_eq [dict get [apply $in $t $name $password] status] $status "$name $password" }
         assert_eq [apply $rbac $t] 401
         # An app with a database and without accounts
         ::lyn::db::connect "sqlite::memory:"
@@ -223,6 +201,8 @@ proc Home {} {
         assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403
         set login {{"email":"a@b.c","password":"x"}}
         assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json Sec-Fetch-Site cross-site}] status] 403
+        assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json}] status] 403 "nobody signs in from elsewhere"
+        ::lyn::testing::from_ip $t 127.0.0.1
         set last ""
         for {set i 0} {$i < 11} {incr i} {
             set last [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json}] status]
@@ -255,8 +235,10 @@ proc Home {} {
         }
         ::lyn::testing::from_ip $t 127.0.0.1
         assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/dev-login {{"id":"1"}} {X-Lyn-Admin 1 Content-Type application/json Host evil.example}] status] 403
-        assert_contains [dict get [::lyn::testing::get $t /_lyn/admin {Host dev.test}] body] "LYN_STUDIO_HOSTS=dev.test"
-        ::lyn::env::set_var LYN_STUDIO_HOSTS "other.test, dev.test"
+        foreach {path key} {/_lyn/studio LYN_STUDIO_HOSTS /_lyn/admin LYN_ADMIN_HOSTS} {
+            assert_contains [dict get [::lyn::testing::get $t $path {Host dev.test}] body] "$key=dev.test"
+            ::lyn::env::set_var $key "other.test, dev.test"
+        }
         foreach p $paths { assert_eq [dict get [::lyn::testing::get $t $p {X-Lyn-Admin 1 Host dev.test}] status] 200 $p }
     }
 

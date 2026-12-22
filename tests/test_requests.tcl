@@ -219,13 +219,13 @@ namespace eval shop::api {
         assert_true {[file exists $dir/.gitignore]}
         set fh [open $dir/.env]; set before [read $fh]; close $fh
         assert_true {[catch {exec {*}$lynt new $dir 2>@1} out]}
-        assert_contains $out "has an app already"
+        assert_contains $out "already exists and is not empty"
         set fh [open $dir/.env]; assert_eq [read $fh] $before ".env"; close $fh
         set fh [open $dir/boot.tcl w]; puts $fh "::lyn::queue::register broken {apply {{payload job} { error {no paper} }}}\nproc boot {app dir} { if {\[::lyn::queue::stats\] eq {pending 0 delayed 0 reserved 0 failed 0}} { ::lyn::queue::dispatch broken } }"; close $fh
         set fh [open $dir/lyn.json w]; puts $fh {{"bootstrap": "boot.tcl", "boot": "boot"}}; close $fh
         # DB_DSN in .env is connected before the bootstrap file runs, which adds a job here
         assert_contains [exec {*}$lynt queue:work $dir 2>@1] "Processed 1 job"
-        assert_contains [exec {*}$lynt queue:failed $dir] "no paper"
+        assert_contains [exec {*}$lynt queue:failed $dir 2>@1] "no paper"
         assert_contains [exec {*}$lynt version] "lyn-tcl $::lyn::version"
     }
 }
