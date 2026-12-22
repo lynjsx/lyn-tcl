@@ -484,7 +484,7 @@ namespace eval ::lyn::migrations {
 
     proc _parse_sql_file {path} {
         set fh [open $path r]; fconfigure $fh -encoding utf-8
-        set raw [read $fh]; close $fh
+        set raw [string map {\r\n \n} [string trimleft [read $fh] \ufeff]]; close $fh
         set up ""; set down ""; set mode "up"
         foreach line [split $raw "\n"] {
             set t [string tolower [string trim $line]]
@@ -554,11 +554,15 @@ namespace eval ::lyn::migrations {
             if {[file isfile $path]} {
                 foreach {_ downSql} [_parse_sql_file $path] {}
             }
+            set mine 0
             ::lyn::db::transaction {
-                if {$downSql ne ""} { ::lyn::db::execute $downSql }
-                ::lyn::db::execute {DELETE FROM _lyn_migrations WHERE name = ?} [list $name]
+                # Another process may have undone it since the list was made
+                if {[::lyn::db::execute {DELETE FROM _lyn_migrations WHERE name = ?} [list $name]]} {
+                    set mine 1
+                    if {$downSql ne ""} { ::lyn::db::execute $downSql }
+                }
             }
-            lappend rolled $name
+            if {$mine} { lappend rolled $name }
         }
         return $rolled
     }

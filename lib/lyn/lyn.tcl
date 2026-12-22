@@ -31,12 +31,14 @@ foreach _mod {
     portinfo.tcl
     uikit.tcl
     registry.tcl
+    scaffold.tcl
     demo.tcl
     studio.tcl
     admin.tcl
     server.tcl
     app.tcl
     testing.tcl
+    cli.tcl
 } {
     source [file join $_lyn_dir $_mod]
 }

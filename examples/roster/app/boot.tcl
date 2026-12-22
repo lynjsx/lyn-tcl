@@ -139,12 +139,11 @@ namespace eval ::app::roster {
 
     proc _ensure_db {projectDir} {
         variable data_dir
+        # The database is the one of lyn.json, and files go to storage/. ROSTER_DATA_DIR puts both in another folder
         set dir [::lyn::env::get ROSTER_DATA_DIR ""]
-        if {$dir eq ""} { set dir [file join $projectDir data] }
-        file mkdir $dir
-        set dbPath [file join $dir roster.sqlite]
-        ::lyn::db::connect "sqlite:${dbPath}"
-        set data_dir $dir
+        set data_dir [expr {$dir ne "" ? $dir : [file join $projectDir storage]}]
+        file mkdir $data_dir
+        if {$dir ne ""} { ::lyn::db::connect "sqlite:[file join $dir roster.sqlite]" }
         _init_schema
         _seed_if_empty
     }
@@ -718,10 +717,10 @@ namespace eval ::app::roster {
 
     proc _register_endpoints {tblVar} {
         upvar 1 $tblVar tbl
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/health" name health handler ::app::roster::_api_health sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/holidays" name holidays handler ::app::roster::_api_holidays sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/roster/forecast" name roster_forecast attributes {requireAuth 1} handler ::app::roster::_api_forecast sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/payroll/{jobId}/download" name download_payroll handler ::app::roster::_api_download_payroll params [list [dict create name jobId type int]] sourceFile bootstrap.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/health" name health handler ::app::roster::_api_health sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/holidays" name holidays handler ::app::roster::_api_holidays sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/roster/forecast" name roster_forecast attributes {requireAuth 1} handler ::app::roster::_api_forecast sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/payroll/{jobId}/download" name download_payroll handler ::app::roster::_api_download_payroll params [list [dict create name jobId type int]] sourceFile app/boot.tcl]
     }
 
     proc current_persona_jval {} {
@@ -810,3 +809,6 @@ namespace eval ::app::roster {
         }
     }
 }
+
+# `lynt` calls this once at the start
+proc ::app::boot {appId rootDir} { ::app::roster::boot $appId $rootDir }

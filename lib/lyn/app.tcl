@@ -26,7 +26,7 @@ namespace eval ::lyn::app {
         set named [dict get $proj bootProc]
         # (another app in this process may have left its own)
         if {[info commands ::app::boot] ne ""} { rename ::app::boot "" }
-        uplevel #0 [list source $file]
+        uplevel #0 [list source -encoding utf-8 $file]
         if {$named ne "" && [info commands $named] eq ""} { error "$file defines no procedure '$named', which \"boot\" in lyn.json names" }
         set command [expr {$named ne "" ? $named : "::app::boot"}]
         if {[info commands $command] ne ""} { uplevel #0 [list $command $appId [dict get $proj rootDir]] }

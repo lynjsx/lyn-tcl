@@ -1,4 +1,4 @@
-# Server functions of ShiftGrid. The database, the scheduler and what they share is in bootstrap.tcl.
+# Server functions of ShiftGrid. The database, the scheduler and what they share is in app/boot.tcl.
 namespace eval app::roster {
     # @Auth
     # @Server

@@ -1,4 +1,4 @@
-# Server functions of SprintFlow. The database and what they share is in bootstrap.tcl.
+# Server functions of SprintFlow. The database and what they share is in app/boot.tcl.
 namespace eval app::kanban {
     # @Auth
     # @Server

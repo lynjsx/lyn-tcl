@@ -161,9 +161,10 @@ namespace eval ::lyn::env {
         catch {file attributes $dir -permissions 0700}
     }
 
+    # A file for its owner only. (A folder that was there keeps its permissions)
     proc write_private_file {path content} {
-        ensure_private_dir [file dirname $path]
-        set fh [open $path w]
+        if {![file isdirectory [file dirname $path]]} { ensure_private_dir [file dirname $path] }
+        set fh [open $path {WRONLY CREAT TRUNC} 0600]
         fconfigure $fh -encoding utf-8
         puts -nonewline $fh $content
         close $fh

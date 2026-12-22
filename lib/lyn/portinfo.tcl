@@ -72,8 +72,8 @@ namespace eval app::api {
 
     # @Admin(group: "Users", type: "import", title: "Import Users CSV", columns: "name,email,role")
     # @Route("POST", "/api/admin/users/import")
-    proc import_admin_users {req {dryRun:bool false}} {
-        set rows [dict get [::lyn::csv::parse [encoding convertfrom utf-8 [dict get $req files file data]]] rows]
+    proc import_admin_users {file:file {dryRun:bool false}} {
+        set rows [dict get [::lyn::csv::parse [encoding convertfrom utf-8 [dict get $file data]]] rows]
         return [::lyn::json::obj rows [::lyn::json::jint [llength $rows]] dryRun [::lyn::json::jbool $dryRun]]
     }
 }} \
