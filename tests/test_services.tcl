@@ -250,7 +250,7 @@ namespace eval ::lyntest {
         set secret [string repeat s3 16]
         set node [open "|[list env LYN_SERVICE_NAME=billing LYN_SERVICE_SECRET=$secret [info nameofexecutable] [file join [::lyn::root_dir] bin lynt] serve $dir --port=$port] 2>@1" r]
         set url "http://127.0.0.1:$port"
-        until 10000 {expr {![catch {close [socket 127.0.0.1 $port]}]}}
+        until 10000 {::lyntest::listening $port}
 
         clean_slate
         ::lyn::env::set_var LYN_SERVICE_SECRET $secret
