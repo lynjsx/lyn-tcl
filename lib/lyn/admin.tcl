@@ -527,7 +527,7 @@ namespace eval ::lyn::admin {
         set refused [_refuse_host $adm $req]
         if {$refused ne ""} { return $refused }
         if {[_loopback $adm]} {
-            set why [::lyn::visitor::reason $req]
+            set why [::lyn::visitor::elsewhere $req]
             if {$why ne ""} { return [_no "Without a login of its own, Lyn Admin is for this computer only. $why. To let others in, set LYN_ADMIN_PASSWORD, or give enable_admin an ability, a guard or authenticate." 403] }
         }
         dict set adm quick [_is_quick $adm $req]
@@ -577,11 +577,10 @@ namespace eval ::lyn::admin {
     # server with a rule or password of its own may have any name, unless there is a list of them
     proc _refuse_host {adm req} {
         variable hosts_env
-        set host [::lyn::http::header $req Host ""]
-        if {[string trim $host " \t"] eq ""} { return "" }
+        set host [dict get $req host]
         set allowed [concat [dict get $adm allowedHosts] [::lyn::visitor::names [::lyn::env::get $hosts_env ""]]]
-        set name [::lyn::visitor::host_name $host]
-        foreach a $allowed { if {$name ne "" && [::lyn::visitor::host_name $a] eq $name} { return "" } }
+        set name [::lyn::visitor::bare $host]
+        if {$name ne "" && $name in [::lyn::visitor::bare_names $allowed]} { return "" }
         if {[_has_rule $adm] || [::lyn::env::is_production]} {
             if {![llength $allowed]} { return "" }
         } elseif {[::lyn::visitor::unknown_host $host {}] eq ""} { return "" }
@@ -724,6 +723,17 @@ namespace eval ::lyn::admin {
     }
 
     # ------------------------------------------------------------------ signing in without a password, for the developer
+
+    # A session that began without a password works only where that sign-in does, on the app's own pages too. It ends when the
+    # app asks for a password, and when its account changes
+    proc check_quick_session {adm req} {
+        if {[lindex [::lyn::session::get _lyn_admin ""] 0] ne "quick"} { return }
+        if {$adm eq "" || ![_loopback $adm] || [_signed_in [dict replace $adm quick 1]] eq ""} {
+            ::lyn::session::invalidate $req
+        } elseif {![_is_quick $adm $req]} {
+            set ::lyn::session::active_id ""
+        }
+    }
 
     # Only for the developer at this computer, at a name of this computer, and only while nothing else says who may come in. A
     # name in LYN_ADMIN_HOSTS doesn't count: it may be a tunnel's

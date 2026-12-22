@@ -1,145 +1,100 @@
-# lib/lyn/visitor.tcl — Whether a request comes from this computer, for what only the developer may use: Lyn Studio, the
-# Admin Console without a password, its quick sign-in and hot reloading.
+# lib/lyn/visitor.tcl — Whether a request comes from this computer, for what only the developer may use: Lyn Studio, hot
+# reloading, the admin console without a login and its quick sign-in.
 #
-# A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a reverse proxy runs on this computer too, and
-# connects from 127.0.0.1 for a visitor anywhere. Most say who they connect for in a header, so every address in such a header
-# has to be this computer's as well. Headers can only make a visitor less local: one who connects from elsewhere and sends
-# `X-Forwarded-For: 127.0.0.1` stays remote.
+# A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a proxy runs on this computer too, and connects
+# from there for a visitor anywhere. Most say in a header for whom, so every address in such a header has to be this
+# computer's as well. Headers can only make a visitor less local: one who connects from elsewhere stays remote.
 #
-# What passes on no address can't be told from a local browser: raw TCP (`ssh -R`, `ngrok tcp`), and a proxy that isn't set to
-# send X-Forwarded-For, such as nginx with only `proxy_pass`.
+# What passes on nothing can't be told from a browser here: raw TCP (`ssh -R`, `ngrok tcp`, a port forwarded in a router),
+# and a proxy that isn't set to send X-Forwarded-For, such as nginx with only `proxy_pass`.
 
 namespace eval ::lyn::visitor {
-    # Headers in which proxies name the visitor's address, the ones of most use to say why first
-    variable address_headers {x-forwarded-for x-real-ip cf-connecting-ip true-client-ip x-client-ip x-cluster-client-ip fly-client-ip}
-
-    # Whether an address is this computer's: 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1
+    # Whether an address is this computer's: 127.0.0.0/8 or ::1, also as ::ffff:127.0.0.1. Only a whole address is one, not
+    # 127.1, 0177.0.0.1, 127.example.com or ::1%lo0
     proc is_loopback {address} {
         set a [string tolower [string trim $address " \t"]]
         if {$a eq "localhost"} { return 1 }
-        if {[regexp {^(?:0*:)*:?ffff:([0-9.]+)$} $a -> v4]} { set a $v4 }
-        if {[regexp {^127\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$} $a -> b c d]} {
-            foreach n [list $b $c $d] { if {[scan $n %d] > 255} { return 0 } }
-            return 1
-        }
-        return [regexp {^(?:::0*1|(?:0{1,4}:){7}0{0,3}1)$} $a]
+        if {![is_address $a]} { return 0 }
+        set ip [::lyn::ip::parse $a]
+        if {[lindex $ip 0] == 4} { return [expr {[lindex $ip 1] == 127}] }
+        if {[lrange $ip 1 5] ne {0 0 0 0 0}} { return 0 }
+        return [expr {[lrange $ip 6 8] eq {0 0 1} || ([lindex $ip 6] == 0xffff && [lindex $ip 7] >> 8 == 127)}]
     }
 
-    # The name in a Host header, in small letters, without its port or IPv6 brackets; "" when there is none
-    proc host_name {host} {
-        # (not a NUL, which Tcl 8.6 drops too)
-        set h [string tolower [string trim $host " \t"]]
-        if {[string index $h 0] eq "\["} {
-            set end [string first "\]" $h]
-            return [expr {$end <= 1 ? "" : [string range $h 1 [expr {$end - 1}]]}]
-        }
-        if {[llength [split $h :]] == 2} { set h [lindex [split $h :] 0] }
-        return $h
+    proc is_address {a} {
+        if {![regexp -nocase {^[0-9a-f:.]+$} $a] || [::lyn::ip::parse $a] eq ""} { return 0 }
+        # (010 is 8 to some programs and 10 to others)
+        return [expr {![regexp {(?:^|[:.])0[0-9]+(?:\.|$)} [expr {[string first . $a] < 0 ? "" : $a}]]}]
+    }
+
+    # The name or address in localhost:80, 127.0.0.1:80 or [::1]:80. What is anything more stays as it is, and is nobody's: a
+    # quote that the visitor left open can swallow what the proxy wrote after it
+    proc bare {text} {
+        set text [string tolower [string trim $text " \t"]]
+        regexp {^"(.*)"$} $text -> text
+        if {[regexp {^(?:\[([^\[\]]+)\]|([^:\[\]]+))(?::[0-9]+)?$} $text -> v6 name]} { return $v6$name }
+        return $text
     }
 
     # Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port
     proc is_local_host {host} {
-        set name [host_name $host]
-        return [expr {$name ne "" && ($name eq "localhost" || [string match "*.localhost" $name] || [is_loopback $name])}]
+        set name [bare $host]
+        return [expr {[regexp {^[a-z0-9._-]+\.localhost$} $name] || [is_loopback $name]}]
     }
 
-    # Whether a Host header is an address and no name
-    proc is_address {name} {
-        return [expr {[regexp {^[0-9]{1,3}(?:\.[0-9]{1,3}){3}$} $name] || ([string first : $name] >= 0 && [regexp {^[0-9a-f:.]+$} $name])}]
-    }
-
-    # {name value …} as they were sent: twice the same name is twice in it, which the request's `headers` can't tell
-    proc sent {req} { return [expr {[dict exists $req sentHeaders] ? [dict get $req sentHeaders] : [dict get $req headers]}] }
-
-    # A name as servers and programs behind a proxy may read it: X_Forwarded_For and X.Forwarded.For are X-Forwarded-For
-    proc _name {name} { return [regsub -all {[^a-z0-9]} [string tolower $name] -] }
-
-    # Addresses, maybe with a port. Anything else ("unknown", "_hidden") counts as remote. The rightmost remote one, or "":
-    # the last proxy knows best who it connected for
-    proc _remote_hop {hops} {
-        set found ""
-        foreach hop $hops {
-            set hop [string trim $hop " \t\""]
-            if {$hop eq ""} { continue }
-            # The address alone, 192.0.2.1:4711 or [2001:db8::1]:4711. Anything more isn't an address: a quote the visitor left
-            # open can swallow what the proxy added after it
-            set address $hop
-            if {[regexp {^(?:\[([^\[\]]+)\]|([^:\[\]]+))(?::[0-9]+)?$} $hop -> v6 v4]} { set address $v6$v4 }
-            if {![is_loopback $address]} { set found $hop }
-        }
-        return $found
-    }
-
-    # The header that says the request was made for someone elsewhere, as "Name: value", or ""
-    proc remote_header {headers} {
-        variable address_headers
-        set host ""
-        foreach {name value} $headers { if {[string tolower $name] eq "host" && $host eq ""} { set host [host_name $value] } }
-        set found [dict create]
-        foreach {name value} $headers {
-            set value [string trim $value " \t"]
-            set key [_name $name]
-            if {$value eq ""} { continue }
-            # No header has such a name
-            if {[regexp {\s} $name]} { dict set found folded "[::lyn::util::trim $name]: $value"; continue }
-            # An address header with something in front of its name is one, too: two lines that a server made one
-            if {[regexp "^.*?([join $address_headers |])\$" $key -> which]} {
-                if {[_remote_hop [split $value ,]] ne ""} { dict set found $which $value }
-            } elseif {$key eq "forwarded"} {
-                set hops [list]
-                foreach {_ hop} [regexp -all -inline -nocase {(?:^|[;,])\s*for\s*=\s*("[^"]*"|[^;,\s]*)} $value] { lappend hops $hop }
-                if {[_remote_hop $hops] ne ""} { dict set found forwarded $value }
-            } elseif {$key eq "x-forwarded-host"} {
-                # A tunnel that asks for localhost here tells the name the visitor used
-                foreach n [split $value ,] {
-                    set n [string trim $n " \t\""]
-                    if {$n ne "" && ![is_local_host $n] && [host_name $n] ne $host} { dict set found $key $value }
-                }
-            }
-        }
-        foreach key [concat $address_headers [list forwarded x-forwarded-host folded]] {
-            if {![dict exists $found $key]} { continue }
-            set value [string range [dict get $found $key] 0 99]
-            if {$key eq "folded"} { return $value }
-            return "[join [_capitals [split $key -]] -]: $value"
-        }
-        return ""
-    }
-
-    proc _capitals {words} {
+    # The parts of a list with commas, each without its port; an empty one says nothing
+    proc _parts {value} {
         set out [list]
-        foreach w $words { lappend out [string toupper $w 0 0] }
+        foreach part [split $value ,] { if {[string trim $part " \t\""] ne ""} { lappend out [bare $part] } }
         return $out
     }
 
-    # The address that connected. `remoteAddr` is another one behind a proxy that the app trusts: whoever may send that header
-    # would choose where they come from
-    proc peer {req} { return [expr {[dict exists $req peerAddr] ? [dict get $req peerAddr] : [dict get $req remoteAddr]}] }
-
-    proc is_local {req} {
-        return [expr {[is_loopback [peer $req]] && [remote_header [sent $req]] eq ""}]
+    # Why this request isn't the developer's at this computer, or "". It starts from the address that connected (peerAddr),
+    # never from the one that trusted_proxies_mw takes from a header, and reads the headers as they were sent, each of them
+    proc elsewhere {req} {
+        set peer [expr {[dict exists $req peerAddr] ? [dict get $req peerAddr] : ""}]
+        if {![is_loopback $peer]} { return "This request comes from another computer ([expr {$peer eq "" ? "address unknown" : $peer}])" }
+        set remote ""; set told 0; set passed ""
+        foreach {name value} [dict get $req sentHeaders] {
+            set value [string trim $value " \t"]
+            if {$value eq ""} { continue }
+            # No header has a name with a space in it: that is two lines, which a proxy and a server read differently
+            if {[regexp {\s} $name]} { set remote [string range "[string trim $name]: $value" 0 119]; continue }
+            # X_Forwarded_For and X.Forwarded.For are X-Forwarded-For to many servers
+            set key [regsub -all {[^a-z0-9]} [string tolower $name] -]
+            set addresses [list]; set names [list]
+            if {$key eq "forwarded"} {
+                foreach pair [split [string map {; ,} $value] ,] {
+                    if {[regexp -nocase {^\s*for\s*=(.*)$} $pair -> hop]} { lappend addresses {*}[_parts $hop] }
+                    if {[regexp -nocase {^\s*host\s*=(.*)$} $pair -> asked]} { lappend names {*}[_parts $asked] }
+                }
+            } elseif {[regexp {(?:forwarded-for|real-ip|connecting-ip|client-ip)$} $key]} {
+                # X-Real-IP, CF-Connecting-IP, True-Client-IP, X-Client-IP, X-Cluster-Client-IP, Fly-Client-IP, X-Original-Forwarded-For …
+                set addresses [_parts $value]
+            } elseif {$key eq "x-forwarded-host"} {
+                # A tunnel that asks for localhost says here which name the visitor used
+                set names [_parts $value]
+            } elseif {$key ne "via" && ![string match x-forwarded-* $key]} { continue }
+            set shown [string range "$name: $value" 0 119]
+            if {$passed eq ""} { set passed $shown }
+            foreach a $addresses { if {[is_loopback $a]} { set told 1 } else { set remote $shown } }
+            foreach n $names { if {![is_local_host $n] && $n ne [bare [dict get $req host]]} { set remote $shown } }
+        }
+        if {$remote ne ""} { return "This request came through a proxy or tunnel for a visitor elsewhere ($remote). Open it at localhost, on the port that `lynt serve` shows" }
+        if {$passed ne "" && !$told} { return "This request came through a proxy that doesn't say for whom ($passed). Let it send X-Forwarded-For" }
+        return ""
     }
+
+    proc is_local {req} { return [expr {[elsewhere $req] eq ""}] }
 
     # Whether the request asks for a name of this computer. Every browser and tunnel sends Host: without one it is a local program's
-    proc asks_for_this_computer {req} {
-        set host [string trim [::lyn::http::header $req Host ""] " \t"]
-        return [expr {$host eq "" || [is_local_host $host]}]
-    }
+    proc asks_for_this_computer {req} { return [is_local_host [dict get $req host]] }
 
-    # For a refusal: why the visitor isn't this computer, or ""
-    proc reason {req} {
-        set header [remote_header [sent $req]]
-        if {$header eq "" && [is_loopback [peer $req]]} { return "" }
-        set how [expr {$header eq "" ? "comes from another computer ([peer $req])" : "is from another computer, or came through a proxy or tunnel ($header)"}]
-        return "This request $how: open it at localhost, on the port `lynt serve` shows"
-    }
-
-    # Whether a tool for the developer answers to a Host: this computer's names, any address, and the names that were allowed.
-    # A page of another site can point its own name here. "" when it does, else the name
+    # The name in a Host that a tool for the developer doesn't answer to, or "". It answers to this computer's names, to any
+    # address, and to the names that were allowed: a page of another site can point its own name here
     proc unknown_host {host allowed} {
-        set name [host_name $host]
-        if {$name eq "localhost" || [string match "*.localhost" $name] || [is_address $name]} { return "" }
-        foreach a $allowed { if {$name ne "" && [host_name $a] eq $name} { return "" } }
+        set name [bare $host]
+        if {[is_local_host $name] || [is_address $name] || ($name ne "" && $name in [bare_names $allowed])} { return "" }
         return [expr {$name eq "" ? "(none)" : $name}]
     }
 
@@ -161,6 +116,11 @@ namespace eval ::lyn::visitor {
     proc names {setting} {
         set out [list]
         foreach n [split $setting ,] { if {[::lyn::util::trim $n] ne ""} { lappend out [::lyn::util::trim $n] } }
+        return $out
+    }
+    proc bare_names {hosts} {
+        set out [list]
+        foreach h $hosts { lappend out [bare $h] }
         return $out
     }
 }

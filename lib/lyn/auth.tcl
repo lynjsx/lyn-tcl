@@ -426,6 +426,8 @@ namespace eval ::lyn::auth {
         set clean [strip_password $userDict]
         ::lyn::session::regenerate $req
         ::lyn::session::forget $impersonate_key
+        # (an account that signs in itself doesn't keep what the console gave without a password)
+        if {[lindex [::lyn::session::get _lyn_admin ""] 0] eq "quick"} { ::lyn::session::forget _lyn_admin }
         ::lyn::session::put $session_user_key $clean
     }
 

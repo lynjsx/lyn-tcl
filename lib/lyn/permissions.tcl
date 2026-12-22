@@ -25,9 +25,10 @@ namespace eval ::lyn::permissions {
         return [expr {[lsearch -exact [::lyn::db::tables] _lyn_roles] >= 0 && [lsearch -exact [::lyn::db::tables] _lyn_group_members] >= 0}]
     }
 
+    # Whether pages tell the browser what the visitor may do. A database that can't be read doesn't stop a page that needs none
     proc is_active {} {
         variable active; variable defined_objects; variable has_override; variable mem_roles
-        return [expr {$active || $has_override || [dict size $defined_objects] > 0 || [dict size $mem_roles] > 0 || [has_tables]}]
+        return [expr {$active || $has_override || [dict size $defined_objects] > 0 || [dict size $mem_roles] > 0 || (![catch {has_tables} there] && $there)}]
     }
 
     proc grant {permsList} {

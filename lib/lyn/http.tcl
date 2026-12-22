@@ -241,7 +241,8 @@ namespace eval ::lyn::http {
         return [list $fields $files]
     }
 
-    proc request_new {method uri {headers {}} {body ""} {remoteAddr "127.0.0.1"}} {
+    # remoteAddr: the address that connected. A request without one is nobody's at this computer
+    proc request_new {method uri {headers {}} {body ""} {remoteAddr ""}} {
         set meth [string toupper [::lyn::util::trim $method]]
         set qIdx [string first "?" $uri]
         if {$qIdx >= 0} {

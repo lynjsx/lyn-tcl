@@ -189,7 +189,11 @@ only while all of this holds:
 - `APP_ENV` isn't `production`;
 - no `guard`, `ability`, `authenticate` or `LYN_ADMIN_PASSWORD…` says who may come in;
 - the address in the browser is `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`;
-- the request comes from this computer. Tunnels and proxies that say who they connect for don't count as this computer.
+- the request comes from [this computer](security.md#your-development-server). Tunnels and proxies that say who they connect for don't count as
+  this computer.
+
+The session of such a sign-in works only there too, on the app's own pages as well, and ends as soon as one of these no longer holds for the
+app, or the account changes.
 
 ### Which names it answers to
 

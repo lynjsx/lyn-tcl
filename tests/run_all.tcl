@@ -50,8 +50,9 @@ namespace eval ::lyntest {
         variable passed
         variable failed
         variable failures
-        set rc [catch {uplevel 1 $body} err opts]
-        if {$rc == 0} {
+        # With variables of its own: none that an earlier test left is there, or is an array where this one wants a text
+        set rc [catch {apply [list {} $body ::lyntest]} err opts]
+        if {$rc in {0 2}} {
             incr passed
             puts "  \[PASS\] $name"
         } else {
@@ -139,6 +140,15 @@ proc Home {} {
         set stand_ins ""
     }
 
+    # Whether a server answers on this port. On Linux a connection to a free port can get that same port as its own and meet
+    # itself: then nobody listens there yet
+    proc listening {port} {
+        if {[catch {socket 127.0.0.1 $port} chan]} { return 0 }
+        set own [lindex [fconfigure $chan -sockname] 2]
+        close $chan
+        return [expr {$own != $port}]
+    }
+
     # Runs a script while `lynt serve` serves a project in another process; `url` is its address in the script
     proc with_server {dir script {lynt ""} {options --no-hot}} {
         if {$lynt eq ""} { set lynt [file join [::lyn::root_dir] bin lynt] }
@@ -147,7 +157,7 @@ proc Home {} {
         close $probe
         set server [open "|[list [info nameofexecutable] $lynt serve $dir --port=$port {*}$options] 2>@1" r]
         set rc [catch {
-            for {set i 0} {[catch {close [socket 127.0.0.1 $port]}]} {incr i} {
+            for {set i 0} {![listening $port]} {incr i} {
                 if {$i > 300} { error "The server doesn't start" }
                 after 20
             }

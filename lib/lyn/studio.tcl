@@ -65,12 +65,12 @@ namespace eval ::lyn::studio {
     proc refuse_request {st req} {
         if {[::lyn::env::is_production]} { return [_headers [_no "Lyn Studio is off in production (H-01)" 403]] }
         set guard [dict get $st guard]
-        set host [::lyn::http::header $req Host ""]
+        set host [dict get $req host]
         set allowed [concat [dict get $st allowedHosts] [::lyn::visitor::names [::lyn::env::get LYN_STUDIO_HOSTS ""]]]
-        # Every browser sends Host. With a guard, its own rules count, unless there is a list of names
-        if {[string trim $host " \t"] ne "" && ($guard eq "" || [llength $allowed])} {
+        # With a guard, its own rules count, unless there is a list of names
+        if {$guard eq "" || [llength $allowed]} {
             set name [::lyn::visitor::unknown_host $host $allowed]
-            if {$name eq "" && $guard ne "" && [::lyn::visitor::host_name $host] ni [_names $allowed]} { set name [::lyn::visitor::host_name $host] }
+            if {$name eq "" && $guard ne "" && [::lyn::visitor::bare $host] ni [::lyn::visitor::bare_names $allowed]} { set name [::lyn::visitor::bare $host] }
             if {$name ne ""} {
                 return [_headers [_no "Lyn Studio doesn't answer to the host name '$name': only to localhost, *.localhost, IP addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this name, add LYN_STUDIO_HOSTS=$name to .env (or give allowedHosts to ::lyn::app::enable_studio)." 403]]
             }
@@ -82,15 +82,9 @@ namespace eval ::lyn::studio {
             if {[catch {uplevel #0 [list {*}$guard $req]} yes] || $yes ni {1 true}} { return [_headers [_no "Forbidden" 403]] }
             return ""
         }
-        set why [::lyn::visitor::reason $req]
+        set why [::lyn::visitor::elsewhere $req]
         if {$why ne ""} { return [_headers [_no "Lyn Studio is for this computer only. $why. To let others in, give a guard to ::lyn::app::enable_studio." 403]] }
         return ""
-    }
-
-    proc _names {hosts} {
-        set out [list]
-        foreach h $hosts { lappend out [::lyn::visitor::host_name $h] }
-        return $out
     }
 
     # What each kind of action asks for on top of that

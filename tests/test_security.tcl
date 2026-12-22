@@ -90,6 +90,12 @@ namespace eval ::lyntest {
         assert_true {![::lyn::html::is_safe_redirect "//evil.com"]}
         assert_true {![::lyn::html::is_safe_redirect "https://evil.com/phish"]}
         assert_throws {::lyn::http::response_redirect "https://evil.com" 302 0} "redirect"
+        # Browsers take tabs and line ends out of an address, and read \ as /: each of these is //evil.example for them
+        foreach to [list "/\t/evil.example" "/\n/evil.example" "/\r/evil.example" "/\r\n/evil.example" "/\\evil.example" "/\t\\evil.example" "\t//evil.example" "\\\\evil.example" \
+            " //evil.example" "\x00//evil.example" "/ok\\..\\evil" "" "evil.example" "javascript:alert(1)"] {
+            assert_true {![::lyn::html::is_safe_redirect $to]} [::lyn::html::url_encode $to]
+            assert_throws {::lyn::http::response_redirect $to} "redirect"
+        }
 
         set tmpd [make_temp_dir static_sec]
         set pub [file join $tmpd public]

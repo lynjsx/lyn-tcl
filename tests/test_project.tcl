@@ -356,13 +356,14 @@ namespace eval ::lyntest {
         if {![file writable $home/app]} {
             assert_contains [_lynt_ok check $home/app] "0 errors"
             foreach given {{make Panel} {make:model Pet} {make:migration later} {ui:add Badge} {make:crud Note}} {
-                assert_true {[regexp {Can't (?:write|make)} [_lynt_no [lindex $given 0] [lindex $given 1] $home/app]]} $given
+                set text [_lynt_no [lindex $given 0] [lindex $given 1] $home/app]
+                assert_true {[regexp {Can't (?:write|make|read)} $text]} "$given: $text"
             }
             # The page can't be written: its migration doesn't stay either
-            file attributes $home/app/database/migrations -permissions 00755
+            foreach d {database database/migrations} { file attributes $home/app/$d -permissions 00755 }
             assert_contains [_lynt_no make:crud Note $home/app] "Can't write"
             assert_eq [glob -nocomplain -directory $home/app/database/migrations *.sql] ""
-            file attributes $home/app/database/migrations -permissions 00555
+            foreach d {database database/migrations} { file attributes $home/app/$d -permissions 00555 }
             clean_slate
             ::lyn::db::reset
             set app [::lyn::app::new [dict create project [::lyn::project::new $home/app] studioEnabled 1]]
@@ -422,6 +423,7 @@ namespace eval ::lyntest {
         foreach {options production want} {
             {} 0 {hot 1 studio 1 admin 1}  {no-hot 1} 0 {hot 0 studio 1 admin 1}  {} 1 {hot 0 studio 0 admin 0}  {admin 1} 1 {hot 0 studio 0 admin 1}
         } {
+            variable said
             clean_slate
             ::lyn::db::reset
             file delete $dir/.env

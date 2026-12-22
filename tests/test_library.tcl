@@ -242,6 +242,34 @@ namespace eval ::lyntest {
         dict for {k v} [::lyn::json::jval [lindex $rows 0]] { _same [string toupper "$k[::lyn::json::jval $v]"] $tea$tea }
     }
 
+    test_case "Profiler: the value of a secret column is hidden wherever its ? stands" {
+        clean_slate
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::db::execute {CREATE TABLE users (id INTEGER, name TEXT, password TEXT)}
+        foreach {sql hidden} {
+            {INSERT INTO users (id, name, password) VALUES (?, ?, ?)} {2}
+            {INSERT INTO users (id, name, password) VALUES (1, ?, ?)} {1}
+            {INSERT INTO users (id, password, name) VALUES (NULL, ?, ?)} {0}
+            {insert into users(password,name) values (lower(?), 'a, b (?)'), ('x', ?)} {0}
+            {INSERT INTO users VALUES (1, ?, ?)} {1}
+            {REPLACE INTO main."users" ("id", [name], `password`) VALUES (coalesce(?, 1), 'x', trim(?, ' ')) ON CONFLICT DO UPDATE SET name = ?} {1}
+            {INSERT INTO nowhere VALUES (?, ?)} {}
+            {UPDATE users SET name = ?, password = ? WHERE id = ?} {1}
+            {UPDATE users SET password = lower(trim(?)), name = ?} {0}
+            {SELECT * FROM users WHERE password IN (?, ?) AND name LIKE ?} {0 1}
+            {SELECT * FROM users WHERE "password" = ? /* what? */ AND id > ?} {0}
+            {SELECT ?, "a?b"} {}
+        } {
+            set values [list]
+            for {set i 0} {$i < [regexp -all {\?} [regsub -all {'[^']*'|"[^"]*"|/\*.*?\*/} $sql ""]]} {incr i} { lappend values "value $i" }
+            set got [::lyn::json::unwrap [::lyn::redact::bindings $sql $values]]
+            assert_eq [llength $got] [llength $values] $sql
+            set masked [list]
+            for {set i 0} {$i < [llength $got]} {incr i} { if {[lindex $got $i] ne "value $i"} { lappend masked $i } }
+            assert_eq $masked $hidden $sql
+        }
+    }
+
     test_case "Database: a transaction inside another one, and work for after it" {
         clean_slate
         ::lyn::db::reset

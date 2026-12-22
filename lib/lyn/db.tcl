@@ -99,7 +99,7 @@ namespace eval ::lyn::db {
         }
         set cmd "::lyn::db::_conn_${name}"
         catch {$cmd close}
-        sqlite3 $cmd $path
+        sqlite3 $cmd [_native_path $path]
         $cmd timeout 5000
         if {$path ne ":memory:"} {
             catch {$cmd eval {PRAGMA journal_mode=WAL;}}
@@ -164,6 +164,16 @@ namespace eval ::lyn::db {
         if {![regexp $::lyn::util::beyond $text]} { return $text }
         set _lyn_bytes [::lyn::util::utf8 $text]
         return [$cmd onecolumn {SELECT CAST(@_lyn_bytes AS TEXT)}]
+    }
+
+    # A path as SQLite needs it, in the bytes that Tcl's own `file` and `open` use. For an emoji in it Tcl 8.6 gives others
+    proc _native_path {path} {
+        if {![regexp $::lyn::util::beyond $path]} { return $path }
+        sqlite3 ::lyn::db::_path_text :memory:
+        set _lyn_bytes [encoding convertto [encoding system] $path]
+        set path [::lyn::db::_path_text onecolumn {SELECT CAST(@_lyn_bytes AS TEXT)}]
+        ::lyn::db::_path_text close
+        return $path
     }
 
     # A value or a name that comes out of SQLite, as text of Tcl's own. SQLite hands Tcl the bytes of an emoji as they are, and

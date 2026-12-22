@@ -26,7 +26,7 @@
 | Mail | No line breaks in addresses and subjects; certificates are checked |
 | Redirects | Stay on the site, unless you say otherwise |
 | Errors | In production the visitor reads "Internal Server Error" |
-| Studio, hot reloading | For you at this computer, never in production |
+| Studio, hot reloading | For [this computer](#your-development-server), never in production |
 | Admin console | In production always with a sign-in; ten tries a minute, new session at each one, out at once when the account changes |
 
 ## Headers
@@ -71,12 +71,33 @@ HTTPS was used (`X-Forwarded-Proto`). Without it every visitor has the proxy's a
 The proxy has to send them: nginx needs `proxy_set_header Host $host;` and
 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, Apache `ProxyPreserveHost On`; Caddy does it by itself.
 
-## Development servers
+## Your development server
 
-Studio, hot reloading, and the admin console without a password are for you at this computer. They refuse whoever connects from elsewhere, and
-what a tunnel or proxy passes on for somebody else. They can't refuse what doesn't say so: `ssh -R`, `ngrok tcp`, a port that a router
-forwards, or nginx with only `proxy_pass`. Don't put these in front of a development server that others can reach.
-[Studio](studio.md#who-gets-in) and the [admin console](admin.md#tunnels-and-proxies) say what to do instead.
+Studio, hot reloading, the Admin Console while nothing says who may come in, and its [sign-in with one click](admin.md#signing-in-with-one-click)
+answer only you, at this computer:
+
+- The connection comes from this computer. `trusted_proxies_mw` has no say in that.
+- No header names a visitor elsewhere. Lyn reads `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
+  `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` and `X-Forwarded-Host`, which tunnels such as ngrok and cloudflared send. The refusal
+  names the one it found.
+
+A `guard` of your own on Studio or the console decides alone, so check there who may come in.
+
+**What Lyn can't detect:** whatever passes on no address looks like your own browser, and opens these tools to its visitors. Never put one of
+these in front of a development server that others can reach:
+
+- A forwarded TCP port: `ssh -R`, `ngrok tcp`, a port that your router forwards to a program on this computer.
+- A proxy that isn't set to say who it connects for, such as nginx with only `proxy_pass`.
+
+A proxy on your own computer has to send the visitor's address and keep the Host. nginx needs these lines; Apache needs
+`ProxyPreserveHost On`; Caddy does both by itself:
+
+```text
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+A proxy that sends `Via` or `X-Forwarded-Proto` and no address is refused.
 
 ## Requests to other servers
 

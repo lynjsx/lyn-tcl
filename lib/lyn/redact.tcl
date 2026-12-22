@@ -148,25 +148,46 @@ namespace eval ::lyn::redact {
 
     # Which column each ? of a statement goes to, "" when nobody can tell
     proc _columns {sql} {
-        regsub -all {'(?:[^']|'')*'} $sql '' plain
+        # Texts and comments may have anything in them
+        regsub -all {'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/} $sql '' plain
         set inserted [list]
         set values -1
-        if {[regexp -nocase {^\s*(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+\S+\s*\(([^)]*)\)\s*VALUES} $plain all list]} {
-            foreach c [split $list ,] { lappend inserted [string trim $c " \t\r\n\"`\[\]"] }
+        set name {(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[^\s("`\[.]+)}
+        if {[regexp -nocase "^\\s*(?:INSERT|REPLACE)\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:$name\\s*\\.\\s*)?($name)\\s*(?:\\(((?:$name|\[\\s,\])*)\\)\\s*)?VALUES" $plain all table list]} {
             set values [string length $all]
+            foreach c [regexp -all -inline -- $name [string map {, " "} $list]] { lappend inserted [string trim $c "\"`\[\]"] }
+            # Without a list of them: all that the table has
+            if {$list eq "" && ![catch {::lyn::db::columns [string trim $table "\"`\[\]"]} columns]} {
+                foreach c $columns { lappend inserted [dict get $c name] }
+            }
+            if {[regexp -nocase -indices -start $values {\m(?:ON\s+CONFLICT|RETURNING)\M} $plain after]} { set rest [lindex $after 0] } else { set rest [string length $plain] }
         }
         set out [list]
-        set at -1
-        while {[set at [string first ? $plain [expr {$at + 1}]]] >= 0} {
-            set before [string range $plain 0 [expr {$at - 1}]]
-            set column ""
-            if {$values >= 0 && ![regexp -nocase {\m(?:ON\s+CONFLICT|RETURNING)\M} [string range $before $values end]]} {
-                set row [string range $before [string last ( $before] end]
-                set column [lindex $inserted [expr {[llength [split $row ?]] - 1}]]
-            } else {
-                regexp -nocase {([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(?:=|<>|!=|<=|>=|<|>|\mLIKE|\mIN\s*\((?:\s*\?\s*,)*)\s*$} [string range $before end-79 end] -> column
+        set at [expr {max(0, $values)}]
+        set depth 0; set place 0
+        while {[regexp -indices -start $at {"[^"]*"|[?(),]} $plain m]} {
+            set from [lindex $m 0]
+            set at [expr {[lindex $m 1] + 1}]
+            switch -- [string index $plain $from] {
+                ( { if {[incr depth] == 1} { set place 0 } }
+                ) { incr depth -1 }
+                , { if {$depth == 1} { incr place } }
+                ? {
+                    set column ""
+                    if {$values >= 0 && $from < $rest} {
+                        # (1, ?, lower(?)): the third value is the third column's, whatever the others are
+                        set column [lindex $inserted $place]
+                    } elseif {$depth > 0 && [llength $out] && [regexp {^\s*,\s*$} [string range $plain $last $from-1]]} {
+                        # The next one of the same list: IN (?, ?), max(?, ?)
+                        set column [lindex $out end]
+                    } else {
+                        regexp -nocase {([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(?:=|<>|!=|<=|>=|<|>|\mLIKE|\mIN\s*\()\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\(\s*)*$} \
+                            [string range $plain [expr {max(0, $from - 160)}] [expr {$from - 1}]] -> column
+                    }
+                    lappend out $column
+                    set last $at
+                }
             }
-            lappend out $column
         }
         return $out
     }

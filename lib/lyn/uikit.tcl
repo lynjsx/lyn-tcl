@@ -258,7 +258,8 @@ namespace eval ::lyn::uikit {
     # What a page for a model or a table is made of: {singular plural table exists fields}. A table that is there is used as it is,
     # with its own name and columns
     proc plan {given fields} {
-        set tables [::lyn::db::tables]
+        # (SQLite writes beside a database that it only reads: in a folder that is closed it can't)
+        if {[catch {::lyn::db::tables} tables]} { ::lyn::throw_http 500 "Can't read the project's database: $tables" }
         set exists 1
         if {$given in $tables} {
             set table $given
