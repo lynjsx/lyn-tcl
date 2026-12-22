@@ -250,6 +250,11 @@ namespace eval ::lyn::server {
         }
         set hdrList [list]
         foreach hl [lrange $hdrLines 1 end] {
+            # The rest of the line before it, in an old way of writing: it could be the address that a proxy added
+            if {[regexp {^[ \t]+\S} $hl]} {
+                _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
+                return
+            }
             set col [string first ":" $hl]
             if {$col > 0} {
                 lappend hdrList [string trim [string range $hl 0 [expr {$col - 1}]]] \

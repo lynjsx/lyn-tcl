@@ -73,6 +73,7 @@ async function drive(page) {
   for (const page of spec.pages) out.push(await drive(page));
   process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })().catch((e) => {
-  process.stderr.write(String(e.stack || e));
+  // (what stopped a fetch is only in its cause)
+  process.stderr.write(String(e.stack || e) + (e.cause ? ` (${e.cause.code || e.cause})` : ''));
   process.exit(1);
 });

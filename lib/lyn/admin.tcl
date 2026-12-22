@@ -118,6 +118,7 @@ namespace eval ::lyn::admin {
             prefix $prefix \
             title $title \
             requireLogin $reqLogin \
+            ownAbility [dict exists $cfg ability] \
             guard $guard \
             studioUrl $studioUrl \
         ]
@@ -174,6 +175,33 @@ namespace eval ::lyn::admin {
         set u [::lyn::auth::user]
         if {$u eq ""} { return login }
         return [expr {[is_admin $u [dict get $adm ability]] ? "ok" : "forbidden"}]
+    }
+
+    # Why there is no sign-in without a password, or "": it is for the developer, until something else says who may come in
+    proc _quick_off {adm} {
+        if {[::lyn::env::is_production]} { return "this is production" }
+        if {$adm eq "" || [dict get $adm guard] ne "" || [dict get $adm ownAbility]} { return "a guard or an ability says who gets in" }
+        if {[::lyn::env::get LYN_ADMIN_PASSWORD ""] ne ""} { return "LYN_ADMIN_PASSWORD is set" }
+        return ""
+    }
+
+    # Why it doesn't work for this request, or "". A name in LYN_STUDIO_HOSTS isn't enough: it may be a tunnel's
+    proc _quick_refusal {adm req} {
+        set why [_quick_off $adm]
+        if {$why eq ""} { set why [::lyn::visitor::elsewhere $req] }
+        if {$why eq "" && ![::lyn::visitor::is_local_host [dict get $req host]]} { set why "it works only at localhost" }
+        return $why
+    }
+
+    # A session that began without a password works only where that sign-in does, on the app's own pages too, and it ends when
+    # that sign-in is switched off
+    proc check_quick_session {adm req} {
+        if {![::lyn::session::has _lyn_admin_quick]} { return }
+        if {[_quick_off $adm] ne ""} {
+            ::lyn::session::invalidate $req
+        } elseif {[_quick_refusal $adm $req] ne ""} {
+            set ::lyn::session::active_id ""
+        }
     }
 
     proc _why_forbidden {adm req} {
@@ -240,7 +268,7 @@ namespace eval ::lyn::admin {
             }
             switch -- $action {
                 login { return [_wrap_resp [_api_login $adm $req]] }
-                dev-login { return [_wrap_resp [_api_dev_login $req]] }
+                dev-login { return [_wrap_resp [_api_dev_login $adm $req]] }
                 logout {
                     ::lyn::auth::logout $req
                     return [_wrap_resp [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 1]]]]
@@ -313,7 +341,7 @@ namespace eval ::lyn::admin {
         set prefEsc [::lyn::html::escape [dict get $adm prefix]]
         set studioLink [expr {[dict get $adm studioUrl] ne "" ? "<a href=\"[::lyn::html::escape [dict get $adm studioUrl]]\">Lyn Studio</a>" : ""}]
         set devHtml ""
-        if {![::lyn::env::is_production] && [::lyn::http::not_this_computer $req] eq ""} {
+        if {[_quick_refusal $adm $req] eq ""} {
             set accs [::lyn::auth::impersonatable_accounts 10]
             if {[llength $accs] > 0} {
                 set rows ""
@@ -374,10 +402,9 @@ namespace eval ::lyn::admin {
         ] $tpl]
     }
 
-    proc _api_dev_login {req} {
-        if {[::lyn::env::is_production] || [::lyn::http::not_this_computer $req] ne ""} {
-            return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Dev login disabled"]] 403]
-        }
+    proc _api_dev_login {adm req} {
+        set why [_quick_refusal $adm $req]
+        if {$why ne ""} { return [_no "There is no sign-in without a password: $why" 403] }
         set b [::lyn::http::json_body $req]
         set id [::lyn::json::jget_str $b id ""]
         if {$id eq ""} { set id [::lyn::json::jget_str $b email ""] }
@@ -386,6 +413,7 @@ namespace eval ::lyn::admin {
         if {$u eq ""} {
             return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Account not found"]] 404]
         }
+        ::lyn::session::put _lyn_admin_quick 1
         return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 1] user [::lyn::json::from_dict $u {id}]]]
     }
 

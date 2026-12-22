@@ -187,9 +187,10 @@ namespace eval ::lyn::app {
         set startMs [clock milliseconds]
         if {[::lyn::mesh::is_node]} { return [::lyn::mesh::serve_node $req] }
         ::lyn::session::start $req
+        set app [get $appId]
+        ::lyn::admin::check_quick_session [dict get $app admin] $req
         ::lyn::auth::authenticate_from_request $req
 
-        set app [get $appId]
         set path [dict get $req path]
 
         # 1. Pre-middleware dev intercepts on raw socket peer IP (H-01)

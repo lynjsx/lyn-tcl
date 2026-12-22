@@ -134,15 +134,24 @@ proc Home {} {
         set stand_ins ""
     }
 
+    # Whether a server answers on this port. On Linux a connection to a free port can get that same port as its own and meet
+    # itself: then nobody listens there yet
+    proc listening {port} {
+        if {[catch {socket 127.0.0.1 $port} chan]} { return 0 }
+        set own [lindex [fconfigure $chan -sockname] 2]
+        close $chan
+        return [expr {$own != $port}]
+    }
+
     # Runs a script while `lynt serve` serves a project in another process; `url` is its address in the script
-    proc with_server {dir script {lynt ""}} {
+    proc with_server {dir script {lynt ""} {options --no-hot}} {
         if {$lynt eq ""} { set lynt [file join [::lyn::root_dir] bin lynt] }
         set probe [socket -server {apply {{args} {}}} -myaddr 127.0.0.1 0]
         set port [lindex [fconfigure $probe -sockname] 2]
         close $probe
-        set server [open "|[list [info nameofexecutable] $lynt serve $dir --port=$port --no-hot] 2>@1" r]
+        set server [open "|[list [info nameofexecutable] $lynt serve $dir --port=$port {*}$options] 2>@1" r]
         set rc [catch {
-            for {set i 0} {[catch {close [socket 127.0.0.1 $port]}]} {incr i} {
+            for {set i 0} {![listening $port]} {incr i} {
                 if {$i > 300} { error "The server doesn't start" }
                 after 20
             }
@@ -197,6 +206,7 @@ set _suites {
     test_batteries.tcl
     test_requests.tcl
     test_guards.tcl
+    test_visitor.tcl
     test_services.tcl
     test_consoles.tcl
     test_studio_graph.tcl

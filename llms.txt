@@ -1,6 +1,6 @@
-# Lyn Tcl (.lynt · v0.2.0)
+# Lyn Tcl (.lynt · v0.2.1)
 
-> Version: v0.2.0 · Repository: https://github.com/lynjsx/lyn-tcl
+> Version: v0.2.1 · Repository: https://github.com/lynjsx/lyn-tcl
 > Full-stack web framework for Tcl 8.5 and 8.6. A `.lynt` file holds Tcl procs; one with a capital name that returns markup, `return (<p>…</p>)`, is a component. The Tcl lines run on the server. Between `{` and `}` in markup, in handlers and in `fn` stands JavaScript, with `$name` for the variables of the proc. The server renders HTML; the parts that follow state are compiled to JavaScript. A handler that calls a proc with `# @Server` calls it on the server (`POST /_lyn/rpc`), without `await`.
 
 ## Commands

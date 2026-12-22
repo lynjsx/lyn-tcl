@@ -113,7 +113,7 @@ Keys of a field: `name`, `label`, `input`, `type`, `default`, `required`, `place
 | --- | --- |
 | `guard` | Whoever your command accepts: it gets the request and gives 1 or 0 |
 | `requireLogin 1` | Who is signed in and passes the gate or has the permission in `ability` (`admin`, if you don't name one), or has the permission `*`. Without a gate of that name, also accounts with the role `admin` |
-| `requireLogin 0` | Whoever sits at this computer. In production that is an error |
+| `requireLogin 0` | Whoever sits at [this computer](security.md#your-development-server). In production that is an error |
 
 Other settings: `title`, `prefix` (`/_lyn/admin`).
 
@@ -128,6 +128,18 @@ APP_ENV=production LYN_ADMIN_USER=boss LYN_ADMIN_PASSWORD='at least ten characte
 
 The name is `admin` when none is set. The account may use every item and is nobody on the app's own pages. Another name or
 password ends its sessions. A `guard` goes before it.
+
+### The quick sign-in
+
+In development the sign-in page lists accounts of the app, to sign in with a click and without a password. That is for you alone:
+
+- It works only at [this computer](security.md#your-development-server), and at `localhost`, a name that ends in `.localhost`, `127.0.0.1` or
+  `[::1]`. A name in `LYN_STUDIO_HOSTS` isn't enough.
+- It is off once `LYN_ADMIN_PASSWORD` is set, or `enable_admin` has a `guard` or an `ability`.
+- Its session works only there too, on the app's own pages as well, and ends when the quick sign-in is switched off.
+
+To show somebody the console through a tunnel, use one that sends the visitor's address (ngrok, cloudflared), `requireLogin 1` and
+`LYN_ADMIN_PASSWORD`.
 
 ## Roles and permissions
 

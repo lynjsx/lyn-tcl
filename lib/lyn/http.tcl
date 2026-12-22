@@ -160,40 +160,15 @@ namespace eval ::lyn::http {
     variable max_multipart_parts 64            ;# H-06 part cap
     variable forwarded_https 0                 ;# a trusted proxy says that the visitor came over HTTPS
 
-    proc host_only {rawHost} {
-        set h [string trim $rawHost]
-        if {$h eq "" || [::lyn::html::has_ctrl $h]} { return "" }
-        if {[regexp {^\[([0-9a-fA-F:]+)\](?::[0-9]+)?$} $h -> ip6]} {
-            return [string tolower $ip6]
-        }
-        set colon [string last ":" $h]
-        if {$colon > 0} {
-            set port [string range $h [expr {$colon + 1}] end]
-            if {[string is integer -strict $port]} {
-                set h [string range $h 0 [expr {$colon - 1}]]
-            }
-        }
-        return [string tolower $h]
-    }
-
-    proc is_loopback_ip {ip} {
-        set bare [string tolower [string trim $ip]]
-        if {$bare in {127.0.0.1 ::1 ::ffff:127.0.0.1 localhost}} { return 1 }
-        if {[string match "127.*" $bare]} { return 1 }
-        return 0
-    }
-
     # Why a tool for this computer only (Studio, the admin console without a login) doesn't answer, or "".
     # The connection alone doesn't tell: a proxy on this computer passes on visitors from anywhere, and a
     # page of another site can point its own host name here.
     proc not_this_computer {req {allowedHosts {}}} {
-        if {![is_loopback_ip [dict get $req remoteAddr]]} { return "it only answers this computer (H-01)" }
-        foreach h {x-forwarded-for x-forwarded-host x-forwarded-proto x-real-ip forwarded via} {
-            if {[header $req $h ""] ne ""} { return "this request came through a proxy" }
-        }
-        set host [host_only [dict get $req host]]
+        set why [::lyn::visitor::elsewhere $req]
+        if {$why ne ""} { return "it only answers this computer, and $why" }
+        set host [::lyn::visitor::bare [dict get $req host]]
         foreach h [split [::lyn::env::get LYN_STUDIO_HOSTS ""] ","] { lappend allowedHosts [string tolower [string trim $h]] }
-        if {$host eq "localhost" || [string match "*.localhost" $host] || [regexp {^(?:[0-9]+\.[0-9.]+|[0-9a-f]*:[0-9a-f:.]+)$} $host] || ($host ne "" && $host in $allowedHosts)} { return "" }
+        if {[::lyn::visitor::is_local_host $host] || [::lyn::visitor::is_address $host] || ($host ne "" && $host in $allowedHosts)} { return "" }
         return "it doesn't answer to the host '$host'. To allow it: LYN_STUDIO_HOSTS=$host in .env"
     }
 
@@ -278,7 +253,8 @@ namespace eval ::lyn::http {
         return [list $fields $files]
     }
 
-    proc request_new {method uri {headers {}} {body ""} {remoteAddr "127.0.0.1"}} {
+    # remoteAddr: the address that connected. A request without one is nobody's at this computer
+    proc request_new {method uri {headers {}} {body ""} {remoteAddr ""}} {
         set meth [string toupper [string trim $method]]
         set qIdx [string first "?" $uri]
         if {$qIdx >= 0} {
@@ -337,10 +313,12 @@ namespace eval ::lyn::http {
             queryString $rawQs \
             query $query \
             headers $hdrs \
+            sentHeaders $headers \
             host $host \
             cookies $cookies \
             body $body \
             remoteAddr $remoteAddr \
+            peerAddr $remoteAddr \
             baseContentType $baseCt \
             formFields $formFields \
             files $files \

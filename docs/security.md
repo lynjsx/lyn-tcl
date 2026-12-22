@@ -26,7 +26,7 @@
 | Mail | No line breaks in addresses and subjects; certificates are checked |
 | Redirects | Stay on the site, unless you say otherwise |
 | Errors | In production the visitor reads "Internal Server Error" |
-| Studio, hot reloading | For this computer, never in production |
+| Studio, hot reloading | For [this computer](#your-development-server), never in production |
 
 ## Headers
 
@@ -66,6 +66,34 @@ namespace eval shop {
 
 `trusted_proxies_mw`, as above, takes addresses and ranges. Only requests from these may say who the visitor is (`X-Forwarded-For`) and that
 HTTPS was used (`X-Forwarded-Proto`). Without it every visitor has the proxy's address, so they share one rate limit.
+
+## Your development server
+
+Studio, hot reloading, the Admin Console with `requireLogin 0` and its [quick sign-in](admin.md#the-quick-sign-in) answer only you, at this
+computer:
+
+- The connection comes from this computer. `trusted_proxies_mw` has no say in that.
+- No header names a visitor elsewhere. Lyn reads `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
+  `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` and `X-Forwarded-Host`, which tunnels such as ngrok and cloudflared send. The refusal
+  names the one it found.
+
+A `guard` of your own on Studio or the console decides alone, so check there who may come in.
+
+**What Lyn can't detect:** whatever passes on no address looks like your own browser, and opens these tools to its visitors. Never put one of
+these in front of a development server that others can reach:
+
+- A forwarded TCP port: `ssh -R`, `ngrok tcp`, a port that your router forwards to a program on this computer.
+- A proxy that isn't set to say who it connects for, such as nginx with only `proxy_pass`.
+
+A proxy on your own computer has to send the visitor's address and keep the Host. nginx needs these lines; Apache needs
+`ProxyPreserveHost On`; Caddy does both by itself:
+
+```text
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+A proxy that sends `Via` or `X-Forwarded-Proto` and no address is refused.
 
 ## Requests to other servers
 
