@@ -443,4 +443,499 @@ proc inner {} { return secret }
         assert_eq [{*}$ask $t "\u007b\"batch\": \[$many\]\u007d"] [list 400 "Batch exceeds $::lyn::rpc::max_batch_size calls"]
         assert_eq [::lyn::rpc::all_names] {missing order}
     }
+
+    # Sends bytes as they are to a server that this process runs, and gives the whole answer
+    proc _raw {port bytes} {
+        set c [socket 127.0.0.1 $port]
+        fconfigure $c -translation binary -blocking 0
+        puts -nonewline $c $bytes; flush $c
+        set ::lyntest::answer ""; set ::lyntest::closed 0
+        fileevent $c readable [list apply {{c} {
+            append ::lyntest::answer [read $c]
+            if {[eof $c]} { close $c; set ::lyntest::closed 1 }
+        }} $c]
+        set guard [after 5000 {set ::lyntest::closed timeout}]
+        vwait ::lyntest::closed
+        after cancel $guard
+        if {$::lyntest::closed ne "1"} { error "The server keeps the connection open" }
+        return $::lyntest::answer
+    }
+
+    test_case "Components written in Tcl: state, context, live data and calls reach the browser" {
+        clean_slate
+        ::lyn::context::reset
+        ::lyn::component::begin_request
+        ::lyn::component::register Badge {isInteractive 1 minifiedJs {/* badge */} renderer {apply {{props ctx} {
+            ::lyn::component::ctx_state $ctx count [::lyn::json::jint 2]
+            ::lyn::component::ctx_prop $ctx label [::lyn::json::jstr "</script>"]
+            ::lyn::component::ctx_context $ctx theme shop.theme [::lyn::json::jstr dark]
+            ::lyn::component::ctx_live $ctx orders {orders office} [::lyn::json::jarr {}] list_orders [list [::lyn::json::jint 7]]
+            dict set $ctx calls [dict create total [::lyn::json::jstr sum]]
+            return "<b title=\"[dict get $props title]\">[::lyn::component::reactive_text 0 [::lyn::json::jstr "2 < 3"]]</b><i>two roots</i>"
+        }}}}
+        ::lyn::component::register Plain {isInteractive 0 renderer {apply {{props ctx} { return "<br>" }}}}
+        set html [::lyn::component::render_component Badge {title hi}]
+        assert_true {[regexp {^<div style="display:contents" data-pe-id="p1" data-pe-comp="Badge"><b title="hi"><!--pe:t:0-->2 &lt; 3<!--/pe:t:0--></b><i>two roots</i></div><script type="application/json" data-pe-state="p1">(.*)</script>$} $html -> json]} $html
+        assert_not_contains $json </script>
+        set cursor [::lyn::live::current_cursor]
+        assert_eq [::lyn::json::parse_plain $json] [dict create state {count 2 theme dark orders {}} props {label </script>} \
+            live [dict create orders [dict create channels {orders office} rpc list_orders args 7 cursor $cursor]] calls {total sum}]
+        assert_eq [::lyn::context::get shop.theme] [::lyn::json::jstr dark] "the first one gives the shared value"
+        ::lyn::context::set_val shop.theme [::lyn::json::jstr light]
+        assert_contains [::lyn::component::render_component Badge {title hi}] {"theme":"light"}
+        assert_eq [list [::lyn::component::has_live] [::lyn::component::has_interactive]] {1 1}
+        assert_contains [::lyn::component::collected_js] "guard(\"Badge\",()=>\u007b\n/* badge */"
+        assert_eq [::lyn::component::render_component Plain] <br>
+        assert_eq [::lyn::component::all_names] {Badge Plain}
+        assert_throws {::lyn::component::render_component Nobody} "Unknown component 'Nobody'"
+        # Where the browser finds a component again: on its own element when there is one, else on one around it
+        foreach {html alone} {
+            <p>a</p> 1    {<p>a<br></p>} 1   {<div><div>a</div></div>} 1   {<div><!-- > --><p></p></div>} 1   <input/> 1   {<br><br>} 0
+            {<p>a</p><p>b</p>} 0   {text <p></p>} 0   {<p>open} 0   {<p><!-- open</p>} 0   {</p>} 0   {<p>a</p> } 1   {<p>a</p>b} 0
+        } { assert_eq [string match "<div style=\"display:contents\"*" [::lyn::component::_inject_root_attrs $html p1 X]] [expr {!$alone}] $html }
+        clean_slate
+    }
+
+    test_case "The browser's own code: its parts, its version, and nothing else by that address" {
+        lassign [_plain_app] app t dir
+        set v [::lyn::browser_runtime::version]
+        foreach {uri status cache} [list /_lyn/lyn.js 200 no-cache "/_lyn/lyn.js?v=$v" 200 "public, max-age=31536000, immutable" /_lyn/lyn.js?v=old 200 no-cache /_lyn/lyn.js?part=nav 200 no-cache] {
+            set res [::lyn::testing::get $t $uri]
+            assert_eq [list [dict get $res status] [::lyn::http::get_header $res Cache-Control]] [list $status $cache] $uri
+        }
+        foreach part {server ../lyn lyn.js} { ::lyn::testing::assert_status [::lyn::testing::get $t /_lyn/lyn.js?part=$part] 404 }
+        assert_true {"joined" in [::lyn::browser_runtime::stdlib_function_names]}
+        assert_eq [::lyn::browser_runtime::source_for nothing] ""
+        # Only what a page uses is sent with it
+        assert_eq [::lyn::browser_runtime::tree_shake_stdlib "a.b()"] ""
+        set js [::lyn::browser_runtime::inline_prelude "__pe.tcl.len(__pe.tcl.joined(x)); s.__call(1)"]
+        foreach word {len: count: joined: toStr= __call} { assert_true {[regexp "$word|[string trimright $word :=]\\W" $js]} "$word is missing" }
+        assert_not_contains $js padLeft
+    }
+
+    test_case "Errors: a middleware's refusal keeps its status and text, anything else says nothing about itself" {
+        lassign [_plain_app] app t dir
+        ::lyn::app::use $app {apply {{req next} {
+            switch -- [dict get $req path] {
+                /teapot { ::lyn::throw_http 418 "I'm a <teapot>" }
+                /broken { error "at /srv/secret/path" }
+            }
+            return [{*}$next $req]
+        }}}
+        set json {Accept application/json}
+        foreach {uri headers status body} {
+            /teapot {} 418 {<!doctype html><html><body><h1>418 I&#39;m a &lt;teapot&gt;</h1></body></html>}
+            /teapot {Accept application/json} 418 {{"ok":false,"error":"I'm a <teapot>"}}
+            /broken {} 500 {<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>}
+            /broken {Accept application/json} 500 {{"error":"Internal Server Error"}}
+        } {
+            set res [::lyn::testing::get $t $uri $headers]
+            assert_eq [list [dict get $res status] [dict get $res body]] [list $status $body] $uri
+            assert_eq [::lyn::http::get_header $res Cache-Control] no-store
+            assert_eq [::lyn::http::get_header $res X-Frame-Options] DENY "$uri: an error has the headers of every answer, too"
+        }
+        ::lyn::app::without_security_headers $app
+        assert_eq [::lyn::http::get_header [::lyn::testing::get $t /] X-Frame-Options none] none
+        ::lyn::env::set_var APP_ENV production
+        assert_eq [_status {::lyn::app::hot $app}] LYN_PROD_GUARD
+        ::lyn::env::unset_var APP_ENV
+        assert_throws {::lyn::app::hot [::lyn::app::new {}]} "requires"
+        assert_eq [dict get [::lyn::http::response_json {a 1 b two}] body] {{"a":"1","b":"two"}}
+        foreach {code text} {200 OK 201 Created 204 "No Content" 206 "Partial Content" 301 "Moved Permanently" 302 Found 303 "See Other" 304 "Not Modified"
+            307 "Temporary Redirect" 308 "Permanent Redirect" 400 "Bad Request" 401 Unauthorized 402 "Payment Required" 403 Forbidden 404 "Not Found" 405 "Method Not Allowed"
+            406 "Not Acceptable" 410 Gone 413 "Payload Too Large" 415 "Unsupported Media Type" 419 "Page Expired" 422 "Unprocessable Entity" 429 "Too Many Requests"
+            500 "Internal Server Error" 501 "Not Implemented" 503 "Service Unavailable" 504 "Gateway Timeout" 508 "Loop Detected"} { assert_eq [::lyn::http::status_text $code] $text }
+        assert_eq [::lyn::http::normalized_host_header "\[2001:DB8::1\]:8080"] {[2001:db8::1]:8080}
+        assert_eq [::lyn::http::normalized_host_header "\[::1\]" 443] {[::1]:443}
+        assert_eq [::lyn::http::normalized_host_header A.example] a.example:80
+        assert_eq [::lyn::http::normalized_host_header "a\nb"] ""
+    }
+
+    test_case "Sessions: a note for one more request, the form token, and cookies over HTTPS only when asked for" {
+        clean_slate
+        assert_eq [::lyn::session::verify_csrf x] 0 "without a session"
+        assert_eq [::lyn::session::pull_flash note none] none
+        ::lyn::session::start [::lyn::http::request_new GET / {Host a.example}]
+        ::lyn::session::flash note "Saved"
+        ::lyn::session::put cart 3
+        set token [::lyn::session::csrf_token]
+        assert_eq [list [::lyn::session::verify_csrf $token] [::lyn::session::verify_csrf ${token}x] [::lyn::session::verify_csrf ""]] {1 0 0}
+        set cookie [::lyn::http::get_header [::lyn::session::apply_pending_cookie [::lyn::http::response 200]] Set-Cookie]
+        assert_not_contains $cookie Secure
+        ::lyn::session::start [::lyn::http::request_new GET / [list Host a.example Cookie [lindex [split $cookie ";"] 0]]]
+        assert_eq [list [::lyn::session::pull_flash note] [::lyn::session::pull_flash note gone] [::lyn::session::get cart]] {Saved gone 3}
+        ::lyn::session::configure -secure 1
+        ::lyn::session::start [::lyn::http::request_new GET / {Host a.example}]
+        ::lyn::session::put cart 1
+        assert_contains [::lyn::http::get_header [::lyn::session::apply_pending_cookie [::lyn::http::response 200]] Set-Cookie] "; Secure"
+        assert_throws {::lyn::session::configure -lifetme 5} "Unknown session option '-lifetme'"
+        clean_slate
+    }
+
+    test_case "Accounts: signing in, old password hashes, what a token must say, and who may be taken on" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::db::execute {CREATE TABLE members (id INTEGER PRIMARY KEY, login TEXT, pw TEXT, role TEXT)}
+        ::lyn::auth::configure -table members -identifierColumn login -passwordColumn pw -secret [string repeat s 40]
+        ::lyn::db::execute {INSERT INTO members (login, pw, role) VALUES (?, ?, 'boss')} [list Maya [::lyn::auth::hash "open sesame"]]
+        ::lyn::session::start [::lyn::http::request_new GET / {Host a.example}]
+        assert_eq [::lyn::auth::password_col] pw
+        foreach {who with} {maya wrong nobody "open sesame" "' OR 1=1 --" x "" ""} { assert_eq [::lyn::auth::attempt $who $with] "" "$who" }
+        assert_eq [::lyn::auth::check] 0
+        assert_eq [_status {::lyn::auth::authorize orders.edit}] {LYN_HTTP 401}
+        assert_eq [::lyn::auth::attempt MAYA "open sesame"] {id 1 login Maya role boss} "without the password"
+        ::lyn::auth::define_gate boss {apply {{u args} { return [expr {[dict get $u role] eq "boss"}] }}}
+        ::lyn::auth::define_gate owner {apply {{u of} { return [expr {[dict get $u id] == [dict get $of by]}] }}}
+        ::lyn::auth::authorize boss
+        assert_eq [list [::lyn::auth::can owner {by 1}] [::lyn::auth::can owner {by 2}] [::lyn::auth::can nothing {by 1}]] {1 0 0}
+        assert_eq [_status {::lyn::auth::authorize nothing}] {LYN_HTTP 403}
+
+        # Tokens
+        set b64 [list apply {{json} { ::lyn::crypto::b64url_encode [::lyn::util::utf8 $json] }}]
+        set sign [list apply {{b64 head body} {
+            set text "[{*}$b64 $head].[{*}$b64 $body]"
+            return "$text.[::lyn::crypto::hmac_sha256_b64url $text [string repeat s 40]]"
+        }} $b64]
+        set later [expr {[clock seconds] + 60}]
+        set head {{"alg":"HS256","typ":"JWT"}}
+        assert_eq [dict get [::lyn::auth::verify_token [{*}$sign $head "{\"typ\":\"access\",\"exp\":$later,\"sub\":\"7\"}"]] sub] 7
+        foreach {head body said} [list \
+            {{"alg":"none"}} "{\"typ\":\"access\",\"exp\":$later}" "Unsupported JWT algorithm" \
+            {{"typ":"JWT"}} "{\"typ\":\"access\",\"exp\":$later}" "Unsupported JWT algorithm" \
+            $head {{"typ":"access","exp":5}} "Token expired"    $head {{"typ":"access"}} "Token expired" \
+            $head "{\"typ\":\"refresh\",\"exp\":$later}" "Invalid token type"    $head "{\"exp\":$later}" "Invalid token type"] {
+            assert_throws {::lyn::auth::verify_token [{*}$sign $head $body]} $said
+        }
+        assert_throws {::lyn::auth::verify_token a.b} "Malformed token"
+        assert_throws {::lyn::auth::verify_token "[::lyn::auth::issue_token {sub 7}]x"} "Invalid token signature"
+        # A token may carry the account itself, and signs in for one request
+        set token [::lyn::auth::issue_token [dict create user [::lyn::json::obj id [::lyn::json::jint 9] name [::lyn::json::jstr Rin] pw [::lyn::json::jstr hash]]]]
+        ::lyn::auth::authenticate_from_request [::lyn::http::request_new GET / [list Host a.example Authorization "Bearer $token"]]
+        assert_eq [::lyn::auth::user] {id 9 name Rin}
+        # Entries for tokens that have ended go away by themselves
+        ::lyn::auth::revoke_token old 5
+        ::lyn::auth::revoke_token new
+        assert_eq [dict keys $::lyn::auth::revocations] jti:new
+
+        # Taking on an account: the app that decides itself who is signed in must agree
+        ::lyn::auth::reset
+        ::lyn::auth::configure -accountsLoader {apply {{limit} { return {{id 1 email ann@x.example name Ann password p} {id 2 email rin@x.example name Rin}} }}}
+        ::lyn::session::start [::lyn::http::request_new GET / {Host a.example}]
+        assert_eq [::lyn::auth::find_account "" RIN@x.example] {id 2 email rin@x.example name Rin}
+        assert_eq [::lyn::auth::find_account 3] ""
+        assert_eq [::lyn::auth::impersonate ann@x.example] {id 1 email ann@x.example name Ann}
+        assert_eq [list [::lyn::auth::id] [::lyn::auth::is_impersonating]] {1 0} "nobody was signed in before"
+        ::lyn::auth::stop_impersonating
+        assert_eq [::lyn::auth::check] 0
+        ::lyn::auth::configure -sessionUserResolver {apply {{} { return {id 5 name Fixed} }}}
+        assert_eq [_status {::lyn::auth::impersonate 2}] {LYN_HTTP 409}
+        assert_eq [::lyn::session::get $::lyn::auth::session_user_key none] none "and the session is as before"
+        ::lyn::db::reset
+        clean_slate
+    }
+
+    test_case "OAuth: an address that the provider hasn't checked is refused" {
+        assert_eq [::lyn::oauth::require_verified_email {email a@b.example email_verified 1}] a@b.example
+        foreach profile {{email a@b.example} {email a@b.example email_verified 0} {email_verified 1} {email "" email_verified 1}} {
+            assert_eq [_status {::lyn::oauth::require_verified_email $profile}] {LYN_HTTP 403} $profile
+        }
+    }
+
+    test_case "Settings: every way to write a value, yes or no, and numbers" {
+        ::lyn::env::reset
+        assert_eq [::lyn::env::parse "\ufeff# note\nexport A=1\nB = \"two words\"\r\nC='x#y'\nD=z # why\nnot a line\nE="] [::lyn::env::parse "A=1\nB=\"two words\"\nC='x#y'\nD=z # why\nE="]
+        foreach {v bool int} {1 1 1 on 1 -1 Yes 1 -1 false 0 -1 OFF 0 -1 "" 7 -1 maybe 7 -1 010 7 10 08 7 8 5.5 7 -1} {
+            ::lyn::env::set_var X $v
+            assert_eq [list [::lyn::env::bool X 7] [::lyn::env::int X -1]] [list $bool $int] "'$v'"
+        }
+        ::lyn::env::reset
+        ::lyn::config::reset
+        ::lyn::config::load {mail.from a@b.example}
+        ::lyn::config::merge {mail.name Shop}
+        ::lyn::config::set_val app.debug 0
+        assert_eq [list [::lyn::config::get mail.from] [::lyn::config::get mail.name] [::lyn::config::get app.debug] [::lyn::config::get nothing here] [::lyn::config::has app.debug] [::lyn::config::has nothing]] {a@b.example Shop 0 here 1 0}
+        ::lyn::config::reset
+        assert_eq [::lyn::config::has app.debug] 0
+        clean_slate
+    }
+
+    test_case "Secrets: those in a list or an object are known again, short and empty ones aren't" {
+        ::lyn::redact::begin
+        ::lyn::redact::remember [::lyn::json::parse {[{"a": "pin-4711"}, [true, null], 4711471, 12, "", "abc"]}]
+        assert_eq [::lyn::redact::forget "pin-4711 and 4711471, 12, abc"] "$::lyn::redact::mask and $::lyn::redact::mask, 12, abc"
+        ::lyn::redact::begin
+        assert_eq [::lyn::redact::forget pin-4711] pin-4711
+    }
+
+    test_case "Server: what isn't HTTP, bodies that are too large, HEAD, and a handler that fails" {
+        clean_slate
+        set dir [make_project [list public/a.css "a{}" public/page.html <p> public/data.json "{}" public/t.csv a,b public/app.mjs 1 public/x.jpg x public/x.gif x public/x.webp x public/x.woff2 x public/x.unknown x]]
+        file mkdir $dir/public/sub
+        file link -symbolic $dir/public/sub/same.css ../a.css
+        file link -symbolic $dir/public/out.css ../lyn.json
+        foreach {file type} {a.css text/css page.html text/html data.json application/json t.csv text/csv app.mjs application/javascript x.jpg image/jpeg x.gif image/gif x.webp image/webp
+            x.woff2 font/woff2 x.unknown application/octet-stream sub/same.css text/css} {
+            assert_eq [lindex [split [::lyn::http::get_header [::lyn::server::serve_static_file /$file $dir/public] Content-Type] ";"] 0] $type $file
+        }
+        foreach path {/ "" /sub /none.css /out.css /../lyn.json /%2e%2e/lyn.json /%252e%252e/lyn.json /.env /sub/./same.css "/a.css%00" "/a\\b"} {
+            assert_eq [::lyn::server::serve_static_file $path $dir/public] "" $path
+        }
+        assert_eq [::lyn::server::serve_static_file /a.css $dir/nowhere] ""
+
+        set srv [::lyn::server::start localhost 0 [list apply {{dir req} {
+            if {[dict get $req path] eq "/fail"} { error "at /srv/secret/path" }
+            set file [::lyn::server::serve_static_file [dict get $req path] $dir/public [expr {[dict get $req method] eq "HEAD"}]]
+            return [if {$file ne ""} {set file} else {::lyn::http::response_text "got [dict get $req body]"}]
+        }} $dir] "" 100]
+        set port [dict get $srv port]
+        foreach {sent first body} [list \
+            "GET /x HTTP/1.1\r\n\r\n" "200 OK" "got " \
+            "POST /x HTTP/1.1\r\nContent-Length: 010\r\n\r\n0123456789" "200 OK" "got 0123456789" \
+            "POST /x HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nab" "200 OK" "got ab" \
+            "POST /x HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc" "400 Bad Request" "Bad Request" \
+            "POST /x HTTP/1.1\r\nContent-Length: 3abc\r\n\r\nabc" "400 Bad Request" "Bad Request" \
+            "POST /x HTTP/1.1\r\nContent-Length: -3\r\n\r\nabc" "400 Bad Request" "Bad Request" \
+            "POST /x HTTP/1.1\r\nContent-Length: 101\r\n\r\n" "413 Payload Too Large" "Payload Too Large" \
+            "POST /x HTTP/1.1\r\nContent-Length: 18446744073709551617\r\n\r\nabc" "413 Payload Too Large" "Payload Too Large" \
+            "hello\r\n\r\n" "400 Bad Request" "Bad Request" \
+            "GET /x HTTP/1.1\r\nno colon\r\n\r\n" "400 Bad Request" "Bad Request" \
+            "GET /x HTTP/1.1\r\nA: 1\r\n folded\r\n\r\n" "400 Bad Request" "Bad Request" \
+            "GET /x HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n" "400 Bad Request" "Bad Request" \
+            "GET /x HTTP/1.1\r\nA: [string repeat a 70000]" "400 Bad Request" "Bad Request" \
+            "GET /a.css HTTP/1.1\r\n\r\n" "200 OK" "a{}"      "HEAD /a.css HTTP/1.1\r\n\r\n" "200 OK" "" \
+            "HEAD /x HTTP/1.1\r\n\r\n" "200 OK" ""] {
+            set answer [_raw $port $sent]
+            set about [string range $sent 0 60]
+            assert_eq [string range [lindex [split $answer \r] 0] 9 end] $first $about
+            assert_eq [string range $answer [expr {[string first "\r\n\r\n" $answer] + 4}] end] $body $about
+            if {[string match "HEAD /a*" $sent]} { assert_contains $answer "Content-Length: 3\r\n" "HEAD says how long the file is" }
+        }
+        # The reason goes to the log, not to the visitor
+        rename ::puts ::lyntest::_puts
+        proc ::puts {args} { if {[lindex $args 0] eq "stderr"} { lappend ::lyntest::said [lindex $args 1] } else { uplevel 1 [list ::lyntest::_puts {*}$args] } }
+        set ::lyntest::said [list]
+        set rc [catch {_raw $port "GET /fail HTTP/1.1\r\n\r\n"} answer]
+        rename ::puts ""; rename ::lyntest::_puts ::puts
+        ::lyn::server::stop [dict get $srv id]
+        assert_contains $answer "500 Internal Server Error"
+        assert_not_contains $answer secret
+        assert_contains $::lyntest::said "500 GET /fail: at /srv/secret/path"
+        file delete -force $dir
+    }
+
+    test_case "Addresses: every way to write one, and which are private" {
+        foreach {text want} {
+            1.2.3.4 {4 1 2 3 4}    1.2.3.256 ""    1.2.3 ""    " 1.2.3.4 " {4 1 2 3 4}
+            ::1 {6 0 0 0 0 0 0 0 1}    [2001:db8::A] {6 8193 3512 0 0 0 0 0 10}    1:2:3:4:5:6:7:8 {6 1 2 3 4 5 6 7 8}    ::ffff:1.2.3.4 {6 0 0 0 0 0 65535 258 772}
+            1:2:3 ""    1::2::3 ""    ::12345 ""    1:2:3:4:5:6:7:8:9 ""    1:2:3:4:5:6:7::8 ""   1:.2:3::4 ""    ::1.2.3.999 ""    g::1 ""    localhost ""
+        } { assert_eq [::lyn::ip::parse $text] $want $text }
+        foreach {text want} {127.1 {4 127 0 0 1} 2130706433 {4 127 0 0 1} 0x7f.1 {4 127 0 0 1} 0177.0.0.1 {4 127 0 0 1} 256.1 "" 1.2.3.4.5 "" 09.1 "" 4294967296 "" a.b ""} {
+            assert_eq [::lyn::ip::parse_loose_v4 $text] $want $text
+        }
+        assert_eq [::lyn::ip::text {4 1 2 3 4}] 1.2.3.4
+        assert_eq [::lyn::ip::text [::lyn::ip::parse 2001:db8::a]] 2001:db8:0:0:0:0:0:a
+        foreach {text public} {8.8.8.8 1 10.1.2.3 0 ::ffff:10.1.2.3 0 64:ff9b::10.0.0.1 0 64:ff9b::8.8.8.8 1 2606:4700::1111 1 fe80::1 0 ::1 0} {
+            assert_eq [::lyn::ip::is_public [::lyn::ip::parse $text]] $public $text
+        }
+        assert_eq [::lyn::ip::in_list nonsense 0.0.0.0/0] 0
+        assert_eq [::lyn::ip::in_list 10.1.2.3 {192.168.0.0/16 10.0.0.0/8}] 1
+    }
+
+    test_case "Outbound: a stand-in for tests sees checked calls, and a name without an address is an error" {
+        ::lyn::outbound::mock [list apply {{method url headers body} { return [dict create status 200 headers {} body "$method $url $headers $body"] }}]
+        set rc [catch {
+            assert_eq [dict get [::lyn::outbound::request post https://a.example/x {A 1} "caf\u00e9"] body] "POST https://a.example/x A 1 caf\u00e9"
+            assert_eq [_status {::lyn::outbound::request GET http://127.0.0.1/}] LYN_OUTBOUND_SSRF
+            assert_eq [_status {::lyn::outbound::request "GET /x HTTP/1.1\nA:" https://a.example/}] LYN_OUTBOUND_INVALID
+            assert_throws {::lyn::outbound::request GET https://a.example/ {A "b\r\nC: d"}} "CR/LF"
+        } err opts]
+        ::lyn::outbound::mock ""
+        if {$rc} { return -options $opts $err }
+        ::lyn::outbound::resolver {apply {{host} { return [list] }}}
+        set said [_status {::lyn::outbound::request GET https://nowhere.example/}]
+        ::lyn::outbound::resolver ""
+        assert_eq $said LYN_OUTBOUND_DNS
+    }
+
+    test_case "Cache in memory: values end, and a full one makes room" {
+        ::lyn::cache::reset
+        set was $::lyn::cache::max_entries
+        set ::lyn::cache::max_entries 20
+        ::lyn::cache::put ended old 1
+        ::lyn::cache::put stays 1.50 3600 {tea shop}
+        dict set ::lyn::cache::mem ended [list old [expr {[clock seconds] - 5}]]
+        assert_eq [list [::lyn::cache::get ended none] [::lyn::cache::get stays]] {none 1.50}
+        dict set ::lyn::cache::mem ended [list old [expr {[clock seconds] - 5}]]
+        for {set i 0} {$i < 18} {incr i} { ::lyn::cache::put k$i $i }
+        ::lyn::cache::put one more
+        assert_eq [list [dict size $::lyn::cache::mem] [::lyn::cache::get stays] [::lyn::cache::get k0]] {20 1.50 0} "the ended one made room"
+        ::lyn::cache::put two more
+        assert_eq [list [::lyn::cache::get stays gone] [::lyn::cache::get k0 gone] [::lyn::cache::get k2] [::lyn::cache::get two]] {gone gone 2 more} "else the oldest go"
+        set runs 0
+        foreach _ {1 2} { assert_eq [::lyn::cache::remember sum 60 { incr runs; format %.2f 1.5 }] 1.50 }
+        assert_eq $runs 1
+        ::lyn::cache::put a 1 60 tea; ::lyn::cache::put b 2 60 tea; ::lyn::cache::put a 3 60 tea
+        ::lyn::cache::flush_tag tea
+        assert_eq [list [::lyn::cache::get a gone] [::lyn::cache::get b gone] [::lyn::cache::get two]] {gone gone more}
+        set ::lyn::cache::max_entries $was
+        ::lyn::cache::reset
+    }
+
+    test_case "Storage: the disk of its own accord, one that isn't there, keys, and links that end" {
+        clean_slate
+        set dir [make_temp_dir disk]
+        set was [pwd]
+        cd $dir
+        ::lyn::storage::reset
+        set rc [catch {
+            ::lyn::storage::put a/b.txt hello
+            assert_eq [list [::lyn::storage::get a/b.txt] [file isfile $dir/storage/a/b.txt] [::lyn::storage::exists a//./b.txt]] {hello 1 1}
+            ::lyn::storage::delete a/b.txt
+            ::lyn::storage::delete a/b.txt
+            assert_eq [::lyn::storage::exists a/b.txt] 0
+            assert_throws {::lyn::storage::get x other} "'other' not registered"
+            foreach key {../x a/../../x "a\\..\\x" "" / "a\0b"} { assert_eq [_status {::lyn::storage::put $key x}] LYN_STORAGE_TRAVERSAL "'$key'" }
+            set url [::lyn::storage::temporary_url "caf\u00e9/1.txt" 60]
+            regexp {expires=([0-9]+)&signature=([0-9a-f]+)} $url -> expires sig
+            assert_eq [list [::lyn::storage::verify_temporary_url "caf\u00e9/1.txt" $expires $sig] [::lyn::storage::verify_temporary_url other $expires $sig] \
+                [::lyn::storage::verify_temporary_url "caf\u00e9/1.txt" [expr {$expires + 1}] $sig] [::lyn::storage::verify_temporary_url "caf\u00e9/1.txt" soon $sig]] {1 0 0 0}
+            regexp {expires=([0-9]+)&signature=([0-9a-f]+)} [::lyn::storage::temporary_url x -5] -> expires sig
+            assert_eq [::lyn::storage::verify_temporary_url x $expires $sig] 0 "it has ended"
+        } err opts]
+        cd $was
+        ::lyn::storage::reset
+        file delete -force $dir
+        return -options $opts $err
+    }
+
+    test_case "Mail: one that waits in the queue is sent by the worker, and a sender can't add headers" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::mailer::reset
+        ::lyn::mailer::fake
+        ::lyn::mailer::queue [dict create to maya@example.com subject "Tea" text "Hi"]
+        assert_eq [::lyn::mailer::sent] {}
+        ::lyn::queue::work mail
+        assert_eq [dict get [lindex [::lyn::mailer::sent] 0] to] maya@example.com
+        foreach {email name} {"a@b.example\nBcc: x@y.example" "" a@b.example "Shop\r\nBcc: x@y.example"} {
+            assert_eq [_status {::lyn::mailer::default_from $email $name}] LYN_MAIL_HEADER_INJECTION
+        }
+        assert_throws {::lyn::mailer::send {to {} subject x text y}} "no recipient"
+        ::lyn::mailer::reset
+        ::lyn::db::reset
+    }
+
+    test_case "Schedule: each way to write a time" {
+        set at [list apply {{expression when} { ::lyn::schedule::is_due $expression [clock scan $when -gmt 1] }}]
+        foreach {expression due not} {
+            @hourly       {2026-12-23 05:00}  {2026-12-23 05:01}
+            @daily        {2026-12-23 00:00}  {2026-12-23 01:00}
+            @midnight     {2026-12-23 00:00}  {2026-12-23 00:01}
+            @weekly       {2026-12-20 00:00}  {2026-12-21 00:00}
+            @monthly      {2026-12-01 00:00}  {2026-12-02 00:00}
+            @Yearly       {2026-01-01 00:00}  {2026-02-01 00:00}
+            {30 08 * * *} {2026-12-23 08:30}  {2026-12-23 09:30}
+            {0 08-09 * * *}    {2026-12-23 09:00}  {2026-12-23 10:00}
+            {5-20/5 * * * *}   {2026-12-23 09:15}  {2026-12-23 09:25}
+            {*/20 * * * *}     {2026-12-23 09:40}  {2026-12-23 09:50}
+            {0 0 13 * 5}       {2026-12-13 00:00}  {2026-12-14 00:00}
+            {0 0 13 * 05}      {2026-12-25 00:00}  {2026-12-24 00:00}
+            {0 0 * 01,12 1-5}  {2026-12-23 00:00}  {2026-12-26 00:00}
+        } {
+            assert_eq [list [{*}$at $expression $due] [{*}$at $expression $not]] {1 0} $expression
+        }
+        assert_eq [::lyn::schedule::is_due @every_minute] 1
+        assert_eq [::lyn::schedule::is_due "* * *"] 0
+        foreach expression {"60 * * * *" "* 24 * * *" "* * 0 * *" "* * * 13 *" "30-10 * * * *" "*/0 * * * *" "* * * *" "a * * * *" "1, * * * *" @sometimes} {
+            assert_throws {::lyn::schedule::call x $expression {}} "Can't read the time"
+        }
+        ::lyn::schedule::reset
+        ::lyn::schedule::call broken @every_minute { error "no paper" }
+        ::lyn::schedule::call fine @every_minute { set ::lyntest::ran 1 }
+        assert_eq [::lyn::schedule::run_due] {{name broken status failed error {no paper}} {name fine status ran error {}}}
+        ::lyn::schedule::reset
+    }
+
+    test_case "Live: channels, a stream, nothing new, and requests that make no sense" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::live::reset
+        ::lyn::live::channel "orders.{id}" {apply {{user params} { expr {[dict get $params id] ne "9"} }}}
+        ::lyn::live::channel news {apply {{user params} { return 1 }}}
+        set ask [list apply {{query {headers {}} {method GET}} { ::lyn::live::handle [::lyn::http::request_new $method "/_lyn/live?$query" [concat {Host a.example} $headers]] }}]
+        foreach {query status} [list channels=news 200 channels=news,orders.7 200 channels=orders.9 403 channels=news,secret 403 "" 400 channels=,, 400 \
+            channels=[string repeat news. 60] 403 channels=[join [lrepeat 3 news] ,] 200] { assert_eq [dict get [{*}$ask $query] status] $status $query }
+        set many [list]; for {set i 0} {$i <= $::lyn::live::max_channels} {incr i} { lappend many n$i }
+        assert_eq [dict get [{*}$ask channels=[join $many ,]] status] 400
+        assert_eq [::lyn::http::get_header [{*}$ask channels=news {} POST] Allow] GET
+        foreach store {memory database} {
+            if {$store eq "database"} { ::lyn::db::connect sqlite::memory: }
+            assert_eq [::lyn::live::current_cursor] 0 $store
+            assert_contains [dict get [{*}$ask channels=news&stream=1] body] ": cursor 0"
+            ::lyn::live::publish news change [::lyn::json::obj n [::lyn::json::jint 1]]
+            ::lyn::live::publish other
+            ::lyn::live::publish news note "caf\u00e9"
+            assert_eq [::lyn::live::current_cursor] 3 $store
+            set got [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=1] body]]
+            assert_eq [list [dict get $got cursor] [llength [dict get $got events]] [dict get [lindex [dict get $got events] 0] event]] {3 1 note} $store
+            set stream [{*}$ask channels=news {Accept text/event-stream}]
+            assert_eq [::lyn::http::get_header $stream Content-Type] "text/event-stream; charset=utf-8"
+            assert_eq [regexp -all {(?n)^id: [0-9]+\ndata: \{.*\}$} [dict get $stream body]] 2 $store
+            set tag [::lyn::http::get_header [{*}$ask channels=news&since=3] ETag]
+            assert_eq [dict get [{*}$ask channels=news&since=3 [list If-None-Match $tag]] status] 304 $store
+            assert_eq [dict get [{*}$ask channels=news&since=0 [list If-None-Match $tag]] status] 200 "$store: there is something new"
+        }
+        ::lyn::db::reset
+        ::lyn::live::reset
+    }
+
+    test_case "Editors: completion, changes, closing, and messages that nobody knows" {
+        set say [list apply {{method {params {}} {id 1}} { set a [::lyn::lsp::handle_message [concat [list method $method params $params] [if {$id ne ""} {list id $id}]]]; return [if {$a eq ""} {} else {::lyn::json::unwrap $a}] }}]
+        assert_contains [dict get [{*}$say textDocument/completion] result] @Route
+        assert_eq [dict get [{*}$say shutdown] result] ""
+        assert_eq [dict get [{*}$say textDocument/hover] error code] -32601
+        assert_eq [{*}$say initialized {} ""] ""
+        assert_eq [{*}$say textDocument/didClose {} ""] ""
+        # A file on its own, outside any project
+        set uri untitled:a.lynt
+        set bad "proc P {} {\n    return (<p>{\$gone}</p>)\n}"
+        set found [dict get [{*}$say textDocument/didOpen [list textDocument [list uri $uri text $bad]] ""] params diagnostics]
+        assert_eq [list [llength $found] [dict get [lindex $found 0] range start]] {1 {line 1 character 16}}
+        assert_eq [dict get [{*}$say textDocument/didChange [list textDocument [list uri $uri] contentChanges [list [list text "proc P {} { return (<p>ok</p>) }"]]] ""] params diagnostics] ""
+
+        set dir [make_temp_dir lsp]
+        set in [open $dir/in wb]
+        foreach text [list {{"jsonrpc":"2.0","id":"a","method":"shutdown"}} {{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{}}} {{"jsonrpc":"2.0","id":2,"method":"nothing/here"}} {{"jsonrpc":"2.0","method":"exit"}} {{"jsonrpc":"2.0","id":3,"method":"shutdown"}}] {
+            puts -nonewline $in "Content-Type: x\r\nContent-Length: [string length $text]\r\n\r\n$text"
+        }
+        close $in
+        set run "source {[file join [::lyn::root_dir] lib lyn lyn.tcl]}; ::lyn::lsp::serve stdin stdout"
+        set fh [open $dir/run.tcl w]; puts $fh $run; close $fh
+        exec [info nameofexecutable] $dir/run.tcl < $dir/in > $dir/out 2> $dir/err
+        set fh [open $dir/out rb]; set out [read $fh]; close $fh
+        set fh [open $dir/err rb]; set err [read $fh]; close $fh
+        assert_eq [regexp -all -inline {"id":[^,]+} $out] {{"id":"a"} {"id":2}} "one that breaks doesn't end it, exit does"
+        assert_contains $err textDocument
+        file delete -force $dir
+    }
+
+    test_case "Testing an app: each check says what it expected and what came" {
+        lassign [_plain_app] app t dir
+        ::lyn::testing::with_header $t X-Probe 1
+        assert_eq [dict get $::lyn::testing::testers $t defaultHeaders X-Probe] 1
+        set res [::lyn::testing::get $t /]
+        ::lyn::testing::assert_see [::lyn::testing::assert_ok $res] hello
+        ::lyn::testing::assert_header $res X-Frame-Options DENY
+        foreach {script said} {
+            {assert_status $res 404 home}             "(home): expected HTTP 404, got 200. Body: <!"
+            {assert_redirect $res /login}             "expected 3xx redirect, got 200"
+            {assert_redirect [::lyn::http::response_redirect /a] /b} "expected Location '/b', got '/a'"
+            {assert_see $res goodbye}                 "expected body to contain 'goodbye'"
+            {assert_dont_see $res hello}              "expected body NOT to contain 'hello'"
+            {assert_header $res X-Nothing}            "missing header 'X-Nothing'"
+            {assert_header $res X-Frame-Options OPEN} "expected 'OPEN', got 'DENY'"
+        } { assert_throws "::lyn::testing::$script" $said }
+    }
 }

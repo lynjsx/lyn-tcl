@@ -136,8 +136,8 @@ namespace eval ::lyntest {
             return [::lyn::http::response_json [::lyn::json::obj pong [::lyn::json::jbool 1] lang [::lyn::json::jstr tcl]]]
         }}]]
         set appId [::lyn::app::new [dict create routes $tbl]]
-        set port [expr {19100 + ([pid] % 500)}]
-        set srv [::lyn::server::start "127.0.0.1" $port [list ::lyn::app::handle $appId]]
+        set srv [::lyn::server::start "127.0.0.1" 0 [list ::lyn::app::handle $appId]]
+        set port [dict get $srv port]
 
         set sock [socket 127.0.0.1 $port]
         fconfigure $sock -translation binary -buffering full
@@ -153,7 +153,7 @@ namespace eval ::lyntest {
         set tid [after 3000 {set ::lyntest::_tcp_done 2}]
         vwait ::lyntest::_tcp_done
         catch {after cancel $tid}
-        ::lyn::server::stop $srv
+        ::lyn::server::stop [dict get $srv id]
 
         assert_eq $::lyntest::_tcp_done 1 "TCP HTTP response completed cleanly"
         assert_contains $::lyntest::_tcp_resp "HTTP/1.1 200 OK"

@@ -528,7 +528,7 @@ namespace eval ::lyn::component {
     # Balanced single-root HTML check (prevents unnecessary display:contents wrapper on single-root layouts)
     proc _is_single_root_element {html} {
         set s [string trim $html]
-        if {![regexp {^<([A-Za-z][A-Za-z0-9\-]*)(\s[^>]*)?>} $s openMatch tagName]} {
+        if {![regexp {^<([A-Za-z][A-Za-z0-9\-]*)(\s[^>]*)?/?>} $s openMatch tagName]} {
             return 0
         }
         set voidTags {area base br col embed hr img input link meta param source track wbr}
