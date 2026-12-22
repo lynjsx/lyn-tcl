@@ -81,7 +81,7 @@ namespace eval ::lyn::visitor {
             set key [_name $name]
             if {$value eq ""} { continue }
             # No header has such a name
-            if {[regexp {\s} $name]} { dict set found folded "[string trim $name]: $value"; continue }
+            if {[regexp {\s} $name]} { dict set found folded "[::lyn::util::trim $name]: $value"; continue }
             # An address header with something in front of its name is one, too: two lines that a server made one
             if {[regexp "^.*?([join $address_headers |])\$" $key -> which]} {
                 if {[_remote_hop [split $value ,]] ne ""} { dict set found $which $value }
@@ -160,7 +160,7 @@ namespace eval ::lyn::visitor {
     # The names of a setting with commas, LYN_STUDIO_HOSTS=a.test,b.test
     proc names {setting} {
         set out [list]
-        foreach n [split $setting ,] { if {[string trim $n] ne ""} { lappend out [string trim $n] } }
+        foreach n [split $setting ,] { if {[::lyn::util::trim $n] ne ""} { lappend out [::lyn::util::trim $n] } }
         return $out
     }
 }

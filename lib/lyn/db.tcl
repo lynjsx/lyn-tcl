@@ -166,6 +166,10 @@ namespace eval ::lyn::db {
         return [$cmd onecolumn {SELECT CAST(@_lyn_bytes AS TEXT)}]
     }
 
+    # A value or a name that comes out of SQLite, as text of Tcl's own. SQLite hands Tcl the bytes of an emoji as they are, and
+    # in Tcl 8.6 `string tolower` of such a text writes past its end, which ends the server
+    proc _text {value} { return [string range $value 0 end] }
+
     # The table with this name as `tables` gives it, or ""
     proc find_table {given {name "default"}} {
         set wanted [::lyn::util::utf8 $given]
@@ -213,7 +217,7 @@ namespace eval ::lyn::db {
                 if {[incr count] > $keep} { continue }
                 set row [dict create]
                 set i 0
-                foreach c $columns { dict set row $c [typed_value $cell(c$i) $cell(t$i)]; incr i }
+                foreach c $columns { dict set row $c [typed_value [_text $cell(c$i)] $cell(t$i)]; incr i }
                 lappend rows [::lyn::json::jobj $row]
             }
         } else {
@@ -221,7 +225,7 @@ namespace eval ::lyn::db {
                 if {[incr count] > $keep} { continue }
                 set row [dict create]
                 foreach c $cell(*) {
-                    dict set row $c [typed_value $cell($c) [expr {$cell($c) ne "" && [::lyn::util::whole $cell($c)] eq $cell($c) ? "integer" : "text"}]]
+                    dict set row [_text $c] [typed_value [_text $cell($c)] [expr {$cell($c) ne "" && [::lyn::util::whole $cell($c)] eq $cell($c) ? "integer" : "text"}]]
                 }
                 lappend rows [::lyn::json::jobj $row]
             }
@@ -234,7 +238,9 @@ namespace eval ::lyn::db {
     proc _columns_of {cmd sql run} {
         if {!$run} { return [list] }
         $cmd eval $sql cell {}
-        return $cell(*)
+        set names [list]
+        foreach c $cell(*) { lappend names [_text $c] }
+        return $names
     }
 
     # Execute SELECT returning list of dicts (NULL values stored as empty string; use query_typed for null distinction)
@@ -263,7 +269,7 @@ namespace eval ::lyn::db {
         $cmd eval $rewritten rowArr {
             set d [dict create]
             foreach col $rowArr(*) {
-                dict set d $col $rowArr($col)
+                dict set d [_text $col] [_text $rowArr($col)]
             }
             lappend rows $d
         }

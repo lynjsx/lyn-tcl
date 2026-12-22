@@ -6,7 +6,7 @@ namespace eval ::lyn::body {
     proc read {req {maxBytes 2097152}} {
         set raw [dict get $req body]
         if {[string length $raw] > $maxBytes} { ::lyn::throw_http 413 "The body is larger than $maxBytes bytes" }
-        if {[string trim $raw] eq ""} { return [::lyn::json::jobj [dict create]] }
+        if {[::lyn::util::trim $raw] eq ""} { return [::lyn::json::jobj [dict create]] }
         if {[catch {::lyn::json::parse [encoding convertfrom utf-8 $raw]} v] || [::lyn::json::jtype $v] ne "object"} {
             ::lyn::throw_http 400 "Send a JSON object"
         }
@@ -43,7 +43,7 @@ namespace eval ::lyn::body {
         foreach {type v} [_field $b $key] {}
         if {$type eq "null"} { return $default }
         set n [::lyn::util::whole $v]
-        if {$type ni {int string} || $n eq "" || [string trim $v] ne $v} { _wrong $key "a whole number" }
+        if {$type ni {int string} || $n eq "" || [::lyn::util::trim $v] ne $v} { _wrong $key "a whole number" }
         return [expr {$n < $min ? $min : $n > $max ? $max : $n}]
     }
 

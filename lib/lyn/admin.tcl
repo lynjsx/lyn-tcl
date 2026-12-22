@@ -34,7 +34,7 @@ namespace eval ::lyn::admin {
     # The icon, place and description of a tab. `icon` is a name of the page's icons: table, users, chart, settings…
     proc group {name {icon ""} {order 100} {description ""}} {
         variable groups
-        set name [string trim $name]
+        set name [::lyn::util::trim $name]
         if {$name eq ""} { error "An admin group needs a name" }
         if {![string is integer -strict $order]} { error "Admin group $name: the order is a whole number, not '$order'" }
         dict set groups [string tolower $name] [dict create name $name icon $icon order $order description $description]
@@ -43,7 +43,7 @@ namespace eval ::lyn::admin {
     # A panel of Tcl code: handlerCmd gets {name value …} and the request
     proc register {id spec handlerCmd} {
         variable registered
-        set id [string trim $id]
+        set id [::lyn::util::trim $id]
         if {$id eq ""} { error "An admin item needs an id" }
         set where [info frame -1]
         foreach {file line} {"" ""} {}
@@ -202,7 +202,7 @@ namespace eval ::lyn::admin {
             lappend params $param
         }
         set type [_get $spec type action]
-        foreach k {title description submitLabel group} { set $k [string trim [_get $spec $k]] }
+        foreach k {title description submitLabel group} { set $k [::lyn::util::trim [_get $spec $k]] }
         if {$title eq ""} { set title [humanize [dict get $function name]] }
         if {$description eq ""} { set description [_get $attrs summary] }
         if {$group eq ""} { set group General }
@@ -342,7 +342,7 @@ namespace eval ::lyn::admin {
     proc title_of {adm} {
         if {[dict get $adm title] ne ""} { return [dict get $adm title] }
         set proj [dict get [::lyn::app::get [dict get $adm appId]] project]
-        set name [if {$proj ne ""} {string trim [_get [dict get $proj config] name]}]
+        set name [if {$proj ne ""} {::lyn::util::trim [_get [dict get $proj config] name]}]
         return [expr {$name eq "" ? "Lyn Admin" : "$name Admin"}]
     }
 
@@ -356,10 +356,10 @@ namespace eval ::lyn::admin {
     # The account of the settings: {name kind secret}, "" when there is none. LYN_ADMIN_PASSWORD_HASH goes before LYN_ADMIN_PASSWORD
     proc env_account {} {
         set name ""
-        foreach key {LYN_ADMIN_EMAIL LYN_ADMIN_USER} { if {$name eq ""} { set name [string trim [::lyn::env::get $key ""]] } }
+        foreach key {LYN_ADMIN_EMAIL LYN_ADMIN_USER} { if {$name eq ""} { set name [::lyn::util::trim [::lyn::env::get $key ""]] } }
         if {$name eq ""} { set name admin }
         foreach {key kind} {LYN_ADMIN_PASSWORD_HASH hash LYN_ADMIN_PASSWORD password} {
-            set secret [string trim [::lyn::env::get $key ""]]
+            set secret [::lyn::util::trim [::lyn::env::get $key ""]]
             if {$secret ne ""} { return [list $name $kind $secret] }
         }
         return ""
@@ -390,7 +390,7 @@ namespace eval ::lyn::admin {
         variable administrator_roles
         if {$u eq ""} { return 0 }
         if {[::lyn::auth::can admin {} $u] || [::lyn::permissions::allowed "*" $u]} { return 1 }
-        return [expr {![::lyn::auth::has_gate admin] && [string tolower [string trim [_get $u role]]] in $administrator_roles}]
+        return [expr {![::lyn::auth::has_gate admin] && [string tolower [::lyn::util::trim [_get $u role]]] in $administrator_roles}]
     }
 
     # The row of an account, as it is now. "" when it is gone
@@ -644,8 +644,8 @@ namespace eval ::lyn::admin {
         set hit [::lyn::ratelimit::hit "admin-login:$address" 10 60]
         if {![dict get $hit allowed]} { return [_too_many [dict get $hit retryAfter]] }
         set b [::lyn::body::read $req]
-        set name [string trim [::lyn::body::text $b email]]
-        if {$name eq ""} { set name [string trim [::lyn::body::text $b username]] }
+        set name [::lyn::util::trim [::lyn::body::text $b email]]
+        if {$name eq ""} { set name [::lyn::util::trim [::lyn::body::text $b username]] }
         set password [::lyn::body::text $b password]
         if {$name eq "" || $password eq ""} { return [_no "Email/username and password are required." 422] }
         # Of an account too: the limit of an address lets many addresses guess one password between them. An address that signed in
@@ -734,7 +734,7 @@ namespace eval ::lyn::admin {
         if {![_is_quick $adm $req] || [catch {::lyn::auth::impersonatable_accounts 50} all]} { return [list] }
         set out [list]
         foreach a [lrange $all 0 49] {
-            if {[string tolower [string trim [_get $a role]]] in $administrator_roles && [_get $a id] ne "" && [is_administrator $a]} { lappend out $a }
+            if {[string tolower [::lyn::util::trim [_get $a role]]] in $administrator_roles && [_get $a id] ne "" && [is_administrator $a]} { lappend out $a }
         }
         return $out
     }
@@ -821,7 +821,7 @@ namespace eval ::lyn::admin {
     proc _api_invoke {adm req} {
         set b [::lyn::body::read $req]
         set idV [::lyn::json::jget $b id]
-        set id [if {[::lyn::json::jtype $idV] eq "string"} {string trim [::lyn::json::jval $idV]}]
+        set id [if {[::lyn::json::jtype $idV] eq "string"} {::lyn::util::trim [::lyn::json::jval $idV]}]
         if {$id eq ""} { return [_no "Specify an admin item id" 400] }
         set given [::lyn::body::map $b args]
         set found [discover $adm]
@@ -1046,19 +1046,19 @@ namespace eval ::lyn::admin {
 
     # The body of a change; it isn't empty
     proc _body {req} {
-        if {[string trim [dict get $req body]] eq ""} { ::lyn::throw_http 400 "Send a JSON object" }
+        if {[::lyn::util::trim [dict get $req body]] eq ""} { ::lyn::throw_http 400 "Send a JSON object" }
         return [::lyn::body::read $req]
     }
     # What to delete is in the body or, without one, in the query
     proc _deleted {req key} {
-        if {[string trim [dict get $req body]] ne ""} { return [::lyn::body::read $req] }
+        if {[::lyn::util::trim [dict get $req body]] ne ""} { return [::lyn::body::read $req] }
         return [::lyn::json::jobj [expr {[dict exists $req query $key] ? [dict create $key [::lyn::json::jstr [dict get $req query $key]]] : [dict create]}]]
     }
 
     proc _api_permissions {adm req} {
         _need_store
         if {[dict get $req method] eq "DELETE"} {
-            set key [string trim [::lyn::body::text [_deleted $req key] key]]
+            set key [::lyn::util::trim [::lyn::body::text [_deleted $req key] key]]
             if {$key eq ""} { return [_no "Permission key is required" 400] }
             # (it is taken away from every role that has it)
             _need_held $adm [list $key]
@@ -1068,7 +1068,7 @@ namespace eval ::lyn::admin {
         set key [::lyn::body::text $b key]
         _need_key $key
         _need_held $adm [list $key]
-        foreach k {label category description} { set $k [string trim [::lyn::body::text $b $k]] }
+        foreach k {label category description} { set $k [::lyn::util::trim [::lyn::body::text $b $k]] }
         return [_ok permission [_permission_json [::lyn::permissions::define $key $label $category $description 1]]]
     }
     proc _need_key {key} {
@@ -1087,9 +1087,9 @@ namespace eval ::lyn::admin {
         }
         set b [_body $req]
         set id [::lyn::body::row_id $b id]
-        foreach k {name slug description} { set $k [string trim [::lyn::body::text $b $k]] }
+        foreach k {name slug description} { set $k [::lyn::util::trim [::lyn::body::text $b $k]] }
         set perms [::lyn::body::texts $b permissions]
-        foreach p $perms { if {[string trim $p] ne "*"} { _need_key $p } }
+        foreach p $perms { if {[::lyn::util::trim $p] ne "*"} { _need_key $p } }
         _need_held $adm [concat $perms [expr {$id eq "" ? {} : [_get [::lyn::permissions::role $id] permissions]}]]
         set role [expr {$id eq "" ? [::lyn::permissions::create_role $name $slug $description $perms] : [::lyn::permissions::update_role $id $name $description $perms $slug]}]
         return [_ok role [_role_json $role [::lyn::permissions::all_groups]]]
@@ -1111,7 +1111,7 @@ namespace eval ::lyn::admin {
         }
         set b [_body $req]
         set id [::lyn::body::row_id $b id]
-        foreach k {name slug description} { set $k [string trim [::lyn::body::text $b $k]] }
+        foreach k {name slug description} { set $k [::lyn::util::trim [::lyn::body::text $b $k]] }
         set roleIds [::lyn::body::row_ids $b roleIds]
         set members [::lyn::body::ids $b memberIds]
         _need_held $adm [_permissions_of [concat $roleIds [expr {$id eq "" ? {} : [_get [::lyn::permissions::group $id] roleIds]}]]]
@@ -1122,9 +1122,9 @@ namespace eval ::lyn::admin {
     # What one user may do, and why
     proc _api_inspect {adm req} {
         set q [dict get $req query]
-        set id [string trim [_get $q userId]]
+        set id [::lyn::util::trim [_get $q userId]]
         if {$id eq ""} { return [_no "Specify userId" 400] }
-        set check [string trim [_get $q check]]
+        set check [::lyn::util::trim [_get $q check]]
         set u [::lyn::auth::find_account $id]
         set roles [::lyn::permissions::all_roles]
         set groups [::lyn::permissions::all_groups]

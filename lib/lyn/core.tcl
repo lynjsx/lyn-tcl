@@ -404,6 +404,9 @@ namespace eval ::lyn::util {
         set s [string trim $s "_"]
         return [if {$s ne ""} {set s} else {format %s "item"}]
     }
+    # A text without the white space around it. `string trim` alone differs between the versions of Tcl: 8.6 takes NUL away too,
+    # and "2" with a NUL behind it isn't the id 2
+    proc trim {text} { return [string trim $text " \t\n\v\f\r"] }
     # The whole number that a text writes, as people write it, or "" when it is none or needs more than 64 bits. Tcl's own
     # checks aren't enough for what a visitor sends: 010 would count as 8, 0x1f as a number, and 2^63 would become negative
     proc whole {v} {

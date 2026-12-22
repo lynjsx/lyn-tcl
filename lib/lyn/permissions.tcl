@@ -53,7 +53,7 @@ namespace eval ::lyn::permissions {
     }
 
     proc normalize_key {raw} {
-        return [string tolower [string trim $raw]]
+        return [string tolower [::lyn::util::trim $raw]]
     }
 
     proc is_valid_custom_key {key} {
@@ -224,9 +224,9 @@ namespace eval ::lyn::permissions {
 
     # What a role and a group share: {table noun}. The name and slug of a new or changed one; its slug is nobody else's
     proc _named {noun all id name slug} {
-        set name [string trim $name]
+        set name [::lyn::util::trim $name]
         if {$name eq ""} { ::lyn::throw_http 422 "$noun name is required." }
-        set slug [string trim $slug]
+        set slug [::lyn::util::trim $slug]
         if {$slug eq "" && $id ne ""} { return [list $name ""] }
         if {$slug eq ""} { set slug $name }
         # (a name without Latin letters gives none)
@@ -337,7 +337,7 @@ namespace eval ::lyn::permissions {
     proc _members {ids} {
         set out [list]
         foreach id $ids {
-            set id [string trim $id]
+            set id [::lyn::util::trim $id]
             if {$id ne "" && $id ni $out} { lappend out $id }
         }
         return $out
@@ -438,14 +438,14 @@ namespace eval ::lyn::permissions {
         if {$u eq ""} { return $out }
         if {$roles eq ""} { set roles [all_roles] }
         if {$groups eq ""} { set groups [all_groups] }
-        set uid [if {[dict exists $u id]} {string trim [dict get $u id]}]
+        set uid [if {[dict exists $u id]} {::lyn::util::trim [dict get $u id]}]
         if {$uid ne ""} {
             foreach g $groups {
                 if {$uid in [dict get $g memberIds]} { foreach id [dict get $g roleIds] { dict lappend out $id "group: [dict get $g name]" } }
             }
             foreach id [roles_of $uid] { dict lappend out $id "direct assignment" }
         }
-        set slug [if {[dict exists $u role]} {string tolower [string trim [dict get $u role]]}]
+        set slug [if {[dict exists $u role]} {string tolower [::lyn::util::trim [dict get $u role]]}]
         if {$slug ne ""} {
             foreach r $roles { if {[string tolower [dict get $r slug]] eq $slug} { dict lappend out [dict get $r id] "user.role ($slug)" } }
         }

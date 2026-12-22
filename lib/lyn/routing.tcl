@@ -90,7 +90,7 @@ namespace eval ::lyn::routing {
     }
 
     proc normalize_pattern {pat} {
-        set p [string trim $pat]
+        set p [::lyn::util::trim $pat]
         if {$p eq "" || [string index $p 0] ne "/"} { set p "/$p" }
         if {[string length $p] > 1 && [string index $p end] eq "/"} { set p [string range $p 0 end-1] }
         return $p

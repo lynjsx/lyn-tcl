@@ -171,7 +171,7 @@ namespace eval ::lyn::jsx {
             if {$j > $i} {
                 set raw [string range $s $i [expr {$j - 1}]]
                 # Lines without text are only layout; a space within a line counts
-                if {[string trim $raw] ne "" || [string first "\n" $raw] < 0} {
+                if {[::lyn::util::trim $raw] ne "" || [string first "\n" $raw] < 0} {
                     regsub -all {[ \t\r\n]+} $raw " " text
                     lappend out [dict create kind text value $text pos $i]
                 }

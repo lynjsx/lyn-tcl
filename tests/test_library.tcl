@@ -220,6 +220,28 @@ namespace eval ::lyntest {
         assert_eq [::lyn::db::qb_count $q] 1
     }
 
+    test_case "Database: text with emoji that comes out of SQLite can be worked with like any other" {
+        clean_slate
+        ::lyn::db::connect sqlite::memory:
+        # char(127861) is made by SQLite: Tcl gets its four bytes as they are. In Tcl 8.6 string tolower wrote past the end of
+        # such a text, which ended the server
+        set tea [_emoji]
+        set many [string repeat "Tea$tea" 2000]
+        ::lyn::db::execute {CREATE TABLE cups (id INTEGER PRIMARY KEY, name TEXT)}
+        ::lyn::db::execute {INSERT INTO cups (name) VALUES (replace(hex(zeroblob(2000)), '00', 'Tea' || char(127861)))}
+        set row [lindex [::lyn::db::query "SELECT name, char(127861) AS \"\ud83c\udf75\" FROM cups"] 0]
+        foreach {op want} {tolower tea toupper TEA totitle Tea} {
+            set got [string $op [dict get $row name]]
+            assert_eq [string range $got 0 2] $want
+            assert_eq [string length [::lyn::util::utf8 $got]] 14000 $op
+        }
+        _same [dict get $row name] $many
+        foreach {k v} $row { if {$k ne "name"} { _same "$k $v" "$tea $tea"; _same [string tolower "$k$v"] $tea$tea } }
+        lassign [::lyn::db::typed_rows "SELECT char(127861) AS \"\ud83c\udf75\"" 5] rows count columns
+        _same [string tolower [lindex $columns 0]] $tea
+        dict for {k v} [::lyn::json::jval [lindex $rows 0]] { _same [string toupper "$k[::lyn::json::jval $v]"] $tea$tea }
+    }
+
     test_case "Database: a transaction inside another one, and work for after it" {
         clean_slate
         ::lyn::db::reset

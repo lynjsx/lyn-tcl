@@ -511,12 +511,12 @@ namespace eval ::lyn::mailer {
     # {name address} of "Maya Lin <maya@example.com>" or a bare address
     proc _address {text} {
         set name ""
-        set addr [string trim $text]
+        set addr [::lyn::util::trim $text]
         regexp {^\s*"?([^"<>]*?)"?\s*<([^<>]+)>\s*$} $text -> name addr
         if {![regexp {^[^\s<>()\[\],;:\\"@\u0000-\u001f\u007f]+@[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?$} $addr]} {
             error "'$addr' isn't a mail address"
         }
-        return [list [string trim $name] $addr]
+        return [list [::lyn::util::trim $name] $addr]
     }
 
     # One recipient, or a list of them
@@ -985,7 +985,7 @@ namespace eval ::lyn::schedule {
 
     proc is_due {cronExpr {ts ""}} {
         if {$ts eq ""} { set ts [clock seconds] }
-        switch -- [string tolower [string trim $cronExpr]] {
+        switch -- [string tolower [::lyn::util::trim $cronExpr]] {
             @hourly  { set cronExpr "0 * * * *" }
             @daily - @midnight { set cronExpr "0 0 * * *" }
             @weekly  { set cronExpr "0 0 * * 0" }
@@ -1009,7 +1009,7 @@ namespace eval ::lyn::schedule {
     }
 
     proc _check {expression} {
-        if {[string tolower [string trim $expression]] in {@hourly @daily @midnight @weekly @monthly @yearly @annually @every_minute}} { return }
+        if {[string tolower [::lyn::util::trim $expression]] in {@hourly @daily @midnight @weekly @monthly @yearly @annually @every_minute}} { return }
         set fields [regexp -all -inline {\S+} $expression]
         set ok [expr {[llength $fields] == 5}]
         foreach f $fields {min max} {0 59 0 23 1 31 1 12 0 7} {
@@ -1159,7 +1159,7 @@ namespace eval ::lyn::live {
         set rawCh [if {[dict exists $q channels]} {dict get $q channels}]
         set channels [list]
         foreach p [split $rawCh ","] {
-            set c [string trim $p]
+            set c [::lyn::util::trim $p]
             if {$c ne "" && $c ni $channels} { lappend channels $c }
         }
         if {[llength $channels] == 0 || [llength $channels] > $max_channels} {
@@ -1276,7 +1276,7 @@ namespace eval ::lyn::mesh {
         if {![regexp {^[A-Za-z0-9_\-]+$} $name]} { error "'$name' isn't a service name" }
         set clean [list]
         foreach u $urls {
-            set u [string trimright [string trim $u] /]
+            set u [string trimright [::lyn::util::trim $u] /]
             if {$u eq ""} { continue }
             ::lyn::outbound::parse_url $u
             lappend clean $u
@@ -1292,7 +1292,7 @@ namespace eval ::lyn::mesh {
         set n [::lyn::env::get LYN_SERVICE_NAME ""]
         if {$n ne ""} { identify $n }
         foreach entry [split [::lyn::env::get LYN_SERVICE_MAP ""] ";"] {
-            if {[string trim $entry] eq ""} { continue }
+            if {[::lyn::util::trim $entry] eq ""} { continue }
             if {![regexp {^\s*([^=\s]+)\s*=\s*(.+)$} $entry -> name urls]} { error "LYN_SERVICE_MAP: can't read '$entry'" }
             service $name [split $urls ,]
         }

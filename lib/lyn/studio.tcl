@@ -345,7 +345,7 @@ namespace eval ::lyn::studio {
     proc _impersonation_start {st req} {
         set b [::lyn::body::read $req]
         set id [::lyn::body::id $b id]
-        set email [string trim [::lyn::body::text $b email]]
+        set email [::lyn::util::trim [::lyn::body::text $b email]]
         if {$id eq "" && $email eq ""} { ::lyn::throw_http 400 "Specify an account id or email to impersonate" }
         if {[::lyn::auth::impersonate $id $email] eq ""} {
             ::lyn::throw_http 404 "No account with [expr {$id ne "" ? "the id '$id'" : "the email '$email'"}]"
@@ -393,7 +393,7 @@ namespace eval ::lyn::studio {
 
     proc _query {req name {default ""}} {
         set q [dict get $req query]
-        return [if {[dict exists $q $name]} {string trim [dict get $q $name]} else {set default}]
+        return [if {[dict exists $q $name]} {::lyn::util::trim [dict get $q $name]} else {set default}]
     }
     proc _query_number {req name default min max} {
         set v [_query $req $name]
@@ -428,7 +428,7 @@ namespace eval ::lyn::studio {
     proc _db_query {st req} {
         _need_db
         set b [::lyn::body::read $req]
-        set sql [string trim [::lyn::body::text $b sql]]
+        set sql [::lyn::util::trim [::lyn::body::text $b sql]]
         set write [::lyn::body::flag $b allowWrite]
         if {$sql eq ""} { ::lyn::throw_http 400 "SQL query is required" }
         set why [::lyn::sqlguard::problem $sql]
@@ -524,7 +524,7 @@ namespace eval ::lyn::studio {
     proc _queue_work {st req} {
         _need_db
         set b [::lyn::body::read $req]
-        set only [string trim [::lyn::body::text $b queue]]
+        set only [::lyn::util::trim [::lyn::body::text $b queue]]
         set max [::lyn::body::number $b maxJobs 25 1 100]
         set done 0
         # Without a name: every queue that has jobs
@@ -675,9 +675,9 @@ namespace eval ::lyn::studio {
 
     proc _ui_remote_install {st req} {
         set b [::lyn::body::read $req]
-        set file [string trim [::lyn::body::text $b file]]
-        set repo [_repo [string trim [::lyn::body::text $b repo]]]
-        set branch [_branch [string trim [::lyn::body::text $b branch]]]
+        set file [::lyn::util::trim [::lyn::body::text $b file]]
+        set repo [_repo [::lyn::util::trim [::lyn::body::text $b repo]]]
+        set branch [_branch [::lyn::util::trim [::lyn::body::text $b branch]]]
         set force [::lyn::body::flag $b force]
         # The commit that the user looked at, not whatever the branch points to by now
         set commit [::lyn::body::text $b commit]
@@ -689,7 +689,7 @@ namespace eval ::lyn::studio {
 
     proc _ui_add {st req} {
         set b [::lyn::body::read $req]
-        set name [string trim [::lyn::body::text $b name]]
+        set name [::lyn::util::trim [::lyn::body::text $b name]]
         set force [::lyn::body::flag $b force]
         if {$name eq ""} { ::lyn::throw_http 400 "Component name is required" }
         return [_written $st [::lyn::uikit::add [_need_project $st] $name $force]]
@@ -697,8 +697,8 @@ namespace eval ::lyn::studio {
 
     proc _ui_crud {st req} {
         set b [::lyn::body::read $req]
-        set model [string trim [::lyn::body::text $b model]]
-        set fields [string trim [::lyn::body::text $b fields]]
+        set model [::lyn::util::trim [::lyn::body::text $b model]]
+        set fields [::lyn::util::trim [::lyn::body::text $b fields]]
         foreach flag {virtual auth force} { set $flag [::lyn::body::flag $b $flag] }
         if {$model eq ""} { ::lyn::throw_http 400 "Model or table name is required" }
         set proj [_need_project $st]
@@ -712,9 +712,9 @@ namespace eval ::lyn::studio {
 
     proc _ui_export {st req} {
         set b [::lyn::body::read $req]
-        set file [string trimleft [string trim [::lyn::body::text $b file]] /]
+        set file [string trimleft [::lyn::util::trim [::lyn::body::text $b file]] /]
         set about [dict create]
-        foreach k {name version author description} { dict set about $k [string trim [::lyn::body::text $b $k]] }
+        foreach k {name version author description} { dict set about $k [::lyn::util::trim [::lyn::body::text $b $k]] }
         if {$file eq "" || ".." in [file split $file]} { ::lyn::throw_http 400 "Valid project .lynt file is required" }
         set proj [_need_project $st]
         set path [file normalize [file join [dict get $proj rootDir] $file]]
@@ -724,7 +724,7 @@ namespace eval ::lyn::studio {
 
     proc _ui_install {st req} {
         set b [::lyn::body::read $req]
-        set bundle [string trim [::lyn::body::text $b bundle]]
+        set bundle [::lyn::util::trim [::lyn::body::text $b bundle]]
         set force [::lyn::body::flag $b force]
         if {$bundle eq ""} { ::lyn::throw_http 400 "Paste a .lyn-ui.json bundle to install" }
         return [_written $st [::lyn::uikit::install [_need_project $st] $bundle $force]]

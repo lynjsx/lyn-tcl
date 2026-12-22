@@ -172,7 +172,7 @@ namespace eval ::lyn::uikit {
             if {[::lyn::json::jtype [dict get $d $key]] ne "string"} { ::lyn::throw_http 422 "The UI bundle's \"$key\" must be text" }
             set $key [::lyn::json::jval [dict get $d $key]]
         }
-        if {[string trim $source] eq ""} { ::lyn::throw_http 422 "The UI bundle has no source" }
+        if {[::lyn::util::trim $source] eq ""} { ::lyn::throw_http 422 "The UI bundle has no source" }
         set requires [list]
         if {[dict exists $d requires] && [::lyn::json::jtype [dict get $d requires]] eq "array"} {
             foreach r [::lyn::json::jval [dict get $d requires]] { if {[::lyn::json::jtype $r] eq "string"} { lappend requires [::lyn::json::jval $r] } }
@@ -224,7 +224,7 @@ namespace eval ::lyn::uikit {
     proc _usable {name} { return [regexp {^[A-Za-z_][A-Za-z0-9_]*$} $name] }
     proc _label {name} {
         set out [list]
-        foreach w [split [string trim [string map {_ " "} $name]] " "] { if {$w ne ""} { lappend out [string toupper $w 0 0] } }
+        foreach w [split [::lyn::util::trim [string map {_ " "} $name]] " "] { if {$w ne ""} { lappend out [string toupper $w 0 0] } }
         return [join $out " "]
     }
     proc _field {name type required} { return [dict create name $name type $type label [_label $name] required $required] }
@@ -234,15 +234,15 @@ namespace eval ::lyn::uikit {
         set out [list]
         set seen [list]
         foreach part [split $spec ,] {
-            foreach {name type rule} [concat [split [string trim $part] :] [list "" ""]] break
+            foreach {name type rule} [concat [split [::lyn::util::trim $part] :] [list "" ""]] break
             set name [regsub -all {[^A-Za-z0-9_]} $name ""]
-            set type [string tolower [string trim $type]]
+            set type [string tolower [::lyn::util::trim $type]]
             if {$name eq "" || [string tolower $name] in [concat id $seen]} { continue }
             if {![_usable $name]} { ::lyn::throw_http 422 "'$name' isn't a name for a field: it starts with a letter" }
             lappend seen [string tolower $name]
             if {$type ni {string text int integer float number bool boolean email}} { set type string }
             set type [string map {integer int boolean bool number float} $type]
-            lappend out [_field $name $type [expr {[string tolower [string trim $rule]] ne "nullable"}]]
+            lappend out [_field $name $type [expr {[string tolower [::lyn::util::trim $rule]] ne "nullable"}]]
         }
         return $out
     }

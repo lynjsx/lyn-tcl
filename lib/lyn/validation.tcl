@@ -16,7 +16,7 @@ namespace eval ::lyn::validator {
             set ruleList [split $rawRules "|"]
             set ruleNames [list]
             foreach r $ruleList {
-                set rn [string tolower [string trim [lindex [split $r ":"] 0]]]
+                set rn [string tolower [::lyn::util::trim [lindex [split $r ":"] 0]]]
                 if {$rn ne ""} {
                     if {$rn ni $known_rules} {
                         return -code error -errorcode {LYN_UNKNOWN_RULE} "Unknown validation rule '$rn' on field '$field' (H-23)"
@@ -50,10 +50,10 @@ namespace eval ::lyn::validator {
             foreach rawRule $ruleList {
                 set col [string first ":" $rawRule]
                 if {$col >= 0} {
-                    set rname [string tolower [string trim [string range $rawRule 0 [expr {$col - 1}]]]]
+                    set rname [string tolower [::lyn::util::trim [string range $rawRule 0 [expr {$col - 1}]]]]
                     set param [string range $rawRule [expr {$col + 1}] end]
                 } else {
-                    set rname [string tolower [string trim $rawRule]]
+                    set rname [string tolower [::lyn::util::trim $rawRule]]
                     set param ""
                 }
                 if {$rname eq "" || $rname in {nullable sometimes}} { continue }

@@ -117,13 +117,13 @@ namespace eval ::lyn::middleware {
         set client [dict get $req remoteAddr]
         if {[::lyn::ip::in_list $client $trustedIps]} {
             foreach hop [lreverse [split [::lyn::http::header $req x-forwarded-for ""] ","]] {
-                set hop [string trim $hop]
+                set hop [::lyn::util::trim $hop]
                 if {[::lyn::ip::parse $hop] eq ""} { break }
                 set client $hop
                 if {![::lyn::ip::in_list $hop $trustedIps]} { break }
             }
             dict set req remoteAddr $client
-            set xfp [string tolower [string trim [lindex [split [::lyn::http::header $req x-forwarded-proto ""] ","] end]]]
+            set xfp [string tolower [::lyn::util::trim [lindex [split [::lyn::http::header $req x-forwarded-proto ""] ","] end]]]
             if {$xfp eq "https"} {
                 dict set req isSecure 1
                 # For what comes after the middleware: the Secure cookie and Strict-Transport-Security
@@ -149,7 +149,7 @@ namespace eval ::lyn::middleware {
 namespace eval ::lyn::ip {
     # {4 a b c d} or {6 w0 … w7}, or "" if this isn't an address
     proc parse {text} {
-        set s [string tolower [string trim $text]]
+        set s [string tolower [::lyn::util::trim $text]]
         if {[string index $s 0] eq "\[" && [string index $s end] eq "\]"} { set s [string range $s 1 end-1] }
         if {[regexp {^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$} $s -> a b c d]} {
             set out [list 4]
@@ -390,13 +390,13 @@ namespace eval ::lyn::outbound {
         variable mock_cmd
         if {$mock_cmd ne ""} {
             _check $method $url $headers $allowPrivate
-            return [uplevel #0 [list {*}$mock_cmd [string toupper [string trim $method]] $url $headers $body]]
+            return [uplevel #0 [list {*}$mock_cmd [string toupper [::lyn::util::trim $method]] $url $headers $body]]
         }
         return [request_binary $method $url $headers [::lyn::util::utf8 $body] $timeoutMs $allowPrivate]
     }
 
     proc _check {method url headers allowPrivate} {
-        if {![regexp {^[A-Za-z]+$} [string trim $method]]} {
+        if {![regexp {^[A-Za-z]+$} [::lyn::util::trim $method]]} {
             return -code error -errorcode {LYN_OUTBOUND_INVALID} "Invalid HTTP method"
         }
         validate_url $url $allowPrivate
@@ -421,7 +421,7 @@ namespace eval ::lyn::outbound {
     # their secrets) and body are in files only this user can read.
     proc request_binary {method url {headers {}} {body ""} {timeoutMs 10000} {allowPrivate 0}} {
         variable mock_cmd; variable curl_cmd; variable max_response_bytes
-        set meth [string toupper [string trim $method]]
+        set meth [string toupper [::lyn::util::trim $method]]
         _check $meth $url $headers $allowPrivate
         if {$mock_cmd ne ""} {
             return [uplevel #0 [list {*}$mock_cmd $meth $url $headers $body]]
@@ -477,7 +477,7 @@ namespace eval ::lyn::outbound {
         foreach hl [lrange $lines 1 end] {
             set col [string first ":" $hl]
             if {$col > 0} {
-                dict set rHdrs [string tolower [string trim [string range $hl 0 [expr {$col - 1}]]]] [string trim [string range $hl [expr {$col + 1}] end]]
+                dict set rHdrs [string tolower [::lyn::util::trim [string range $hl 0 [expr {$col - 1}]]]] [::lyn::util::trim [string range $hl [expr {$col + 1}] end]]
             }
         }
         set ct [expr {[dict exists $rHdrs content-type] ? [dict get $rHdrs content-type] : ""}]

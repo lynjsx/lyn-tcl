@@ -213,7 +213,7 @@ namespace eval ::lyn::server {
                 return
             }
             foreach line [lrange [split $hdrPart "\n"] 1 end] {
-                if {![regexp -nocase {^Content-Length:(.*)$} [string trim $line] -> val]} { continue }
+                if {![regexp -nocase {^Content-Length:(.*)$} [::lyn::util::trim $line] -> val]} { continue }
                 # One that isn't a number, or two that differ, would be read in one way here and in another by a proxy
                 if {![regexp {^\s*0*([0-9]+)$} $val -> val] || $given ni [list "" $val]} {
                     _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
@@ -249,7 +249,7 @@ namespace eval ::lyn::server {
         set rawHdr [string range $buf 0 [expr {$hdrEnd - 1}]]
         set rawBody [if {$cl > 0} {string range $buf $bodyStart [expr {$bodyStart + $cl - 1}]}]
         set hdrLines [split $rawHdr "\n"]
-        set reqLine [string trim [lindex $hdrLines 0]]
+        set reqLine [::lyn::util::trim [lindex $hdrLines 0]]
         if {![regexp {^([A-Z]+)\s+(\S+)\s+HTTP/} $reqLine -> method uri]} {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
             return

@@ -16,8 +16,10 @@ if {[catch {
     # The framework, in an interpreter without the commands that reach outside. They are there while the framework's own files
     # load, and gone before a line of the demo is read
     set box [interp create -safe]
-    set outside {open file fconfigure encoding glob pwd}
+    set outside {open fconfigure glob pwd}
     foreach command $outside { interp expose $box $command }
+    # (these two are the outer interpreter's: a safe one of Tcl 8.6 keeps most of what they do for itself)
+    foreach command {file encoding} { interp alias $box $command {} $command }
     interp eval $box {package provide sqlite3 3}
     set here [file dirname [file normalize [info script]]]
     foreach module {core json crypto env http middleware db auth permissions validation batteries runtime js jsx flow ssr compiler routing rpc admin} {

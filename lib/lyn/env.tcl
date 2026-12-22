@@ -17,15 +17,15 @@ namespace eval ::lyn::env {
         set out [dict create]
         # Windows editors put a mark in front of the first name
         foreach rawLine [split [string trimleft $content \ufeff] "\n"] {
-            set line [string trim $rawLine]
+            set line [::lyn::util::trim $rawLine]
             if {$line eq "" || [string index $line 0] eq "#"} { continue }
             if {[string match "export *" $line]} {
-                set line [string trim [string range $line 7 end]]
+                set line [::lyn::util::trim [string range $line 7 end]]
             }
             set eq [string first "=" $line]
             if {$eq <= 0} { continue }
-            set key [string trim [string range $line 0 [expr {$eq - 1}]]]
-            set val [string trim [string range $line [expr {$eq + 1}] end]]
+            set key [::lyn::util::trim [string range $line 0 [expr {$eq - 1}]]]
+            set val [::lyn::util::trim [string range $line [expr {$eq + 1}] end]]
             if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $key]} { continue }
             set first [string index $val 0]
             set last [string index $val end]
@@ -38,7 +38,7 @@ namespace eval ::lyn::env {
             } else {
                 # Strip inline unquoted comment (` #...`)
                 set cidx [string first " #" $val]
-                if {$cidx >= 0} { set val [string trim [string range $val 0 [expr {$cidx - 1}]]] }
+                if {$cidx >= 0} { set val [::lyn::util::trim [string range $val 0 [expr {$cidx - 1}]]] }
             }
             dict set out $key $val
         }
@@ -87,7 +87,7 @@ namespace eval ::lyn::env {
     }
 
     proc bool {key {default 0}} {
-        set v [string tolower [string trim [get $key ""]]]
+        set v [string tolower [::lyn::util::trim [get $key ""]]]
         if {$v eq ""} { return $default }
         if {$v in {1 true yes on}} { return 1 }
         if {$v in {0 false no off}} { return 0 }
@@ -102,7 +102,7 @@ namespace eval ::lyn::env {
     # H-02: fail-closed production detection
     proc is_production {} {
         foreach k {APP_ENV LYN_ENV} {
-            set v [string tolower [string trim [get $k ""]]]
+            set v [string tolower [::lyn::util::trim [get $k ""]]]
             if {$v in {production prod}} { return 1 }
         }
         return 0

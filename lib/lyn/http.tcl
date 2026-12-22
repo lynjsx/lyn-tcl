@@ -19,7 +19,7 @@ namespace eval ::lyn::upload {
         set s [regsub {^.*[/\\]} $s ""]
         set s [regsub -all {[\x00-\x1f\x7f]} $s ""]
         set s [string trimleft $s ". \t"]
-        set s [string trim $s]
+        set s [::lyn::util::trim $s]
         while {[string length [::lyn::util::utf8 $s]] > 200} {
             set s [string range $s 0 end-1]
         }
@@ -64,7 +64,7 @@ namespace eval ::lyn::upload {
         }
         # UTF-8 text check (no NUL byte)
         if {[string first "\x00" [string range $binData 0 2047]] < 0} {
-            set txt [string tolower [string trim [encoding convertfrom utf-8 [string range $binData 0 2047]]]]
+            set txt [string tolower [::lyn::util::trim [encoding convertfrom utf-8 [string range $binData 0 2047]]]]
             if {[string match "<svg*" $txt] || ([string match "<?xml*" $txt] && [string first "<svg" $txt] >= 0)} {
                 return "image/svg+xml"
             }
@@ -98,7 +98,7 @@ namespace eval ::lyn::upload {
         return [dict create \
             fieldName $fieldName \
             name $cleanName \
-            clientMime [string tolower [string trim $clientMime]] \
+            clientMime [string tolower [::lyn::util::trim $clientMime]] \
             sniffedMime $sniffed \
             data $data \
             size [string length $data] \
@@ -128,7 +128,7 @@ namespace eval ::lyn::upload {
         if {[llength $allowedMimes] > 0} {
             set ok 0
             foreach rule $allowedMimes {
-                set r [string tolower [string trim $rule]]
+                set r [string tolower [::lyn::util::trim $rule]]
                 if {$r eq $mime} { set ok 1; break }
                 if {$r eq "image/*"} {
                     if {[string match "image/*" $mime] && $mime ne "image/svg+xml"} { set ok 1; break }
@@ -170,7 +170,7 @@ namespace eval ::lyn::http {
     }
 
     proc normalized_host_header {hostHeader {defaultPort 80}} {
-        set h [string tolower [string trim $hostHeader]]
+        set h [string tolower [::lyn::util::trim $hostHeader]]
         if {$h eq "" || [::lyn::html::has_ctrl $h]} { return "" }
         if {[regexp {^(\[[0-9a-f:]+\])(?::([0-9]+))?$} $h -> ip6 port]} {
             return "${ip6}:[expr {$port ne {} ? $port : $defaultPort}]"
@@ -217,7 +217,7 @@ namespace eval ::lyn::http {
                 set fileName ""
                 set ctype "application/octet-stream"
                 foreach hl [split $hdrText "\n"] {
-                    set hl [string trim $hl]
+                    set hl [::lyn::util::trim $hl]
                     if {[regexp -nocase {^Content-Disposition:.*?\yname="([^"]*)"} $hl -> fn]} {
                         set fieldName $fn
                     }
@@ -225,7 +225,7 @@ namespace eval ::lyn::http {
                         set fileName $fname
                     }
                     if {[regexp -nocase {^Content-Type:\s*(.+)$} $hl -> ct]} {
-                        set ctype [string trim $ct]
+                        set ctype [::lyn::util::trim $ct]
                     }
                 }
                 if {$fieldName ne ""} {
@@ -242,7 +242,7 @@ namespace eval ::lyn::http {
     }
 
     proc request_new {method uri {headers {}} {body ""} {remoteAddr "127.0.0.1"}} {
-        set meth [string toupper [string trim $method]]
+        set meth [string toupper [::lyn::util::trim $method]]
         set qIdx [string first "?" $uri]
         if {$qIdx >= 0} {
             set rawPath [string range $uri 0 [expr {$qIdx - 1}]]
@@ -267,8 +267,8 @@ namespace eval ::lyn::http {
             foreach pair [split [dict get $hdrs cookie] ";"] {
                 set eq [string first "=" $pair]
                 if {$eq > 0} {
-                    set ck [string trim [string range $pair 0 [expr {$eq - 1}]]]
-                    set cv [string trim [string range $pair [expr {$eq + 1}] end]]
+                    set ck [::lyn::util::trim [string range $pair 0 [expr {$eq - 1}]]]
+                    set cv [::lyn::util::trim [string range $pair [expr {$eq + 1}] end]]
                     dict set cookies $ck $cv
                 }
             }
@@ -276,7 +276,7 @@ namespace eval ::lyn::http {
 
         # Content-Type & Multipart / Form parsing
         set ct [expr {[dict exists $hdrs content-type] ? [dict get $hdrs content-type] : ""}]
-        set baseCt [string tolower [string trim [lindex [split $ct ";"] 0]]]
+        set baseCt [string tolower [::lyn::util::trim [lindex [split $ct ";"] 0]]]
         set formFields [dict create]
         set files [dict create]
         if {$baseCt eq "multipart/form-data" && [regexp -nocase {boundary=(?:"([^"]+)"|([^\s;]+))} $ct -> b1 b2]} {
@@ -289,7 +289,7 @@ namespace eval ::lyn::http {
         # Bearer token
         set bearer ""
         if {[dict exists $hdrs authorization] && [regexp -nocase {^Bearer\s+(.+)$} [dict get $hdrs authorization] -> tok]} {
-            set bearer [string trim $tok]
+            set bearer [::lyn::util::trim $tok]
         }
 
         return [dict create \
@@ -350,7 +350,7 @@ namespace eval ::lyn::http {
         if {$sfs ne "" && $sfs ne "same-origin" && $sfs ne "none"} {
             return 1
         }
-        set orig [string trim [header $req origin ""]]
+        set orig [::lyn::util::trim [header $req origin ""]]
         if {$orig ne ""} {
             if {[string tolower $orig] eq "null"} { return 1 }
             set defPort [expr {[is_secure $req] ? 443 : 80}]
