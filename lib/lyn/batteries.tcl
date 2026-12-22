@@ -107,7 +107,7 @@ namespace eval ::lyn::cache {
     }
 
     # Removes everything that was put here; in Redis only what has our prefix
-    proc flush {} {
+    proc clear {} {
         variable mem; variable tags; variable redis
         if {$redis ne ""} {
             foreach k [_redis_keys 0] { command DEL $k }

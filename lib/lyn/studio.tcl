@@ -582,7 +582,7 @@ namespace eval ::lyn::studio {
     }
     proc _cache_flush {st req} {
         ::lyn::body::read $req
-        ::lyn::cache::flush
+        ::lyn::cache::clear
         return [_ok]
     }
 
