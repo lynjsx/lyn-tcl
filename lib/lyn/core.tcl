@@ -428,7 +428,8 @@ namespace eval ::lyn::util {
         set n [whole $v]
         if {$n ne ""} { return $n }
         set n [decimal $v]
-        return [expr {$n eq "" || abs($n) >= 9223372036854775807 ? $def : round($n)}]
+        # Compared with 2^63 as a double: how Tcl 8.6.17 compares 2^63 with a whole number depends on the processor
+        return [expr {$n eq "" || abs($n) >= 9223372036854775808.0 ? $def : round($n)}]
     }
     proc as_double {v {def 0.0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }
