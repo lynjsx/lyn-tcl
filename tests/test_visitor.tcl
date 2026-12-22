@@ -276,9 +276,9 @@ proc Home {} {
                 [list Host localhost X-Forwarded-For $value] [list Host localhost X-Forwarded-Host $value]] {
                 foreach {method uri} {POST /_lyn/admin/api/dev-login GET /_lyn/studio/api/overview GET /_lyn/hmr} {
                     set res [_visit $app $method $uri $headers {{"id":"1"}}]
-                    set shown "$uri, [lindex $headers end-1] [::lyn::html::url_encode [string range $value 0 40]]"
-                    assert_eq [dict get $res status] 403 $shown
-                    assert_true {[dict exists [::lyn::json::parse_plain [dict get $res body]] error]} $shown
+                    set label "$uri, [lindex $headers end-1] [::lyn::html::url_encode [string range $value 0 40]]"
+                    assert_eq [dict get $res status] 403 $label
+                    assert_true {[dict exists [::lyn::json::parse_plain [dict get $res body]] error]} $label
                 }
             }
         }
