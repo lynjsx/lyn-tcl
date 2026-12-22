@@ -7,8 +7,12 @@ foreach _mod {
     crypto.tcl
     env.tcl
     http.tcl
+    body.tcl
+    visitor.tcl
+    redact.tcl
     middleware.tcl
     db.tcl
+    sqlguard.tcl
     auth.tcl
     permissions.tcl
     validation.tcl
@@ -24,6 +28,10 @@ foreach _mod {
     project.tcl
     graph.tcl
     dev.tcl
+    portinfo.tcl
+    uikit.tcl
+    registry.tcl
+    demo.tcl
     studio.tcl
     admin.tcl
     server.tcl

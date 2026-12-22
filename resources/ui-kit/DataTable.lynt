@@ -1,21 +1,69 @@
 namespace eval ui {
-    # rows: a list of objects; columns: the keys to show. A click on a heading sorts, the field filters.
-    proc DataTable {columns rows} {
+    # rows: objects; columns: the keys to show, or objects with key and label. A click on a heading sorts, the field searches, and
+    # rows can be picked: onPick, if given, gets the picked rows
+    proc DataTable {columns rows {per_page:int 10} {onPick ""}} {
+        set heads [derived {$columns.map(c => typeof c === "string" ? { key: c, label: c } : c)}]
         set order [state ""]
+        set down [state [jbool 0]]
         set find [state ""]
+        set size [state $per_page]
+        set page [state 1]
+        set picked [state [jarr {}]]
+        set found [derived {$rows
+            .map((r, i) => ({ row: r, at: i }))
+            .filter(x => $find.trim() === "" || $heads.some(c => String(x.row[c.key] ?? "").toLowerCase().includes($find.trim().toLowerCase())))
+            .sort((a, b) => $order === "" || a.row[$order] === b.row[$order] ? a.at - b.at : (a.row[$order] > b.row[$order] ? 1 : -1) * ($down ? -1 : 1))}]
+        set last [derived {Math.max(1, Math.ceil($found.length / $size))}]
+        set now [derived {Math.min($last, $page)}]
+
+        fn sort {key} {
+            $down = $order === key ? !$down : false;
+            $order = key;
+        }
+        fn pick {at} {
+            $picked = $picked.includes(at) ? $picked.filter(p => p !== at) : [...$picked, at];
+            if (typeof onPick === "function") onPick($picked.map(p => $rows[p]));
+        }
+
         return (
-            <div>
-                <input value={$find} placeholder="Filter" onInput={e => $find = e.target.value} />
-                <table>
-                    <thead><tr>{$columns.map(c => <th key={c}><button type="button" onClick={() => $order = c}>{c}</button></th>)}</tr></thead>
-                    <tbody>
-                        {$rows
-                            .filter(r => $columns.some(c => String(r[c]).toLowerCase().includes($find.toLowerCase())))
-                            .sort((a, b) => $order === "" ? 0 : (a[$order] > b[$order] ? 1 : (a[$order] < b[$order] ? -1 : 0)))
-                            .map((r, i) => <tr key={i}>{$columns.map(c => <td key={c}>{r[c]}</td>)}</tr>)}
-                    </tbody>
-                </table>
-            </div>
+            <section style="font:13px/1.4 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                    <input type="search" value={$find} placeholder="Filter" aria-label="Filter" onInput={e => { $find = e.target.value; $page = 1; }} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;min-width:200px" />
+                    <label style="color:#64748b">Rows{" "}
+                        <select value={String($size)} onChange={e => { $size = Number(e.target.value); $page = 1; }} style="padding:5px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;background:#fff">
+                            {([10, 25, 50, 100].includes($per_page) ? [10, 25, 50, 100] : [$per_page, 10, 25, 50, 100]).map(n => <option key={n} value={String(n)}>{n}</option>)}
+                        </select>
+                    </label>
+                </div>
+                <div style="overflow-x:auto">
+                    <table style="width:100%;border-collapse:collapse">
+                        <thead>
+                            <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+                                <th style="width:32px"></th>
+                                {$heads.map(c => <th key={c.key} style="padding:10px 14px;text-align:left"><button type="button" onClick={() => sort(c.key)} style="border:none;background:none;font:inherit;font-weight:600;color:#475569;cursor:pointer;padding:0">{c.label}{$order === c.key ? ($down ? " ▼" : " ▲") : ""}</button></th>)}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {$found.length === 0
+                                ? <tr><td colspan={$heads.length + 1} style="padding:20px;text-align:center;color:#64748b">Nothing found.</td></tr>
+                                : $found.slice(($now - 1) * $size, $now * $size).map(x => (
+                                    <tr key={x.at} style={"border-bottom:1px solid #f1f5f9;background:" + ($picked.includes(x.at) ? "#ecfdf5" : "#fff")}>
+                                        <td style="padding:10px 0 10px 14px"><input type="checkbox" aria-label="Pick this row" checked={$picked.includes(x.at)} onChange={() => pick(x.at)} /></td>
+                                        {$heads.map(c => <td key={c.key} style="padding:10px 14px">{String(x.row[c.key] ?? "")}</td>)}
+                                    </tr>
+                                ))}
+                        </tbody>
+                    </table>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-top:1px solid #e2e8f0;background:#f8fafc;color:#64748b">
+                    <span>{$found.length} rows{$picked.length > 0 ? ", " + $picked.length + " picked" : ""}</span>
+                    <span>
+                        <button type="button" disabled={$now <= 1} onClick={() => $page = $now - 1} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Prev</button>
+                        {" "}{$now} / {$last}{" "}
+                        <button type="button" disabled={$now >= $last} onClick={() => $page = $now + 1} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Next</button>
+                    </span>
+                </div>
+            </section>
         )
     }
 }

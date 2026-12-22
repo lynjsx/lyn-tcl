@@ -18,7 +18,7 @@ namespace eval ::lyn::json {
         if {[string is boolean -strict $v]} {
             return [list $::lyn::json::tag bool [expr {$v ? 1 : 0}]]
         }
-        return [list $::lyn::json::tag bool [expr {$v != 0 ? 1 : 0}]]
+        return [list $::lyn::json::tag bool [expr {$v ne "" && $v != 0 ? 1 : 0}]]
     }
     proc jint {v} { return [list $::lyn::json::tag int [expr {wide($v)}]] }
     proc jdouble {v} { return [list $::lyn::json::tag double [expr {double($v)}]] }
@@ -474,6 +474,14 @@ namespace eval ::lyn::json {
     }
 
     # Build typed object from plain Tcl dict (strings/ints/doubles/nulls)
+    # An id as a number or a text, whichever it is: JavaScript would round a number past 2^53
+    proc jid {v} {
+        return [expr {[regexp {^(?:0|-?[1-9][0-9]{0,15})$} $v] && abs($v) <= 9007199254740991 ? [jint $v] : [jstr $v]}]
+    }
+
+    # A text, or null for an empty one
+    proc jmaybe {v} { return [expr {$v eq "" ? [jnull] : [jstr $v]}] }
+
     proc from_dict {d {intKeys {}} {doubleKeys {}} {boolKeys {}} {nullKeys {}}} {
         set out [dict create]
         dict for {k v} $d {

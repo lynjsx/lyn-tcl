@@ -1,0 +1,31 @@
+namespace eval ui {
+    # Page numbers as links, which work without JavaScript, too. base_url ends where the number goes: "/posts?page="
+    proc Pagination {page:int last_page:int total:int {per_page:int 20} {base_url:string "?page="}} {
+        set last_page [expr {max(1, $last_page)}]
+        set page [expr {max(1, min($last_page, $page))}]
+        set from [expr {$total == 0 ? 0 : ($page - 1) * $per_page + 1}]
+        set to [expr {min($total, $page * $per_page)}]
+        set numbers [list]
+        for {set n [expr {max(1, $page - 2)}]} {$n <= min($last_page, $page + 2)} {incr n} { lappend numbers [jint $n] }
+        set first_shown [expr {max(1, $page - 2)}]
+        set last_shown [expr {min($last_page, $page + 2)}]
+        set numbers [jarr $numbers]
+        set link "padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;color:inherit"
+        set here "padding:6px 10px;border:1px solid #10b981;border-radius:6px;text-decoration:none;background:#10b981;color:#fff;font-weight:600"
+        set off "padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;color:#94a3b8"
+        return (
+            <nav aria-label="Pages" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 0;font:13px/1.4 ui-sans-serif,system-ui,sans-serif">
+                <span style="color:#64748b">Showing <strong>{$from}</strong> to <strong>{$to}</strong> of <strong>{$total}</strong></span>
+                <div style="display:flex;align-items:center;gap:6px">
+                    {$page > 1 ? <a href={$base_url + ($page - 1)} style={$link}>Prev</a> : <span style={$off}>Prev</span>}
+                    {$first_shown > 1 ? <a href={$base_url + "1"} style={$link}>1</a> : null}
+                    {$first_shown > 2 ? <span style="color:#94a3b8">…</span> : null}
+                    {$numbers.map(n => <a key={n} href={$base_url + n} aria-current={n == $page ? "page" : null} style={n == $page ? $here : $link}>{n}</a>)}
+                    {$last_shown < $last_page - 1 ? <span style="color:#94a3b8">…</span> : null}
+                    {$last_shown < $last_page ? <a href={$base_url + $last_page} style={$link}>{$last_page}</a> : null}
+                    {$page < $last_page ? <a href={$base_url + ($page + 1)} style={$link}>Next</a> : <span style={$off}>Next</span>}
+                </div>
+            </nav>
+        )
+    }
+}

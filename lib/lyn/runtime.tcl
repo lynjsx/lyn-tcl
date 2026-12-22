@@ -277,6 +277,9 @@ namespace eval ::lyn::page {
         return "/"
     }
 
+    # JavaScript in a <script>: nothing in it ends the tag, however it is written
+    proc _inline {js} { return [regsub -all -nocase {</(script)} $js {<\\/\1}] }
+
     proc document {bodyHtml opts} {
         set title [expr {[dict exists $opts title] && [dict get $opts title] ne "" ? [dict get $opts title] : "Lyn-Tcl App"}]
         set headTags [expr {[dict exists $opts headTags] ? [dict get $opts headTags] : [list]}]
@@ -290,6 +293,7 @@ namespace eval ::lyn::page {
         set layoutChain [expr {[dict exists $opts layoutChain] ? [dict get $opts layoutChain] : [list]}]
         set cspNonce [expr {[dict exists $opts cspNonce] ? [dict get $opts cspNonce] : ""}]
 
+        set bodyAttr [expr {[dict exists $opts bodyStyle] ? " style=\"[::lyn::html::escape [dict get $opts bodyStyle]]\"" : ""}]
         set ver [::lyn::browser_runtime::version]
         set nonceAttr [expr {$cspNonce ne "" ? " nonce=\"[::lyn::html::escape $cspNonce]\"" : ""}]
 
@@ -323,7 +327,10 @@ namespace eval ::lyn::page {
 
         set scripts ""
         set needsRuntime [expr {$hasInteractive || $navigation eq "spa" || $hmrPath ne ""}]
-        if {$needsRuntime} {
+        if {$needsRuntime && [dict exists $opts inlineRuntime]} {
+            # For a page that can't load anything: its frame belongs to no site
+            append scripts "\n<script data-lyn-runtime>\n[_inline [::lyn::browser_runtime::source_for lyn]]\n</script>"
+        } elseif {$needsRuntime} {
             append scripts "\n<script src=\"[::lyn::html::escape $runtimePath]?v=[::lyn::html::escape $ver]\" data-lyn-runtime${nonceAttr}></script>"
         }
         if {$navigation eq "spa"} {
@@ -336,11 +343,10 @@ namespace eval ::lyn::page {
         if {$componentJs ne ""} {
             set prelude [::lyn::browser_runtime::inline_prelude $componentJs $hasLive]
             set fullInline [expr {$prelude ne "" ? "${prelude}\n${componentJs}" : $componentJs}]
-            set safeInline [string map {"</script" "<\\/script" "</SCRIPT" "<\\/SCRIPT"} $fullInline]
-            append scripts "\n<script data-lyn-components${nonceAttr}>\n${safeInline}\n</script>"
+            append scripts "\n<script data-lyn-components${nonceAttr}>\n[_inline $fullInline]\n</script>"
         }
 
-        return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n[join $headParts "\n"]\n</head>\n<body>\n${bodyHtml}${scripts}\n</body>\n</html>"
+        return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n[join $headParts "\n"]\n</head>\n<body$bodyAttr>\n${bodyHtml}${scripts}\n</body>\n</html>"
     }
 }
 

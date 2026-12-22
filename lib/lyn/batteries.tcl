@@ -1228,6 +1228,7 @@ namespace eval ::lyn::mesh {
     variable max_nonces 100000
     variable window 60
     variable max_hops 8
+    variable timeout_ms 30000
     variable services [dict create]   ;# name -> list of addresses
     variable turn [dict create]       ;# name -> number of the next address
     variable self ""
@@ -1387,7 +1388,7 @@ namespace eval ::lyn::mesh {
 
     # Calls function `fn` of a service with typed arguments and gives its typed result
     proc call {svc fn argsList {ip ""}} {
-        variable services; variable turn; variable self; variable hop; variable ed_private; variable client
+        variable services; variable turn; variable self; variable hop; variable ed_private; variable client; variable timeout_ms
         if {![dict exists $services $svc]} { ::lyn::throw_http 503 "Service '$svc' has no address" }
         set urls [dict get $services $svc]
         set body [::lyn::util::utf8 [::lyn::json::encode [::lyn::json::obj fn [::lyn::json::jstr $fn] args [::lyn::json::jarr $argsList]]]]
@@ -1402,7 +1403,7 @@ namespace eval ::lyn::mesh {
             set headers [dict merge {Content-Type application/json Accept application/json X-Lyn-Rpc 1} \
                 [sign_request [expr {$self eq "" ? "gateway" : $self}] POST $path $body [expr {$ed_private ne "" ? "ed25519" : "hmac"}] $hop $svc $user $ip]]
             if {[catch {
-                if {$client ne ""} { uplevel #0 [list {*}$client POST $url $headers $body] } else { ::lyn::outbound::request_binary POST $url $headers $body 30000 1 }
+                if {$client ne ""} { uplevel #0 [list {*}$client POST $url $headers $body] } else { ::lyn::outbound::request_binary POST $url $headers $body $timeout_ms 1 }
             } res opts]} {
                 set why $res
                 # Only a call that never arrived may go to the next address: others may have run
@@ -1460,60 +1461,6 @@ namespace eval ::lyn::mesh {
         }
         foreach {st bodyObj headers} [::lyn::rpc::invoke_single $fn [::lyn::json::jval [::lyn::json::jget $payload args [::lyn::json::jarr {}]]] $req 1] {}
         return [::lyn::http::response_json $bodyObj $st $headers]
-    }
-}
-
-namespace eval ::lyn::uikit {
-    # Components that `lynt ui:add <Name>` copies into a project, from resources/ui-kit
-    proc list_components {} {
-        return [list \
-            [dict create name DataTable description "Table that sorts and filters in the browser" category "Data"] \
-            [dict create name Modal description "Button that opens a dialog; Escape closes it" category "Overlay"] \
-            [dict create name Toast description "Message from a shared context value" category "Feedback"] \
-            [dict create name Badge description "Short label in four tones" category "Display"] \
-            [dict create name Card description "Box with a title around anything" category "Layout"] \
-        ]
-    }
-
-    proc _resource {args} {
-        set fh [open [file join [::lyn::root_dir] resources {*}$args] r]
-        fconfigure $fh -encoding utf-8
-        set text [read $fh]
-        close $fh
-        return $text
-    }
-
-    proc source_of {name} {
-        foreach c [list_components] {
-            if {[dict get $c name] eq $name} { return [_resource ui-kit $name.lynt] }
-        }
-        error "There is no UI Kit component '$name': see `lynt ui:list`"
-    }
-
-    proc _check_name {name} {
-        if {![regexp {^[A-Z][A-Za-z0-9]*$} $name]} { error "'$name' isn't a component name: it starts with a capital and has only letters and digits" }
-    }
-
-    proc generate_component {name} {
-        _check_name $name
-        return "namespace eval app \{\n    proc ${name} {{title \"${name}\"} {children \"\"}} \{\n        return (\n            <section>\n                <h3>{\$title}</h3>\n                {\$children}\n            </section>\n        )\n    \}\n\}\n"
-    }
-
-    # A page with its server functions. With requireAuth only signed-in visitors reach any of them.
-    proc generate_crud {modelName {requireAuth 0}} {
-        _check_name $modelName
-        set open "# Everyone can open this page and call its functions: put # @Auth above each to ask for a sign-in.\n"
-        return [string map [list %Model% $modelName %lower% [string tolower $modelName] \
-            %auth% [expr {$requireAuth ? "    # @Auth\n" : ""}] %open% [expr {$requireAuth ? "" : $open}]] [_resource templates crud.lynt]]
-    }
-
-    # The page and its migration, as paths in the project with their text
-    proc crud_files {modelName {requireAuth 0}} {
-        set page [generate_crud $modelName $requireAuth]
-        set table "[string tolower $modelName]s"
-        return [list ui/pages/$table.lynt $page \
-            database/migrations/[clock format [clock seconds] -format %Y%m%d_%H%M%S -gmt 1]_create_$table.sql \
-            "-- UP\nCREATE TABLE $table (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL);\n\n-- DOWN\nDROP TABLE $table;\n"]
     }
 }
 

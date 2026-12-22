@@ -160,22 +160,6 @@ namespace eval ::lyn::http {
     variable max_multipart_parts 64            ;# H-06 part cap
     variable forwarded_https 0                 ;# a trusted proxy says that the visitor came over HTTPS
 
-    proc host_only {rawHost} {
-        set h [string trim $rawHost]
-        if {$h eq "" || [::lyn::html::has_ctrl $h]} { return "" }
-        if {[regexp {^\[([0-9a-fA-F:]+)\](?::[0-9]+)?$} $h -> ip6]} {
-            return [string tolower $ip6]
-        }
-        set colon [string last ":" $h]
-        if {$colon > 0} {
-            set port [string range $h [expr {$colon + 1}] end]
-            if {[string is integer -strict $port]} {
-                set h [string range $h 0 [expr {$colon - 1}]]
-            }
-        }
-        return [string tolower $h]
-    }
-
     proc normalized_origin_host_port {origin} {
         if {![regexp -nocase {^(https?)://([^/?#]+)} $origin -> scheme hostport]} {
             return ""

@@ -2,68 +2,195 @@
 
 namespace eval ::lyn::project {
     variable last_refresh_ms 0
-    proc load_config {rootDir} {
-        set cfg [dict create \
-            sources [dict create ui App] \
-            pages "ui/pages" \
-            cache ".lyn-cache" \
-            public "public" \
-            navigation "spa" \
-            bootstrap "" \
-            boot "" \
-        ]
-        set cfgPath [file join $rootDir lyn.json]
-        if {[file isfile $cfgPath]} {
-            set fh [open $cfgPath r]
-            fconfigure $fh -encoding utf-8
-            set raw [read $fh]
-            close $fh
-            if {[catch {
-                set typed [::lyn::json::parse $raw]
-                if {[::lyn::json::jtype $typed] ne "object"} { error "expected an object" }
-                ::lyn::json::unwrap $typed
-            } parsed]} { error "$cfgPath: $parsed" }
-            foreach k {sources pages cache public navigation bootstrap boot} {
-                if {[dict exists $parsed $k]} {
-                    dict set cfg $k [dict get $parsed $k]
+    # The last time .lynt files were compiled: {durationMs compiledFiles totalFiles time timestamp}
+    variable last_compile ""
+    # What was said about a lyn.json already: each line once in a process
+    variable told [dict create]
+
+    # A setting of lyn.json: {value} when it is right, else {} and what it must be in `what`
+    proc _setting {key type v whatVar} {
+        upvar 1 $whatVar what
+        set path [expr {$type eq "string" && ![regexp {[\x00-\x1f]} $v]}]
+        set none [expr {$type eq "string" && $v eq ""}]
+        switch -- $key {
+            name {
+                set what "the app's name, a text"
+                if {$type eq "string" && [string trim $v] ne ""} { return [list [regsub -all {\s+} [string trim $v] " "]] }
+            }
+            sources {
+                set what "an object of folders and their namespaces, {\"ui\": \"app\"}, or a list of folders"
+                set out [dict create]
+                if {$type eq "object"} {
+                    dict for {dir ns} $v {
+                        if {$dir eq "" || [::lyn::json::jtype $ns] ni {string null}} { return [list] }
+                        dict set out $dir [::lyn::json::jval $ns]
+                    }
+                } elseif {$type eq "array"} {
+                    foreach dir $v {
+                        if {[::lyn::json::jtype $dir] ne "string" || [::lyn::json::jval $dir] eq ""} { return [list] }
+                        dict set out [::lyn::json::jval $dir] ""
+                    }
+                } else {
+                    return [list]
                 }
+                return [list $out]
+            }
+            pages {
+                set what "a folder, or false for none"
+                if {$type eq "bool" && !$v} { return [list ""] }
+                if {$path} { return [list $v] }
+            }
+            public - bootstrap {
+                set what [expr {$key eq "public" ? "a folder" : "the path of a Tcl file"}]
+                if {$path} { return [list $v] }
+            }
+            components - cache - migrations - database {
+                set what [expr {$key eq "database" ? "the path of a SQLite file" : "a folder"}]
+                if {$path && !$none} { return [list $v] }
+            }
+            boot {
+                set what "the name of a procedure"
+                if {$type eq "string"} { return [list $v] }
+            }
+            navigation {
+                set what "\"spa\" or \"mpa\""
+                # "ssr" was another name for it
+                if {$type eq "string" && $v in {spa mpa ssr}} { return [list [string map {ssr mpa} $v]] }
+            }
+            port {
+                set what "a port number, 1 to 65535"
+                if {$type in {int string} && [regexp {^[1-9][0-9]{0,4}$} $v] && $v <= 65535} { return [list $v] }
             }
         }
+        return [list]
+    }
+
+    # lyn.json with its defaults. `given`: the keys it has; `problems`: {key line message …} of those that are wrong, whose
+    # default is used; `notices`: one line for each old key or folder. Without its sources there is no app, and without its
+    # bootstrap file it would run without its sign-in and access rules: those two are errors.
+    proc load_config {rootDir} {
+        set cfg [dict create name "" sources [dict create ui app] pages ui/pages components ui/components public public cache .lyn-cache \
+            navigation spa bootstrap "" boot "" database database/app.sqlite migrations database/migrations port 8080 \
+            given [list] problems [list] notices [list]]
+        set cfgPath [file join $rootDir lyn.json]
+        if {![file isfile $cfgPath]} { return $cfg }
+        # Some Windows editors start a file with a mark
+        set raw [string trimleft [_read $cfgPath] \ufeff]
+        if {[catch {::lyn::json::parse $raw} typed]} { error "$cfgPath: $typed" }
+        if {[::lyn::json::jtype $typed] ne "object"} { error "$cfgPath: expected an object, {\"pages\": \"ui/pages\"}" }
+        set given [list]; set problems [list]; set notices [list]
+        dict for {key value} [::lyn::json::jval $typed] {
+            if {![dict exists $cfg $key] || $key in {given problems notices}} { continue }
+            set type [::lyn::json::jtype $value]
+            if {$type eq "null"} { continue }
+            set right [_setting $key $type [::lyn::json::jval $value] what]
+            if {[llength $right]} {
+                dict set cfg $key [lindex $right 0]
+                lappend given $key
+                continue
+            }
+            if {$key in {sources bootstrap}} { error "$cfgPath: \"$key\" must be $what" }
+            lappend problems $key [_line_of $raw $key] "\"$key\" must be $what"
+        }
+        if {[dict get $cfg bootstrap] eq "bootstrap.tcl"} {
+            lappend notices "lyn.json: the bootstrap file now goes in app/: \"bootstrap\": \"app/boot.tcl\""
+        }
+        if {"boot" in $given} { lappend notices "lyn.json: \"boot\" isn't needed any more: call the procedure ::app::boot" }
+        foreach {key value} [list given $given problems $problems notices $notices] { dict set cfg $key $value }
         return $cfg
+    }
+
+    # The line of a key in the text of lyn.json
+    proc _line_of {raw key} {
+        if {![regexp -indices "\"$key\"\\s*:" $raw at]} { return 1 }
+        return [expr {[regexp -all \n [string range $raw 0 [lindex $at 0]]] + 1}]
+    }
+
+    # Says a line about lyn.json on the error output, once
+    proc _tell {line} {
+        variable told
+        if {[dict exists $told $line]} { return }
+        dict set told $line 1
+        catch {puts stderr $line}
     }
 
     proc new {rootDir} {
         set norm [file normalize $rootDir]
         set cfg [load_config $norm]
+        foreach line [dict get $cfg notices] { _tell $line }
+        foreach {key line message} [dict get $cfg problems] { _tell "[file join $norm lyn.json]: $message (the default is used)" }
         set envPath [file join $norm .env]
         if {[file isfile $envPath]} { ::lyn::env::load $envPath }
-        set pubRel [dict get $cfg public]
-        set pubDir [expr {$pubRel ne "" ? [file join $norm $pubRel] : ""}]
-        set cacheDir [file join $norm [dict get $cfg cache]]
-        set bootRel [dict get $cfg bootstrap]
-        set bootFile [expr {$bootRel ne "" ? [file join $norm $bootRel] : ""}]
-        set bootProc [dict get $cfg boot]
+        foreach {field key} {publicDir public cacheDir cache bootstrapFile bootstrap} {
+            set $field [expr {[dict get $cfg $key] ne "" ? [file normalize [file join $norm [dict get $cfg $key]]] : ""}]
+        }
+        if {$bootstrapFile ne "" && ![file isfile $bootstrapFile]} { error "[file join $norm lyn.json]: there is no bootstrap file [dict get $cfg bootstrap]" }
         return [dict create \
             rootDir $norm \
             config $cfg \
-            publicDir $pubDir \
+            publicDir $publicDir \
             cacheDir $cacheDir \
-            bootstrapFile $bootFile \
-            bootProc $bootProc \
+            bootstrapFile $bootstrapFile \
+            bootProc [dict get $cfg boot] \
             mtimes [dict create] \
             compiledFiles [dict create] \
             routes [::lyn::routing::new_table] \
         ]
     }
 
-    proc _scan_lynt {dir outVar} {
+    # A folder that lyn.json names, or a file in it, as a full path
+    proc path_of {proj key args} { return [file normalize [file join [dict get $proj rootDir] [dict get $proj config $key] {*}$args]] }
+
+    # A path as it is said to people: from the project's folder when it is in it
+    proc short_path {proj path} {
+        set root [dict get $proj rootDir]/
+        return [expr {[string first $root $path] == 0 ? [string range $path [string length $root] end] : $path}]
+    }
+
+    # The Tcl namespace of the files in a folder: a source folder's and the folders below it, app::pages for ui/pages
+    proc namespace_of {proj dir} {
+        set root [dict get $proj rootDir]
+        set dir [file normalize [file join $root $dir]]
+        set best ""; set found app
+        dict for {source ns} [dict get $proj config sources] {
+            set at [file normalize [file join $root $source]]
+            if {($dir eq $at || [string first $at/ $dir] == 0) && [string length $at] > [string length $best]} {
+                set best $at
+                set words [list]
+                foreach w [split [string map {\\ :: . ::} $ns] :] { if {$w ne ""} { lappend words $w } }
+                foreach w [file split [string range $dir [string length $at/] end]] { lappend words $w }
+                set found [list]
+                foreach w $words {
+                    set w [regsub -all {[^a-z0-9_]+} [string tolower $w] _]
+                    if {$w ne ""} { lappend found $w }
+                }
+                set found [expr {[llength $found] ? [join $found ::] : "app"}]
+            }
+        }
+        return $found
+    }
+
+    # The database of a project: DB_DSN of the environment or .env, else "database" in lyn.json. A relative file counts from
+    # the project's folder
+    proc database_dsn {proj} {
+        set dsn [::lyn::env::get DB_DSN ""]
+        if {$dsn eq ""} { set dsn [dict get $proj config database] }
+        regsub {^sqlite:} $dsn "" path
+        return [expr {$path eq ":memory:" ? "sqlite::memory:" : "sqlite:[file join [dict get $proj rootDir] $path]"}]
+    }
+
+    # `seen`: the folders so far as they really are, for a link that leads back up
+    proc _scan_lynt {dir outVar {seen {}}} {
         upvar 1 $outVar out
         if {![file isdirectory $dir]} { return }
+        set real [file dirname [file normalize [file join $dir x]]]
+        if {$real in $seen} { return }
+        lappend seen $real
         foreach entry [lsort [glob -nocomplain -directory $dir *]] {
             set tail [file tail $entry]
             if {[string index $tail 0] eq "."} { continue }
             if {[file isdirectory $entry]} {
-                _scan_lynt $entry out
+                _scan_lynt $entry out $seen
             } elseif {[string match "*.lynt" $tail]} {
                 lappend out $entry
             }
@@ -75,22 +202,21 @@ namespace eval ::lyn::project {
         set cfg [dict get $proj config]
         set seen [dict create]
         set files [list]
-        set sources [dict get $cfg sources]
-        if {[llength $sources] >= 2 && ([llength $sources] % 2 == 0)} {
-            foreach {relDir _ns} $sources {
-                set found [list]
-                _scan_lynt [file join $root $relDir] found
-                foreach f $found {
-                    if {![dict exists $seen $f]} { dict set seen $f 1; lappend files $f }
-                }
-            }
-        }
-        set pagesRel [dict get $cfg pages]
-        if {$pagesRel ne "" && $pagesRel ne "0" && $pagesRel ne "false"} {
+        set dirs [dict keys [dict get $cfg sources]]
+        if {[dict get $cfg pages] ne ""} { lappend dirs [dict get $cfg pages] }
+        foreach relDir $dirs {
             set found [list]
-            _scan_lynt [file join $root $pagesRel] found
+            _scan_lynt [file normalize [file join $root $relDir]] found
             foreach f $found {
                 if {![dict exists $seen $f]} { dict set seen $f 1; lappend files $f }
+            }
+        }
+        # A new file in an editor, or one that the generators are about to write
+        variable unsaved
+        dict for {f _} $unsaved {
+            if {[dict exists $seen $f] || ![string match *.lynt $f]} { continue }
+            foreach relDir $dirs {
+                if {[string first [file normalize [file join $root $relDir]]/ $f] == 0 && ![dict exists $seen $f]} { dict set seen $f 1; lappend files $f }
             }
         }
         return [lsort $files]
@@ -175,7 +301,7 @@ namespace eval ::lyn::project {
     # For a layout the second one is its folder below the pages
     proc _page_role {proj file comp} {
         set rel [dict get $proj config pages]
-        if {$rel in {"" 0 false} || [llength [dict get $comp attrs routes]] > 0} { return [list "" ""] }
+        if {$rel eq "" || [llength [dict get $comp attrs routes]] > 0} { return [list "" ""] }
         set dir [file normalize [file join [dict get $proj rootDir] $rel]]
         if {![string match "$dir/*" $file]} { return [list "" ""] }
         set rel [string range $file [expr {[string length $dir] + 1}] end]
@@ -277,9 +403,14 @@ namespace eval ::lyn::project {
     # Every error in the .lynt files, without putting them to work
     proc check {proj} {
         set errors [list]
+        set cfgPath [file join [dict get $proj rootDir] lyn.json]
+        foreach {key line message} [dict get $proj config problems] {
+            _add_error errors [dict create file $cfgPath line $line] $message
+        }
+        set config [llength $errors]
         foreach {files compiled} [_compile $proj errors] {}
         if {[llength $files] == 0} { return $errors }
-        if {[llength $errors] > 0 && [llength $compiled] == 0} { return $errors }
+        if {[llength $errors] > $config && [llength $compiled] == 0} { return $errors }
         set scan [scan_tcl $proj]
         foreach f $files {
             ::lyn::compiler::check_tcl $f [dict get $scan procs] errors [expr {"commands" in [dict get $scan open]}]
@@ -312,6 +443,7 @@ namespace eval ::lyn::project {
         set mtimes [dict create]
         set changed 0
         foreach f [discover_source_files $proj] {
+            if {![file isfile $f]} { continue }
             # Size too: two saves may fall in one second
             set mt [list [file mtime $f] [file size $f]]
             dict set mtimes $f $mt
@@ -382,6 +514,8 @@ namespace eval ::lyn::project {
         dict set proj compiledFiles $compiledFiles
         dict set proj routes $routes
         set last_refresh_ms [expr {[clock milliseconds] - $t0}]
+        variable last_compile [dict create durationMs $last_refresh_ms compiledFiles $changed totalFiles [dict size $mtimes] \
+            time [clock format [clock seconds] -format %H:%M:%S] timestamp [clock seconds]]
         return [list $changed $last_refresh_ms]
     }
 }

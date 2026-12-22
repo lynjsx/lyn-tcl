@@ -280,6 +280,18 @@ namespace eval ::lyn::db {
         return $changes
     }
 
+    # Statements as they are written, without values to put in: `?`, `:name` and `$name` in them are NULL. Returns how many rows
+    # changed
+    proc execute_text {_lyn_sql {_lyn_name "default"}} {
+        set _lyn_cmd [_cmd $_lyn_name]
+        set _lyn_from [clock microseconds]
+        set _lyn_before [$_lyn_cmd total_changes]
+        $_lyn_cmd eval $_lyn_sql
+        set _lyn_changes [expr {[$_lyn_cmd total_changes] - $_lyn_before}]
+        _log_query $_lyn_sql $_lyn_from $_lyn_changes {} $_lyn_name
+        return $_lyn_changes
+    }
+
     proc insert_get_id {sql {bindings {}} {name "default"}} {
         execute $sql $bindings $name
         return [[_cmd $name] last_insert_rowid]
@@ -483,11 +495,13 @@ namespace eval ::lyn::migrations {
         return [list [string trim $up] [string trim $down]]
     }
 
+    # {name status batch appliedAt} of each file. Looking doesn't make the table, nor the database
     proc status {dir} {
-        ensure_table
         set applied [dict create]
-        foreach r [::lyn::db::query {SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id ASC}] {
-            dict set applied [dict get $r name] $r
+        if {"_lyn_migrations" in [::lyn::db::tables]} {
+            foreach r [::lyn::db::query {SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id ASC}] {
+                dict set applied [dict get $r name] $r
+            }
         }
         set out [list]
         foreach f [lsort [glob -nocomplain -directory $dir *.sql]] {
@@ -511,11 +525,17 @@ namespace eval ::lyn::migrations {
             if {[dict get $item status] ne "pending"} { continue }
             set name [dict get $item name]
             foreach {upSql _} [_parse_sql_file [file join $dir $name]] {}
+            set mine 1
             ::lyn::db::transaction {
-                if {$upSql ne ""} { ::lyn::db::execute $upSql }
-                ::lyn::db::execute {INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)} [list $name $nextBatch [clock seconds]]
+                # Another process may have run it since the list was made
+                if {[llength [::lyn::db::query {SELECT 1 AS n FROM _lyn_migrations WHERE name = ?} [list $name]]]} {
+                    set mine 0
+                } else {
+                    if {$upSql ne ""} { ::lyn::db::execute $upSql }
+                    ::lyn::db::execute {INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)} [list $name $nextBatch [clock seconds]]
+                }
             }
-            lappend ran $name
+            if {$mine} { lappend ran $name }
         }
         return $ran
     }

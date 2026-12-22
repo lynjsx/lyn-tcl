@@ -505,24 +505,50 @@ namespace eval ::lyn::auth {
     }
 
     # Studio Dev Impersonation (disabled in production)
-    proc impersonate {idOrEmail} {
-        variable user_loader; variable table_name; variable session_user_key; variable impersonate_key
+    # The account with an id, or with an email address; "" when there is none. An id is compared as text: "7x" isn't 7
+    proc find_account {id {email ""}} {
+        variable user_loader; variable accounts_loader; variable table_name; variable identifier_col
+        if {$user_loader ne ""} { return [strip_password [uplevel #0 [list {*}$user_loader [expr {$id ne "" ? $id : $email}]]]] }
+        if {$accounts_loader eq "" && [::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
+            set have [list]
+            foreach c [::lyn::db::columns $table_name] { lappend have [dict get $c name] }
+            foreach {col value} [list id $id email $email $identifier_col $email] {
+                if {$value eq "" || $col ni $have} { continue }
+                set c [::lyn::db::quote_any $col]
+                set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_any $table_name] WHERE [expr {$col eq "id" ? "CAST($c AS TEXT) = ?" : "LOWER($c) = LOWER(?)"}] LIMIT 1" [list $value]]
+                if {[llength $rows]} { return [strip_password [lindex $rows 0]] }
+            }
+            return ""
+        }
+        foreach u [impersonatable_accounts 1000] {
+            foreach {key value} [list id $id email $email] {
+                if {$value ne "" && [dict exists $u $key] && [string equal -nocase [dict get $u $key] $value]} { return $u }
+            }
+        }
+        return ""
+    }
+
+    # Signs in as another account, for development. Nothing about the session changes when there is none like it ("" then), or
+    # when the app decides itself who is signed in (LYN_HTTP 409)
+    proc impersonate {id {email ""}} {
+        variable session_user_key; variable impersonate_key; variable session_user_resolver
         if {[::lyn::env::is_production]} { return "" }
-        set target ""
-        if {$user_loader ne ""} {
-            set target [uplevel #0 [list {*}$user_loader $idOrEmail]]
-        } elseif {[::lyn::db::is_connected]} {
-            set qt [::lyn::db::quote_ident $table_name]
-            set rows [::lyn::db::query "SELECT * FROM $qt WHERE id = ? OR LOWER(email) = LOWER(?) LIMIT 1" [list $idOrEmail $idOrEmail]]
-            if {[llength $rows] > 0} { set target [lindex $rows 0] }
-        }
+        # An address where an id belongs: ::lyn::auth::impersonate maya@example.com
+        if {$email eq "" && [string first @ $id] > 0} { set email $id; set id "" }
+        set target [find_account $id $email]
         if {$target eq ""} { return "" }
-        set clean [strip_password $target]
-        if {[user] ne "" && [::lyn::session::get $impersonate_key ""] eq ""} {
-            ::lyn::session::put $impersonate_key [user]
+        set before [user]
+        set kept [::lyn::session::get $session_user_key ""]
+        ::lyn::session::put $session_user_key $target
+        if {$session_user_resolver ne "" || [set ::lyn::auth::propagated_user] ne ""} {
+            set now [user]
+            if {$now eq "" || ![dict exists $now id] || ![dict exists $target id] || [dict get $now id] ne [dict get $target id]} {
+                if {$kept eq ""} { ::lyn::session::forget $session_user_key } else { ::lyn::session::put $session_user_key $kept }
+                ::lyn::throw_http 409 "The app decides itself who is signed in (-sessionUserResolver, or a token), so Studio can't switch the account. A resolver that starts from ::lyn::session::get $session_user_key can be switched."
+            }
         }
-        ::lyn::session::put $session_user_key $clean
-        return $clean
+        if {$before ne "" && [::lyn::session::get $impersonate_key ""] eq ""} { ::lyn::session::put $impersonate_key [expr {$kept ne "" ? $kept : $before}] }
+        return $target
     }
 
     proc stop_impersonating {} {
@@ -539,6 +565,13 @@ namespace eval ::lyn::auth {
     proc is_impersonating {} {
         variable impersonate_key
         return [expr {[::lyn::session::get $impersonate_key ""] ne ""}]
+    }
+
+    # The id of who impersonates, "" for nobody
+    proc impersonator_id {} {
+        variable impersonate_key
+        set who [::lyn::session::get $impersonate_key ""]
+        return [expr {$who ne "" && [dict exists $who id] ? [dict get $who id] : ""}]
     }
 
     proc impersonatable_accounts {{limit 50}} {

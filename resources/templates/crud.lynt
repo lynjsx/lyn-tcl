@@ -1,43 +1,210 @@
-# %Model%: list, add and delete. The table is in database/migrations: run `lynt migrate`.
-%open%namespace eval app::%lower%s {
-    proc rows {} {
-        set out [list]
-        foreach row [::lyn::db::query {SELECT id, title FROM %lower%s ORDER BY id DESC}] {
-            lappend out [::lyn::json::from_dict $row {id}]
+# %Plural%: list, search, add, change and delete the rows of the table %table%.
+%open%namespace eval %ns% {
+%auth%    # @Server
+    proc list_%plural% {{search:string ""} {sort_by:string id} {sort_dir:string DESC} {page:int 1} {per_page:int %perPage%}} {
+        set columns {id %names%}
+        if {$sort_by ni $columns} { set sort_by id }
+        set sort_dir [expr {[string toupper $sort_dir] eq "ASC" ? "ASC" : "DESC"}]
+        set per_page [expr {min(500, max(1, $per_page))}]
+        set where ""
+        set values [list]
+        set search [string trim $search]
+        if {$search ne ""} {
+            set where {WHERE %likes%}
+            foreach _ {%names%} { lappend values "%[string map {\\ \\\\ % \\% _ \\_} $search]%" }
         }
-        return [::lyn::json::jarr $out]
+        set total [dict get [lindex [::lyn::db::query "SELECT COUNT(*) AS n FROM \"%table%\" $where" $values] 0] n]
+        set last [expr {max(1, ($total + $per_page - 1) / $per_page)}]
+        set page [expr {min($last, max(1, $page))}]
+        set items [list]
+        foreach row [::lyn::db::query "SELECT id, %selectText% FROM \"%table%\" $where ORDER BY \"$sort_by\" $sort_dir LIMIT $per_page OFFSET [expr {($page - 1) * $per_page}]" $values] {
+            lappend items [::lyn::json::from_dict $row {%ints%} {%doubles%} {%bools%}]
+        }
+        return [::lyn::json::obj items [jarr $items] total [jint $total] page [jint $page] lastPage [jint $last]]
     }
 
 %auth%    # @Server
-    proc %lower%_add {title:string} {
-        set title [string trim $title]
-        if {$title eq "" || [string length $title] > 200} { ::lyn::throw_http 422 "Give a title of 1 to 200 characters" }
-        ::lyn::db::execute {INSERT INTO %lower%s (title) VALUES (?)} [list $title]
-        return [rows]
+    # @RateLimit(60, 60)
+    proc save_%singular% {input:object} {
+        set clean [::lyn::validator::validate $input {
+            %rules%
+        }]
+        set values [list]
+        foreach name {%names%} {
+            set value [dict get $clean $name]
+            lappend values [expr {$value ne "" ? $value : $name in {%bools%} ? 0 : "__LYN_NULL__"}]
+        }
+        set id [expr {[dict exists $input id] ? [dict get $input id] : 0}]
+        if {[string is wideinteger -strict $id] && $id > 0} {
+            if {![::lyn::db::execute {UPDATE "%table%" SET %sets% WHERE id = ?} [concat $values [list $id]]]} { ::lyn::throw_http 404 "%Singular% #$id isn't there any more" }
+        } else {
+            set id [::lyn::db::insert_get_id {INSERT INTO "%table%" (%select%) VALUES (%marks%)} $values]
+        }
+        return [::lyn::json::obj id [jint $id]]
     }
 
 %auth%    # @Server
-    proc %lower%_delete {id:int} {
-        ::lyn::db::execute {DELETE FROM %lower%s WHERE id = ?} [list $id]
-        return [rows]
+    # @RateLimit(30, 60)
+    proc delete_%singular% {id:int} {
+        return [jbool [expr {[::lyn::db::execute {DELETE FROM "%table%" WHERE id = ?} [list $id]] > 0}]]
     }
 
-%auth%    # @Route("/%lower%s")
-    proc %Model%Index {} {
-        Page::title "%Model%s"
-        set items [state [rows]]
-        set title [state ""]
+%auth%    proc %Plural% {} {
+        Page::title "%Plural%"
+        set columns [jarr [list \
+            %columns% \
+        ]]
+        set first [list_%plural%]
+        set items [state [::lyn::json::jget $first items]]
+        set total [state [::lyn::json::jget $first total]]
+        set page [state [::lyn::json::jget $first page]]
+        set last [state [::lyn::json::jget $first lastPage]]
+        set search [state ""]
+        set sortBy [state id]
+        set sortDir [state DESC]
+        set showForm [state [jbool 0]]
+        set draft [state [obj id [jint 0]]]
+        set error [state ""]
+        #virtual{
+        set top [state 0]
+        #}virtual
+
+        fn load {to} {
+            const found = list_%plural%($search, $sortBy, $sortDir, to, %perPage%);
+            $items = found.items;
+            $total = found.total;
+            $page = found.page;
+            $last = found.lastPage;
+        }
+        fn sort {key} {
+            $sortDir = $sortBy === key && $sortDir === "ASC" ? "DESC" : "ASC";
+            $sortBy = key;
+            load(1);
+        }
+        fn edit {row} {
+            $draft = { ...row };
+            $error = "";
+            $showForm = true;
+        }
+        fn save {e} {
+            e.preventDefault();
+            try {
+                save_%singular%($draft);
+                $showForm = false;
+                $error = "";
+                load($page);
+            } catch (err) {
+                $error = err.message;
+            }
+        }
+        fn remove {id} {
+            if (!confirm("Delete this %Singular%?")) return;
+            try {
+                delete_%singular%(id);
+                load($page);
+            } catch (err) {
+                $error = err.message;
+            }
+        }
+        fn show {row column} {
+            const value = row[column.key];
+            if (value === null || value === undefined) return "";
+            return column.type === "bool" ? (value ? "Yes" : "No") : String(value);
+        }
+
         return (
-            <section>
-                <h1>%Model%s</h1>
-                <form onSubmit={e => { e.preventDefault(); $items = %lower%_add($title); $title = ""; }}>
-                    <input value={$title} onInput={e => $title = e.target.value} placeholder="Title" />
-                    <button>Add</button>
-                </form>
-                <ul>
-                    {$items.map(it => <li key={it.id}>{it.title} <button type="button" onClick={() => $items = %lower%_delete(it.id)}>Delete</button></li>)}
-                </ul>
-            </section>
+            <main style="max-width:1040px;margin:32px auto;padding:0 16px;font:14px/1.5 ui-sans-serif,system-ui,sans-serif">
+                <section style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                        <h1 style="margin:0;font-size:18px">%Plural%</h1>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                            <input type="search" value={$search} placeholder="Search" aria-label="Search" onInput={e => { $search = e.target.value; load(1); }} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;min-width:200px" />
+                            <button type="button" onClick={() => edit({ id: 0 })} style="padding:7px 13px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">New %Singular%</button>
+                        </div>
+                    </div>
+                    {$error !== "" ? <p role="alert" style="color:#dc2626;margin:0;padding:10px 16px;font-size:13px">{$error}</p> : null}
+                    {$showForm ? (
+                        <form onSubmit={save} style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
+                            <strong>{$draft.id > 0 ? "Change %Singular% #" + $draft.id : "New %Singular%"}</strong>
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:10px 0 12px">
+                                {$columns.map(c => (
+                                    <label key={c.key} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
+                                        <span>{c.label}</span>
+                                        {c.type === "bool"
+                                            ? <input type="checkbox" name={c.key} checked={!!$draft[c.key]} onChange={e => $draft = { ...$draft, [c.key]: e.target.checked }} style="align-self:start" />
+                                            : c.type === "text"
+                                                ? <textarea name={c.key} value={String($draft[c.key] ?? "")} onInput={e => $draft = { ...$draft, [c.key]: e.target.value }} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;background:#fff"></textarea>
+                                                : <input name={c.key} type={c.type === "int" || c.type === "float" ? "number" : c.type === "email" ? "email" : "text"} step={c.type === "float" ? "any" : null} required={c.required} value={String($draft[c.key] ?? "")} onInput={e => $draft = { ...$draft, [c.key]: e.target.value }} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;background:#fff" />}
+                                    </label>
+                                ))}
+                            </div>
+                            <button style="padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">Save</button>{" "}
+                            <button type="button" onClick={() => $showForm = false} style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Cancel</button>
+                        </form>
+                    ) : null}
+                    #virtual{
+                    <div style="display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569;font-size:13px">
+                        <div style="width:64px">ID</div>
+                        {$columns.map(c => <div key={c.key} style="flex:1">{c.label}</div>)}
+                        <div style="width:150px;text-align:right">Actions</div>
+                    </div>
+                    <div onScroll={e => $top = Math.floor(e.target.scrollTop / 42)} style="height:420px;overflow-y:auto;position:relative">
+                        <div style={"height:" + $items.length * 42 + "px;position:relative"}>
+                            <div style={"transform:translateY(" + Math.max(0, $top - 5) * 42 + "px)"}>
+                                {$items.slice(Math.max(0, $top - 5), Math.max(0, $top - 5) + 22).map(row => (
+                                    <div key={row.id} style="height:42px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;font-size:13px;box-sizing:border-box">
+                                        <div style="width:64px;color:#64748b">#{row.id}</div>
+                                        {$columns.map(c => <div key={c.key} style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{show(row, c)}</div>)}
+                                        <div style="width:150px;text-align:right">
+                                            <button type="button" onClick={() => edit(row)} style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer">Edit</button>{" "}
+                                            <button type="button" onClick={() => remove(row.id)} style="padding:4px 8px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                    <p style="margin:0;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b">{$items.length} of {$total}</p>
+                    #}virtual
+                    #paged{
+                    <div style="overflow-x:auto">
+                        <table style="width:100%;border-collapse:collapse;font-size:13px">
+                            <thead>
+                                <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+                                    <th style="padding:10px 14px;text-align:left"><button type="button" onClick={() => sort("id")} style="border:none;background:none;font:inherit;font-weight:600;color:#475569;cursor:pointer;padding:0">ID{$sortBy === "id" ? ($sortDir === "ASC" ? " ▲" : " ▼") : ""}</button></th>
+                                    {$columns.map(c => (
+                                        <th key={c.key} style="padding:10px 14px;text-align:left"><button type="button" onClick={() => sort(c.key)} style="border:none;background:none;font:inherit;font-weight:600;color:#475569;cursor:pointer;padding:0">{c.label}{$sortBy === c.key ? ($sortDir === "ASC" ? " ▲" : " ▼") : ""}</button></th>
+                                    ))}
+                                    <th style="padding:10px 14px;text-align:right;color:#475569">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {$items.length === 0
+                                    ? <tr><td colspan={$columns.length + 2} style="padding:24px;text-align:center;color:#64748b">No %Plural% found.</td></tr>
+                                    : $items.map(row => (
+                                        <tr key={row.id} style="border-bottom:1px solid #f1f5f9">
+                                            <td style="padding:10px 14px;color:#64748b">#{row.id}</td>
+                                            {$columns.map(c => <td key={c.key} style="padding:10px 14px">{show(row, c)}</td>)}
+                                            <td style="padding:10px 14px;text-align:right;white-space:nowrap">
+                                                <button type="button" onClick={() => edit(row)} style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer">Edit</button>{" "}
+                                                <button type="button" onClick={() => remove(row.id)} style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+                        <span style="color:#64748b">{$total} total</span>
+                        <div style="display:flex;gap:8px;align-items:center">
+                            <button type="button" disabled={$page <= 1} onClick={() => load($page - 1)} style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Prev</button>
+                            <span>Page <strong>{$page}</strong> / {$last}</span>
+                            <button type="button" disabled={$page >= $last} onClick={() => load($page + 1)} style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Next</button>
+                        </div>
+                    </div>
+                    #}paged
+                </section>
+            </main>
         )
     }
 }

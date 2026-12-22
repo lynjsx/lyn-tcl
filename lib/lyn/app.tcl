@@ -329,13 +329,7 @@ namespace eval ::lyn::app {
         # 5. Dev HMR incremental refresh
         set compileHdr ""
         if {[dict get $app hmr] ne "" && $proj ne ""} {
-            foreach {cnt ms} [::lyn::project::refresh proj 0] {}
-            set_field $appId project $proj
-            if {$cnt > 0} {
-                set_field $appId routes [dict get $proj routes]
-                set cb [dict get $app onProjectRefresh]
-                if {$cb ne ""} { uplevel #0 $cb }
-            }
+            foreach {cnt ms} [refresh $appId] {}
             set compileHdr "lyn-compile;dur=${ms}.00;desc=\"$cnt file(s)\""
         }
 
@@ -352,6 +346,21 @@ namespace eval ::lyn::app {
             set pageRes [::lyn::http::set_header $pageRes "Server-Timing" "${compileHdr}, lyn-render;dur=${rMs}.00"]
         }
         return $pageRes
+    }
+
+    # Compiles what changed in the .lynt files since the last time. {number of files, milliseconds}
+    proc refresh {appId} {
+        set app [get $appId]
+        set proj [dict get $app project]
+        if {$proj eq ""} { return {0 0} }
+        foreach {cnt ms} [::lyn::project::refresh proj 0] {}
+        set_field $appId project $proj
+        if {$cnt > 0} {
+            set_routes $appId [dict get $proj routes]
+            set cb [dict get $app onProjectRefresh]
+            if {$cb ne ""} { uplevel #0 $cb }
+        }
+        return [list $cnt $ms]
     }
 
     proc serve {appId {host "127.0.0.1"} {port 8080} {blocking 1}} {

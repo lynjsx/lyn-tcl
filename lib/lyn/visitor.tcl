@@ -144,6 +144,19 @@ namespace eval ::lyn::visitor {
         return [expr {$name eq "" ? "(none)" : $name}]
     }
 
+    # Why a request is another site's, or "". A page of this one sends no Origin, or this Host. "null" is what a sandboxed frame
+    # sends, and this page itself where the browser hides where it came from: the browser says which of the two it is
+    proc other_site {req} {
+        set site [string tolower [string trim [::lyn::http::header $req Sec-Fetch-Site ""]]]
+        if {$site eq "cross-site"} { return "Lyn's tools don't answer requests from other sites. Open the address yourself." }
+        set origin [string trim [::lyn::http::header $req Origin ""]]
+        if {$origin eq "" || ([string tolower $origin] eq "null" && $site in {same-origin none})} { return "" }
+        set from [::lyn::http::normalized_origin_host_port $origin]
+        set to [::lyn::http::normalized_host_header [::lyn::http::header $req Host ""] [expr {[string match -nocase https:* $origin] ? 443 : 80}]]
+        if {$from ne "" && $from eq $to} { return "" }
+        return "This request is from another site ($origin)"
+    }
+
     # The names of a setting with commas, LYN_STUDIO_HOSTS=a.test,b.test
     proc names {setting} {
         set out [list]
