@@ -123,15 +123,19 @@ namespace eval ::lyn::visitor {
         return [remote_header $headers]
     }
 
+    # The address that connected. `remoteAddr` is another one behind a proxy that the app trusts: whoever may send that header
+    # would choose where they come from
+    proc peer {req} { return [expr {[dict exists $req peerAddr] ? [dict get $req peerAddr] : [dict get $req remoteAddr]}] }
+
     proc is_local {req} {
-        return [expr {[is_loopback [dict get $req remoteAddr]] && [remote_header [sent $req]] eq ""}]
+        return [expr {[is_loopback [peer $req]] && [remote_header [sent $req]] eq ""}]
     }
 
     # For a refusal: why the visitor isn't this computer, or ""
     proc reason {req} {
         set header [remote_header [sent $req]]
-        if {$header eq "" && [is_loopback [dict get $req remoteAddr]]} { return "" }
-        set how [expr {$header eq "" ? "comes from another computer ([dict get $req remoteAddr])" : "is from another computer, or came through a proxy or tunnel ($header)"}]
+        if {$header eq "" && [is_loopback [peer $req]]} { return "" }
+        set how [expr {$header eq "" ? "comes from another computer ([peer $req])" : "is from another computer, or came through a proxy or tunnel ($header)"}]
         return "This request $how: open it at localhost, on the port `lynt serve` shows"
     }
 

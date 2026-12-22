@@ -241,6 +241,7 @@ namespace eval ::lyn::rpc {
     # {name value …} in the order of the parameters, with the defaults of those that aren't given
     proc by_name {params named errorVar} {
         upvar 1 $errorVar error
+        set error ""
         set out [list]
         foreach p $params {
             set n [dict get $p name]

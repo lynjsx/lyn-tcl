@@ -267,6 +267,15 @@ namespace eval ::lyn::ratelimit {
         return [dict size $buckets]
     }
 
+    proc forget {key} { variable buckets; dict unset buckets $key }
+    # Whether something was counted within its time, without counting
+    proc is_known {key} {
+        variable buckets
+        if {![dict exists $buckets $key]} { return 0 }
+        foreach {window hits} [dict get $buckets $key] {}
+        return [expr {[lindex $hits end] + $window > [clock seconds]}]
+    }
+
     # H-12: Sliding window rate limiter
     proc hit {key maxAttempts windowSeconds} {
         variable buckets
@@ -385,13 +394,19 @@ namespace eval ::lyn::auth {
 
     # The account for these credentials, or "", without signing it in.
     proc check_credentials {identifier password} {
-        variable table_name; variable identifier_col; variable password_col; variable dummy_hash
-        if {$dummy_hash eq ""} { set dummy_hash [hash "lyn-dummy-timing-guard"] }
+        variable table_name; variable identifier_col
         set row ""
         if {[::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
             set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_ident $table_name] WHERE LOWER([::lyn::db::quote_ident $identifier_col]) = LOWER(?) LIMIT 1" [list $identifier]]
             if {[llength $rows] > 0} { set row [lindex $rows 0] }
         }
+        return [check_row $row $password]
+    }
+
+    # The account of a row of the users table, when the password is its own. For no row ("") it takes the same time
+    proc check_row {row password} {
+        variable table_name; variable password_col; variable dummy_hash
+        if {$dummy_hash eq ""} { set dummy_hash [hash "lyn-dummy-timing-guard"] }
         if {$row eq ""} {
             verify $password $dummy_hash
             return ""

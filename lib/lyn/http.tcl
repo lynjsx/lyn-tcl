@@ -305,6 +305,7 @@ namespace eval ::lyn::http {
             cookies $cookies \
             body $body \
             remoteAddr $remoteAddr \
+            peerAddr $remoteAddr \
             baseContentType $baseCt \
             formFields $formFields \
             files $files \

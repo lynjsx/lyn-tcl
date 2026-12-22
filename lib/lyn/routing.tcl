@@ -330,6 +330,12 @@ namespace eval ::lyn::routing {
                     }
                 }
             }
+            if {[dict get $ep acceptsUpload]} {
+                # The fields of a form, as its files, by their names
+                dict for {fk fv} [dict get $req formFields] {
+                    if {![dict exists $mergedArgs $fk]} { dict set mergedArgs $fk [::lyn::json::jstr $fv] }
+                }
+            }
             set rParams [dict create]
             dict for {pk pv} $pathParams { dict set rParams $pk [::lyn::json::unwrap $pv] }
             dict set req routeParams $rParams

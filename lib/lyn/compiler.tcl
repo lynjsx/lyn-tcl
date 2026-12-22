@@ -261,11 +261,19 @@ namespace eval ::lyn::compiler {
     proc _parse_attributes {comments} {
         variable attribute_words
         set attrs [dict create routes [list] isServer 0 requireAuth 0 abilities [list] permissions [list] \
-            middlewares [list] rateLimit "" admin "" service ""]
+            middlewares [list] rateLimit "" admin "" service "" summary ""]
         set strings {^\s*"([^"]+)"\s*(?:,\s*"[^"]+"\s*)*$}
-        foreach c $comments {
-            foreach {raw at} $c {}
+        for {set n 0} {$n < [llength $comments]} {incr n} {
+            foreach {raw at} [lindex $comments $n] {}
             set line [string trimright [_attribute_in $raw]]
+            if {$line eq "" && [dict get $attrs summary] eq ""} { dict set attrs summary [string trim $raw "# \t\r"] }
+            # One that is longer goes on in the comments below it, until its parentheses are closed
+            while {$line ne "" && [_is_open $line] && $n + 1 < [llength $comments]} {
+                set more [lindex $comments [expr {$n + 1}] 0]
+                if {[_attribute_in $more] ne ""} { break }
+                append line " " [string trim $more "# \t\r"]
+                incr n
+            }
             set rest $line
             while {$rest ne ""} {
                 if {![regexp {^@([A-Za-z][A-Za-z0-9_]*)(.*)$} $rest -> word rest]} { _fail $at "Can't read this attribute: $line" }
@@ -322,19 +330,79 @@ namespace eval ::lyn::compiler {
         return $attrs
     }
 
-    # @Admin(group: "Orders", type: "table", title: "Orders", order: 1, columns: "id,total", danger: true)
+    # Whether an attribute has a parenthesis that isn't closed on its line
+    proc _is_open {line} {
+        regsub -all {"[^"]*"} $line "" line
+        return [expr {[regexp -all {\(} $line] > [regexp -all {\)} $line]}]
+    }
+
+    # @Admin(group: "Orders", type: "form", title: "Refund", order: 1, danger: true, fields: {why: {options: ["late", "broken"]}})
+    # Gives what ::lyn::admin::item_spec takes: the same options as ::lyn::admin::register
     proc _admin_attribute {given at} {
         set out [dict create]
         while {$given ne ""} {
-            if {![regexp {^([a-zA-Z]+)\s*[:=]\s*("([^"]*)"|true|false|[0-9]+)\s*(?:,\s*|$)(.*)$} $given -> k v text given]} { _fail $at "Can't read this in @Admin: $given" }
-            if {[string index $v 0] eq "\""} { set v $text }
-            if {$k ni {group type title description icon order columns confirm danger submitLabel ability autoLoad}} { _fail $at "@Admin has no '$k'" }
-            if {($k eq "order" && ![string is digit -strict $v]) || ($k in {danger autoLoad} && $v ni {true false})} { _fail $at "Can't read '$k' in @Admin" }
-            if {$k eq "columns"} { set v [regexp -all -inline {[^,\s]+} $v] }
-            if {$k in {danger autoLoad}} { set v [expr {$v eq "true"}] }
-            dict set out $k $v
+            if {![regexp {^([a-zA-Z]+)\s*[:=]\s*(.*)$} $given -> k rest]} { _fail $at "Can't read this in @Admin: $given" }
+            set was $given
+            set v [_admin_value rest $at]
+            if {$v eq "" || ![regexp {^\s*(?:,\s*|$)(.*)$} $rest -> given]} { _fail $at "Can't read this in @Admin: $was" }
+            if {$k ni $::lyn::admin::spec_keys} { _fail $at "@Admin has no '$k'" }
+            set type [::lyn::json::jtype $v]
+            set plain [::lyn::json::jval $v]
+            switch -- $k {
+                order - groupOrder { set ok [expr {$type eq "int"}] }
+                danger - autoLoad - hidden { set ok [expr {$type eq "bool"}] }
+                fields { set ok [expr {$type eq "object"}]; if {$ok} { set plain [_admin_fields $v $at] } }
+                columns {
+                    set ok [expr {$type in {string array}}]
+                    set plain [expr {$type eq "string" ? [regexp -all -inline {[^,\s]+} $plain] : [::lyn::json::unwrap $v]}]
+                }
+                default { set ok [expr {$type eq "string"}] }
+            }
+            if {!$ok} { _fail $at "Can't read '$k' in @Admin" }
+            dict set out $k $plain
         }
-        if {[dict exists $out type] && [dict get $out type] ni $::lyn::admin::types} { _fail $at "@Admin has no type '[dict get $out type]', only [join $::lyn::admin::types {, }]" }
+        if {[catch {::lyn::admin::item_spec "" $out} err]} { _fail $at "@Admin: [string trim $err]" }
+        return $out
+    }
+
+    # A value as JavaScript writes it, and the text behind it: "text", 5, true, ["a", "b"], {name: "x"}. "" when it can't be read
+    proc _admin_value {textVar at} {
+        upvar 1 $textVar t
+        set t [string trimleft $t]
+        if {[regexp {^"([^"]*)"(.*)$} $t -> v t]} { return [::lyn::json::jstr $v] }
+        if {[regexp {^(true|false)(?![A-Za-z0-9_])(.*)$} $t -> v t]} { return [::lyn::json::jbool [expr {$v eq "true"}]] }
+        if {[regexp {^(-?[0-9]{1,15})(?![A-Za-z0-9_.])(.*)$} $t -> v t]} { scan $v %lld v; return [::lyn::json::jint $v] }
+        if {[regexp {^(-?[0-9]+\.[0-9]+)(?![A-Za-z0-9_.])(.*)$} $t -> v t]} { return [::lyn::json::jdouble $v] }
+        set list [regexp {^\[\s*(.*)$} $t -> t]
+        if {!$list && ![regexp {^\u007b\s*(.*)$} $t -> t]} { return "" }
+        set out [list]
+        set end [expr {$list ? "\]" : "\u007d"}]
+        while {[string index $t 0] ne $end} {
+            if {!$list} {
+                if {![regexp {^(?:"([^"]*)"|([A-Za-z_][A-Za-z0-9_]*))\s*:\s*(.*)$} $t -> quoted name t]} { return "" }
+                lappend out $quoted$name
+            }
+            set v [_admin_value t $at]
+            if {$v eq "" || ![regexp {^\s*(?:,\s*|(?=[\]\u007d]))(.*)$} $t -> t]} { return "" }
+            lappend out $v
+        }
+        set t [string range $t 1 end]
+        return [expr {$list ? [::lyn::json::jarr $out] : [::lyn::json::jobj [dict create {*}$out]]}]
+    }
+
+    # {status: {options: ["open", "paid"], label: "State"}} as {{name status options {open paid} label State}}
+    proc _admin_fields {v at} {
+        set out [list]
+        dict for {name f} [::lyn::json::jval $v] {
+            if {[::lyn::json::jtype $f] ne "object"} { _fail $at "Can't read 'fields' in @Admin: write $name: {label: \"…\"}" }
+            set field [dict create name $name]
+            dict for {k x} [::lyn::json::jval $f] {
+                if {$k in {name type}} { _fail $at "@Admin: the field '$name' has its name and type from the proc; 'input' says how it is shown" }
+                if {$k eq "options" && [::lyn::json::jtype $x] eq "object"} { set k optionLabels }
+                dict set field $k [expr {$k eq "default" ? $x : [::lyn::json::unwrap $x]}]
+            }
+            lappend out $field
+        }
         return $out
     }
 
@@ -354,7 +422,7 @@ namespace eval ::lyn::compiler {
             regexp {^([^:]+):([a-zA-Z]+)$} $name -> name type
             set type [string tolower $type]
             if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $name]} { _fail $at "'$name' isn't a parameter name" }
-            if {$type ni {any int integer double float number bool boolean string array object}} { _fail $at "Unknown type '$type' of parameter $name" }
+            if {$type ni {any int integer double float number bool boolean string array object file}} { _fail $at "Unknown type '$type' of parameter $name" }
             set has [expr {[llength $item] > 1}]
             lappend out [dict create name $name type $type optional $has default [expr {$has ? [lindex $item 1] : ""}]]
         }
@@ -2578,6 +2646,7 @@ namespace eval ::lyn::compiler {
                     attrs [dict get $p attrs] isServer [dict get $p attrs isServer] file [dict get $p file] line [dict get $p line] \
                     bodyLine [lindex [_line_col $f [dict get $p bodyAt]] 0]]
                 lappend serverProcs $entry
+                _guarded $f collect errors { _check_params $p }
                 foreach r [dict get $p attrs routes] {
                     _guarded $f collect errors {
                         if {![dict get $r isEndpoint]} { _fail [dict get $p pos] "$name returns no markup, so it can't be a page. An endpoint names its method: # @Route(\"GET\", \"[dict get $r path]\")" }
@@ -2588,6 +2657,22 @@ namespace eval ::lyn::compiler {
             lappend out [dict create file [dict get $f file] components $comps serverProcs $serverProcs endpoints $endpoints setup [dict get $f setup]]
         }
         return $out
+    }
+
+    # A file comes to an endpoint that takes a body, as part of a form; and what @Admin says of fields is about parameters
+    proc _check_params {p} {
+        set takes 0
+        foreach r [dict get $p attrs routes] { if {[dict get $r isEndpoint] && [dict get $r method] ni {GET HEAD}} { set takes 1 } }
+        set names [list]
+        foreach a [dict get $p params] {
+            lappend names [dict get $a name]
+            if {[dict get $a type] eq "file" && !$takes} { _fail [dict get $p pos] "[dict get $p name] can't get the file '[dict get $a name]': only an endpoint can, such as # @Route(\"POST\", \"/api/files\")" }
+        }
+        set admin [dict get $p attrs admin]
+        if {$admin eq "" || ![dict exists $admin fields]} { return }
+        foreach f [dict get $admin fields] {
+            if {[dict get $f name] ni $names} { _fail [dict get $p pos] "@Admin: [dict get $p name] has no parameter '[dict get $f name]'" }
+        }
     }
 
     # A page's guards are asked when it is opened. Inside another component nobody would ask them.
@@ -2864,23 +2949,6 @@ namespace eval ::lyn::compiler {
             _ensure_namespace $space
             namespace eval $space $code
         }
-        # An endpoint with # @Admin is an item that the console's page calls at its address
-        set routed [list]
-        foreach ep [dict get $compiled endpoints] {
-            lappend routed [dict get $ep name]
-            set spec [dict get $ep attrs admin]
-            if {$spec eq ""} { continue }
-            set fields [list]
-            foreach p [dict get $ep params] {
-                if {[dict get $p name] eq "req"} { continue }
-                set f [dict create name [dict get $p name] type [dict get $p type] required [expr {![dict get $p optional]}]]
-                if {[dict get $p optional]} { dict set f default [dict get $p default] }
-                lappend fields $f
-            }
-            dict set spec fields $fields
-            ::lyn::admin::register_endpoint [dict get $ep name] [dict get $ep method] [dict get $ep path] [dict get $ep name] $spec $file
-            dict set ::lyn::admin::items [dict get $ep name] discovery attribute
-        }
         foreach sp [dict get $compiled serverProcs] {
             set command [dict get $sp command]
             set name [dict get $sp name]
@@ -2901,21 +2969,16 @@ namespace eval ::lyn::compiler {
                 set body "if {\[::lyn::mesh::remote {attributes {service $service}}\] ne {}} { return \[::lyn::compiler::_call_service $service [dict get $sp name] \[list [join $names { }]\]\] }; $body"
             }
             proc $command $args $body
-            if {[dict get $sp isServer]} {
-                ::lyn::rpc::register [dict get $sp name] [dict create \
-                    name [dict get $sp name] params [dict get $sp params] attributes [dict get $sp attrs] sourceFile $file compiled 1 \
-                    handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
-            }
-            if {[dict get $sp attrs admin] ne "" && $name ni $routed} {
-                ::lyn::admin::register_compiled $name [dict get $sp attrs admin] [dict create name $name params [dict get $sp params] attributes [dict get $sp attrs] \
-                    sourceFile $file handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
-            }
+            set function [dict create name $name params [dict get $sp params] attributes [dict get $sp attrs] sourceFile $file line [dict get $sp line] \
+                namespace [dict get $sp ns] compiled 1 handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
+            if {[dict get $sp isServer]} { ::lyn::rpc::register $name $function }
+            if {[dict get $sp attrs admin] ne ""} { ::lyn::admin::register_compiled $name $function }
         }
         foreach n $namespaces { _ensure_namespace $n }
         foreach ep [dict get $compiled endpoints] {
             ::lyn::routing::add_endpoint routes [dict create \
                 method [dict get $ep method] pattern [dict get $ep path] name [dict get $ep name] params [dict get $ep params] \
-                attributes [dict get $ep attrs] sourceFile $file compiled 1 acceptsUpload [_takes_request [dict get $ep params]] \
+                attributes [dict get $ep attrs] sourceFile $file line [dict get $ep line] namespace [dict get $ep ns] compiled 1 acceptsUpload [_takes_request [dict get $ep params]] \
                 handler [list ::lyn::compiler::_call_endpoint [dict get $ep command] [dict get $ep params] [list $file [dict get $ep bodyLine]]]]
         }
         foreach comp [dict get $compiled components] {
@@ -2964,9 +3027,9 @@ namespace eval ::lyn::compiler {
         return [_result $res]
     }
 
-    # Whether an endpoint has the parameter `req`: then it can read forms and files, and may get them
+    # Whether an endpoint has the parameter `req`, or one that is a file: then it can read forms and files, and may get them
     proc _takes_request {params} {
-        foreach p $params { if {[dict get $p name] eq "req"} { return 1 } }
+        foreach p $params { if {[dict get $p name] eq "req" || [dict get $p type] eq "file"} { return 1 } }
         return 0
     }
 
@@ -2976,6 +3039,13 @@ namespace eval ::lyn::compiler {
         foreach p $params {
             set n [dict get $p name]
             if {$n eq "req"} { lappend plain $req; continue }
+            if {[dict get $p type] eq "file"} {
+                # {name type data …}, as in [dict get $req files]: see ::lyn::upload::validate
+                if {[dict exists $req files $n]} { lappend plain [dict get $req files $n]; continue }
+                if {![dict get $p optional]} { ::lyn::throw_validation [dict create $n [list "Choose a file for '$n'"]] }
+                lappend plain [dict get $p default]
+                continue
+            }
             if {![dict exists $given $n]} {
                 if {![dict get $p optional]} { ::lyn::throw_http 400 "Missing '$n'" }
                 lappend plain [dict get $p default]
@@ -2986,6 +3056,9 @@ namespace eval ::lyn::compiler {
             if {[::lyn::json::jtype $v] eq "string" && $type in {int integer double float number bool boolean}} {
                 foreach {ok v} [::lyn::routing::cast_url_param [::lyn::json::jval $v] [dict get {int int integer int double double float double number double bool bool boolean bool} $type]] {}
                 if {!$ok} { ::lyn::throw_http 400 "'$n' must be [expr {$type in {int integer} ? "an integer" : "a $type"}]" }
+            } elseif {[::lyn::json::jtype $v] eq "string" && $type in {array object}} {
+                # A list in a form or an address is JSON
+                if {![catch {::lyn::json::parse [::lyn::json::jval $v]} parsed]} { set v $parsed }
             }
             lappend plain [::lyn::json::unwrap [lindex [::lyn::rpc::_validate_typed_args [list $p] [list $v]] 0]]
         }

@@ -3,6 +3,34 @@
 namespace eval ::lyn::app {
     variable instances [dict create]
     variable seq 0
+    # The database that the last project named, as long as no code connects another one
+    variable project_dsn ""
+
+    # A project's database is opened by the first query. An app that names none, and has none in the usual place, has no database
+    proc _connect_project {proj} {
+        variable project_dsn
+        if {[::lyn::db::is_connected] && ($project_dsn eq "" || [::lyn::db::dsn] ne $project_dsn)} { return }
+        set dsn [::lyn::project::database_dsn $proj]
+        if {[::lyn::env::get DB_DSN ""] eq "" && "database" ni [dict get $proj config given] && ![file exists [string range $dsn 7 end]]} {
+            if {[::lyn::db::is_connected]} { ::lyn::db::reset }
+            return
+        }
+        set project_dsn $dsn
+        ::lyn::db::connect_later $dsn
+    }
+
+    # Runs the bootstrap file, then the procedure in it: ::app::boot, or the one that "boot" in an older lyn.json names
+    proc _boot {appId proj} {
+        set file [dict get $proj bootstrapFile]
+        if {$file eq ""} { return }
+        set named [dict get $proj bootProc]
+        # (another app in this process may have left its own)
+        if {[info commands ::app::boot] ne ""} { rename ::app::boot "" }
+        uplevel #0 [list source $file]
+        if {$named ne "" && [info commands $named] eq ""} { error "$file defines no procedure '$named', which \"boot\" in lyn.json names" }
+        set command [expr {$named ne "" ? $named : "::app::boot"}]
+        if {[info commands $command] ne ""} { uplevel #0 [list $command $appId [dict get $proj rootDir]] }
+    }
 
     proc new {{opts {}}} {
         variable instances
@@ -31,16 +59,9 @@ namespace eval ::lyn::app {
             onProjectRefresh "" \
         ]
         dict set instances $id $app
-        # Run project bootstrap script if configured in lyn.json (`bootstrap` / `boot`)
         if {$proj ne ""} {
-            set bf [expr {[dict exists $proj bootstrapFile] ? [dict get $proj bootstrapFile] : ""}]
-            set bp [expr {[dict exists $proj bootProc] ? [dict get $proj bootProc] : ""}]
-            if {$bf ne "" && [file isfile $bf]} {
-                uplevel #0 [list source $bf]
-                if {$bp ne "" && [info commands $bp] ne ""} {
-                    uplevel #0 [list $bp $id [dict get $proj rootDir]]
-                }
-            }
+            _connect_project $proj
+            _boot $id $proj
         }
         # A project whose boot procedure didn't load its .lynt files, or that has none
         set cur [get $id]
@@ -126,26 +147,14 @@ namespace eval ::lyn::app {
         set_field $appId profiler $prof
         set allowedHosts [expr {[dict exists $opts allowedHosts] ? [dict get $opts allowedHosts] : [list]}]
         set guardCmd [expr {[dict exists $opts guard] ? [dict get $opts guard] : ""}]
-        set adminObj [dict get $app admin]
-        set adminPref [expr {$adminObj ne "" ? [dict get $adminObj prefix] : ""}]
-        set st [::lyn::studio::new $appId $prof $allowedHosts $guardCmd $adminPref]
-        set_field $appId studio $st
+        set_field $appId studio [::lyn::studio::new $appId $prof $allowedHosts $guardCmd]
         return $appId
     }
 
-    # Fail-closed Admin Console in production unless guarded/requireLogin
+    # The Admin Console, at /_lyn/admin. Options: guard ability authenticate title builtInLogin requireLogin autoDiscover includeAll
+    # allowedHosts prefix studioUrl
     proc enable_admin {appId {cfg {}}} {
-        set app [get $appId]
-        if {![dict exists $cfg studioUrl] && [dict get $app studio] ne ""} {
-            dict set cfg studioUrl "/_lyn/studio"
-        }
-        set adm [::lyn::admin::new $appId $cfg]
-        set_field $appId admin $adm
-        if {[dict get $app studio] ne ""} {
-            set st [dict get $app studio]
-            dict set st adminPrefix [dict get $adm prefix]
-            set_field $appId studio $st
-        }
+        set_field $appId admin [::lyn::admin::new $appId $cfg]
         return $appId
     }
 

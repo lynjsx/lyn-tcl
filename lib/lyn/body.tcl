@@ -54,6 +54,15 @@ namespace eval ::lyn::body {
         return $v
     }
 
+    # The fields of an object in the body, {name typed-value …}
+    proc map {b key} {
+        foreach {type v} [_field $b $key] {}
+        # (an empty one is [] in PHP)
+        if {$type eq "null" || ($type eq "array" && ![llength $v])} { return [dict create] }
+        if {$type ne "object"} { _wrong $key "an object" }
+        return $v
+    }
+
     # The number of a row; "" when there is none
     proc row_id {b key} {
         set v [id $b $key]
