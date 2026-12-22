@@ -204,6 +204,8 @@ namespace eval ::cover {
             if {$rel eq "lib/lyn/lyn.tcl"} { continue }
             write_file $f "[string map [list %DIR% [list $hits]] $counter]; [instrument [read_file $f] $rel]"
         }
+        # A demo in macOS's sandbox may write what it ran, too
+        write_file $copy/lib/lyn/demo.tcl [string map [list {(literal \"/dev/null\")} "(literal \\\"/dev/null\\\") (subpath \\\"[file normalize $hits]\\\")"] [read_file $copy/lib/lyn/demo.tcl]]
         # The counters need no line of their own, so error messages keep the right line; a script's first line is a comment
         set lynt [read_file $copy/bin/lynt]
         write_file $copy/bin/lynt "#!/usr/bin/env tclsh\n$lynt"

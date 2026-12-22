@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -31,6 +35,8 @@ jobs:
         run: node tests/live_tabs.mjs
       - name: All tests (compiler, server, consoles, services, the code in the guides)
         run: bin/lynt test
+      - name: What the tests run of lib/ and bin/ (no less than it was)
+        run: tclsh tests/coverage.tcl --min=97.5
       - name: The example apps compile
         run: |
           for example in site kanban roster coop; do

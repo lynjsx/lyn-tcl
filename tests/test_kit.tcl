@@ -322,6 +322,10 @@ namespace eval ::lyntest {
             foreach {status said} [_demo $t $component "proc Demo \{\} \{\n    set got \[$script\]\n    return (<p>GOT \{\$got\}</p>)\n\}"] {}
             assert_true {$status == 500 && ![string match "*sesame*" $said] && ![string match "*GOT*" $said]} "$script: $status $said"
         }
+        # What draws a component goes on working: paths as text, characters as bytes, an id of its own
+        foreach {script want} {{file extension a/b.png} .png {file tail a/b.png} b.png {string length [encoding convertto utf-8 \u00e9]} 2 {string length [::lyn::crypto::random_bytes 9]} 9} {
+            assert_contains [lindex [_demo $t $component "proc Demo \{\} \{\n    set got \[$script\]\n    return (<p>GOT \{\$got\}</p>)\n\}"] 1] "GOT $want<" $script
+        }
         foreach what {LYN_TEST_SECRET MAIL_PASSWORD APP_KEY HOME} {
             foreach {status said} [_demo $t $component "proc Demo \{\} \{\n    set got \[::lyn::env::get $what nothing\]\n    return (<p>\{\$got\}</p>)\n\}"] {}
             assert_true {![string match *sesame* $said] && ![string match *kkkkkkkk* $said]} "$what: $said"

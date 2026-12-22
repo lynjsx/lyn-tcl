@@ -1,6 +1,6 @@
 # Upgrading
 
-## After 0.2.0
+## After 0.2.1
 
 An app from before starts as it is. `lyn.json` and the folders are now [the same in every Lyn port](project-structure.md); where yours has an
 old name, `lynt` says once what the new one is.
@@ -40,7 +40,7 @@ It has new pages, the same as in every Lyn port. What your app declares with `# 
 
 ### Studio
 
-- It has new pages and a new API, [described here](studio-api.md). The addresses `/_lyn/studio/api/…` of 0.2.0 that aren't in it are gone.
-- It refuses what came through a tunnel or a proxy that says so. Did you ever open the development server through a tunnel? Then
+- It has new pages and a new API, [described here](studio-api.md). The addresses `/_lyn/studio/api/…` of 0.2.1 that aren't in it are gone.
+- As in 0.2.1, it refuses what came through a tunnel or a proxy that says so. Did you ever open the development server through a tunnel? Then
   [read what can't be told apart](studio.md#who-gets-in).
 - The value of a secret in `.env` comes only when you ask for it.
