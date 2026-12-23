@@ -452,7 +452,9 @@ namespace eval ::lyn::admin {
         set u [::lyn::auth::user]
         # A token, or a resolver of the app, says itself who it is
         if {$u eq "" || $::lyn::auth::propagated_user ne "" || $::lyn::auth::session_user_resolver ne "" || ![_has_users] || [_get $u id] eq ""} { return $u }
-        return [::lyn::auth::find_account [dict get $u id]]
+        set account [::lyn::auth::find_account [dict get $u id]]
+        # What the table has no column for, such as a role that the app gave at the sign-in, only the session knows
+        return [expr {$account eq "" ? "" : [dict merge $u $account]}]
     }
 
     # Whether the visitor may see and use a panel. The account of the settings may use all of them; the guards of the function
