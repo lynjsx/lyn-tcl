@@ -140,7 +140,8 @@ namespace eval ::lyntest {
         set port [dict get $srv port]
 
         set sock [socket 127.0.0.1 $port]
-        fconfigure $sock -translation binary -buffering full
+        # (without waiting: the server answers in this process, and couldn't while the client waits for the rest)
+        fconfigure $sock -translation binary -buffering full -blocking 0
         puts -nonewline $sock "GET /ping HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n"
         flush $sock
         set ::lyntest::_tcp_resp ""
