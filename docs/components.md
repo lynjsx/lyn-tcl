@@ -292,7 +292,8 @@ namespace eval shop::components {
 - A `# @Server` proc that no handler calls doesn't answer: 404.
 - Refuse with `::lyn::throw_http 409 "Somebody was faster"`. The handler reads it as `err.status` and `err.message`. Failed
   [validation](endpoints.md#validation) is status 422, with the messages in `err.data.errors`.
-- Other errors are status 500. In production the visitor reads only "Internal Server Error"; the log has the rest.
+- Other errors are status 500. The visitor reads only "Internal Server Error", and the log has the rest. While you develop, a browser on
+  [your computer](security.md#your-development-server) gets the message too.
 
 Guards and other comments above a proc:
 

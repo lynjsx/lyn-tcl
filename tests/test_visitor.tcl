@@ -329,6 +329,96 @@ namespace eval app::pages {
         _studio_end $dir
     }
 
+    test_case "Errors while you develop: the developer at this computer reads what went wrong, everybody else that something did" {
+        variable tunnels; variable at_home
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::env::set_var SHOP_KEY KEY-12345678
+        lassign [make_app {
+            app/shop.lynt {
+proc fails {} {
+    ::lyn::db::query {SELECT 'redis://app:S3cr/et@1@cache' AS address}
+    error "app/cache.tcl: no redis://app:S3cr/et@1@cache:6379 with KEY-12345678"
+}
+# @Server
+proc say_it {} { fails }
+# @Server
+proc taken {} { ::lyn::throw_http 409 "Ann has app:S3cr/et@1@cache" }
+# @Route("GET", "/api/say")
+proc api_say {} { fails }
+}
+            ui/pages/broken.lynt "proc Broken {} { fails; return (<p>never</p>) }"
+            ui/pages/index.lynt "proc Home {} { return (<button onClick={() => { say_it(); taken(); }}>Ask</button>) }"
+        } {{"sources": ["app", "ui"]}}] app t dir
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::app::hot $app
+        # (a guard that lets somebody from elsewhere into Studio changes nothing here)
+        ::lyn::app::enable_studio $app {guard ::lyntest::_yes}
+        set who [list]
+        foreach {case headers} $at_home { lappend who $case $headers 127.0.0.1 1 "$case, from the network" $headers 192.0.2.7 0 }
+        foreach {case headers} $tunnels { lappend who $case $headers 127.0.0.1 0 }
+        proc _asks {app uri headers peer {method GET} {body ""}} {
+            set res [::lyn::app::handle $app [::lyn::http::request_new $method $uri $headers $body $peer]]
+            return [list [dict get $res status] [dict get $res body]]
+        }
+        proc _calls {app name headers peer} {
+            # (without Origin: behind a tunnel with HTTPS that is another site's, as long as the app doesn't trust the proxy)
+            set all {Content-Type application/json X-Lyn-Rpc 1}
+            foreach {k v} $headers { if {$k ne "Origin"} { lappend all $k $v } }
+            foreach {status body} [_asks $app /_lyn/rpc $all $peer POST "{\"fn\":\"$name\",\"args\":\[\]}"] break
+            return [list $status [dict get [::lyn::json::parse_plain $body] error]]
+        }
+        proc _logs {req msg info {status 500}} { lappend ::lyntest::logged $msg }
+        rename ::lyn::app::_log_error ::lyntest::_kept_log
+        interp alias {} ::lyn::app::_log_error {} ::lyntest::_logs
+        set rc [catch {
+            set m $::lyn::mask::text
+            set why "app/cache.tcl: no redis://app:S3cr/et@1@cache:6379 with KEY-12345678"
+            set shown "app/cache.tcl: no redis://$m@cache:6379 with $m"
+            set plain "<!doctype html><html><head><meta charset=\"utf-8\"><title>Lyn error</title></head><body><h1>500 Internal Server Error</h1>\n<p>What went wrong is said where the server runs: in its terminal, and in a browser on that computer.</p></body></html>"
+            foreach {case headers peer told} $who {
+                set ::lyntest::logged [list]
+                foreach uri {/broken /api/say} {
+                    foreach {status body} [_asks $app $uri $headers $peer] break
+                    if {$told} {
+                        assert_eq $status 500 "$uri, $case"
+                        assert_contains $body "<pre>$shown\n\n$dir/app/shop.lynt:4</pre>"
+                        assert_contains $body "<code>SELECT &#39;redis://$m@cache&#39; AS address</code>"
+                        foreach secret {S3cr KEY-12345678} { assert_not_contains $body $secret }
+                    } else { assert_eq [list $status $body] [list 500 $plain] "$uri, $case" }
+                }
+                if {!$told} { assert_eq [_asks $app /api/say [concat $headers {Accept application/json}] $peer] {500 {{"error":"Internal Server Error"}}} $case }
+                assert_eq [_calls $app say_it $headers $peer] [list 500 [if {$told} {format %s "$shown ($dir/app/shop.lynt:4)"} else {format %s "Internal server error"}]] $case
+                # The terminal has it all, whoever asked
+                assert_eq [lsort -unique $::lyntest::logged] [list $why "say_it: $why"] $case
+                # What the app says to its visitors stays as it is
+                assert_eq [_calls $app taken $headers $peer] {409 {Ann has app:S3cr/et@1@cache}} $case
+            }
+            # A file that can't be compiled
+            put_file $dir ui/pages/broken.lynt "proc Broken {} { return (<p>never</b>) }"
+            foreach {case headers peer told} $who {
+                foreach {status body} [_asks $app /broken $headers $peer] break
+                if {$told} { assert_contains $body "<pre>$dir/ui/pages/broken.lynt:1:" } else { assert_eq $body $plain $case }
+                assert_contains [lindex $::lyntest::logged end] "ui/pages/broken.lynt:1:" $case
+            }
+            # Without hot reloading, and in production, nobody reads it
+            put_file $dir ui/pages/broken.lynt "proc Broken {} { fails; return (<p>never again</p>) }"
+            foreach production {production ""} {
+                ::lyn::env::set_var APP_ENV $production
+                if {$production eq ""} { ::lyn::app::set_field $app hmr ""; ::lyn::rpc::configure -debug 0 }
+                assert_contains [_asks $app /broken {} 127.0.0.1] "<h1>500 Internal Server Error</h1>"
+                foreach words {S3cr cache.tcl SELECT} { assert_not_contains [_asks $app /broken {} 127.0.0.1] $words }
+                assert_eq [_calls $app say_it {} 127.0.0.1] {500 {Internal server error}} $production
+            }
+            assert_eq [lindex [_asks $app /broken {} 127.0.0.1] 1] "<!doctype html><html><head><meta charset=\"utf-8\"><title>500 Internal Server Error</title></head><body><h1>500 Internal Server Error</h1></body></html>"
+        } err opts]
+        interp alias {} ::lyn::app::_log_error {}
+        rename ::lyntest::_kept_log ::lyn::app::_log_error
+        ::lyn::db::reset
+        file delete -force $dir
+        if {$rc} { return -options $opts $err }
+    }
+
     test_case "Trusted proxies say nothing about who the developer is" {
         variable jar ""
         foreach users {1 0} {

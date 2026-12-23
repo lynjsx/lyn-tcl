@@ -144,6 +144,17 @@ namespace eval ::lyn::compiler {
         return [::lyn::json::jstr $val]
     }
 
+    # The default of a parameter, a text in the head of a proc, as a value of its type: 2.50 of a float is the number 2.5, false of
+    # a bool isn't the text "false". One that is no such value stays what it is: "" of an int, or of an array
+    proc default_of {param} {
+        set v [dict get $param default]
+        set typed [switch -- [string tolower [dict get $param type]] {
+            int - integer - double - float - number - bool - boolean { ::lyn::rpc::typed_default [dict get $param type] $v }
+            string { ::lyn::json::jstr $v }
+        }]
+        return [if {[::lyn::json::jtype $typed] ni {null ""}} {set typed} else {_to_jval $v}]
+    }
+
     proc place {spec at} {
         set file [dict get $spec file]
         if {$at < 0} { return $file }
@@ -524,7 +535,7 @@ namespace eval ::lyn::compiler {
                 _fail $at "Only procs, 'namespace eval', 'variable' and 'package require' can stand at the top of a .lynt file, not '$first'"
             }
             _no_attributes $comments $nothing
-            lappend setup [list [lindex $ns end] [string range $source $at [expr {$i - 1}]]]
+            lappend setup [list [lindex $ns end] [string range $source $at [expr {$i - 1}]] [lindex [::lyn::js::line_col $at] 0]]
             set comments [list]
         }
         if {[llength $nsAt] > 0} { _fail [lindex $nsAt end] "This namespace is never closed" }
@@ -2276,7 +2287,7 @@ namespace eval ::lyn::compiler {
             set defaults [list]
             foreach p [dict get $info params] {
                 if {[dict get $p optional] && [dict get $p name] ne "children"} {
-                    lappend defaults "[dict get $p name]:[::lyn::json::encode [_to_jval [dict get $p default]]]"
+                    lappend defaults "[dict get $p name]:[::lyn::json::encode [default_of $p]]"
                 }
             }
             if {[llength $defaults] > 0} { lappend def "d:()=>(\u007b[join $defaults ,]\u007d)" }
@@ -2611,7 +2622,7 @@ namespace eval ::lyn::compiler {
                     if {[dict exists $t native]} { continue }
                     if {[dict get $t isInteractive] && ($passes || ($hasChildren && [_needs_owner $t]))} { dict set c isInteractive 1 }
                     if {[dict get $t serverOnly] ne "" && [dict get $c serverOnly] eq ""} { dict set c serverOnly [dict get $t serverOnly] }
-                    if {[dict get $t live]} { dict set c liveInside 1 }
+                    if {[dict get $t live] || [dict exists $t liveInside]} { dict set c liveInside 1 }
                     if {([_uses_nav $t] || [dict get $t navInside]) && ![dict get $c navInside]} { dict set c navInside 1 }
                     if {([dict get $c isInteractive] || [dict get $c composed]) && ![dict get $t composed]} {
                         dict set t composed 1
@@ -2835,8 +2846,7 @@ namespace eval ::lyn::compiler {
                 set v [dict get $props $n]
                 if {![::lyn::json::is_jval $v]} { set v [_to_jval $v] }
             } elseif {[dict get $p optional]} {
-                set v [_to_jval [dict get $p default]]
-                if {$n eq "children"} { set v [::lyn::json::jnull] }
+                set v [expr {$n eq "children" ? [::lyn::json::jnull] : [default_of $p]}]
             } else {
                 set v [::lyn::json::jstr ""]
             }
@@ -2849,20 +2859,23 @@ namespace eval ::lyn::compiler {
         _ensure_namespace $space
         set saved $current
         set current $inst
-        set rc [catch {apply [list $names [dict get $spec script] $space] {*}$vals} res opts]
+        set lambda [list $names [dict get $spec script] $space]
+        set rc [catch {apply $lambda {*}$vals} res opts]
         set current $saved
-        if {$rc == 1} { _rethrow $res $opts [dict get $spec file] [dict get $spec bodyLine] }
+        if {$rc == 1} {
+            foreach k {file bodyLine script} { set $k [dict get $spec $k] }
+            _rethrow $res $opts $file $bodyLine [list $lambda [list $file $bodyLine $script]]
+        }
         return $inst
     }
 
-    # Throws an error of Tcl code again with its place in the .lynt file, unless it is meant for the framework
-    # (a redirect, a validation error) or has its place already
-    proc _rethrow {msg opts file firstLine} {
-        set code [lindex [dict get $opts -errorcode] 0]
-        if {![string match LYN_* $code]} {
-            if {[regexp {\((?:"apply" body|lambda term [^\n]*|procedure "[^"]*") line ([0-9]+)\)} [dict get $opts -errorinfo] -> line]} {
-                dict set opts -errorinfo "$file:[expr {$firstLine + $line - 1}]: $msg\n[dict get $opts -errorinfo]"
-            }
+    # Throws an error of Tcl code again, its trace now with the place in the .lynt file. What is meant for the framework (a redirect,
+    # a refused value) goes on as it is, and so does an error that has its place. own: see ::lyn::places::find
+    proc _rethrow {msg opts file line {own ""}} {
+        set trace [dict get $opts -errorinfo]
+        if {[lindex [dict get $opts -errorcode] 0] ni {LYN_HTTP LYN_REDIRECT LYN_VALIDATION LYN_NOT_FOUND} && [::lyn::places::marked $trace] eq ""} {
+            set place [::lyn::places::find $trace $own]
+            dict set opts -errorinfo [::lyn::places::mark $trace [expr {$place eq "" ? "$file:$line" : $place}]]
         }
         return -options $opts $msg
     }
@@ -2919,7 +2932,7 @@ namespace eval ::lyn::compiler {
             channels [::lyn::json::jarr $list] \
             rpc [::lyn::json::jstr $rpc] \
             args [::lyn::json::jarr $args] \
-            cursor [::lyn::json::jint [expr {[info commands ::lyn::live::current_cursor] ne "" ? [::lyn::live::current_cursor] : 0}]]]
+            cursor [::lyn::json::jint [::lyn::component::live_from]]]
         dict set ctx hasLive 1
     }
 
@@ -2953,10 +2966,10 @@ namespace eval ::lyn::compiler {
             if {$space ni $namespaces} { lappend namespaces $space }
         }
         foreach s [dict get $compiled setup] {
-            foreach {ns code} $s {}
+            foreach {ns code line} $s {}
             set space "::[expr {$ns eq "" ? "lynapp" : $ns}]"
             _ensure_namespace $space
-            namespace eval $space $code
+            if {[catch {namespace eval $space $code} res opts]} { return -options $opts "$file:$line: $res" }
         }
         foreach sp [dict get $compiled serverProcs] {
             set command [dict get $sp command]
@@ -2978,6 +2991,7 @@ namespace eval ::lyn::compiler {
                 set body "if {\[::lyn::mesh::remote {attributes {service $service}}\] ne {}} { return \[::lyn::compiler::_call_service $service [dict get $sp name] \[list [join $names { }]\]\] }; $body"
             }
             proc $command $args $body
+            ::lyn::places::remember $command $file [dict get $sp bodyLine] $body
             set function [dict create name $name params [dict get $sp params] attributes [dict get $sp attrs] sourceFile $file line [dict get $sp line] \
                 namespace [dict get $sp ns] compiled 1 handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
             if {[dict get $sp isServer]} { ::lyn::rpc::register $name $function }
@@ -3010,6 +3024,7 @@ namespace eval ::lyn::compiler {
     # Forgets what came from .lynt files, before they are registered again
     proc unregister_all {} {
         variable namespaces
+        ::lyn::places::forget
         ::lyn::admin::forget_compiled
         foreach spec [::lyn::rpc::all] {
             if {[dict exists $spec compiled]} { ::lyn::rpc::unregister [dict get $spec name] }
@@ -3063,7 +3078,7 @@ namespace eval ::lyn::compiler {
             set v [dict get $given $n]
             set type [dict get $p type]
             if {[::lyn::json::jtype $v] eq "string" && $type in {int integer double float number bool boolean}} {
-                foreach {ok v} [::lyn::routing::cast_url_param [::lyn::json::jval $v] [dict get {int int integer int double double float double number double bool bool boolean bool} $type]] {}
+                foreach {ok v} [::lyn::routing::cast_url_param [::lyn::json::jval $v] $type] {}
                 if {!$ok} { ::lyn::throw_http 400 "'$n' must be [expr {$type in {int integer} ? "an integer" : "a $type"}]" }
             } elseif {[::lyn::json::jtype $v] eq "string" && $type in {array object}} {
                 # A list in a form or an address is JSON

@@ -357,6 +357,7 @@ namespace eval ::lyn::component {
     variable req_js_order [list]
     variable req_has_interactive 0
     variable req_has_live 0
+    variable req_live_from ""
     variable debug_mode 0
 
     # Active render contexts stack (for nested component renders)
@@ -381,6 +382,7 @@ namespace eval ::lyn::component {
         variable req_js_order
         variable req_has_interactive
         variable req_has_live
+        variable req_live_from ""
         variable ctx_stack
         set req_seq 0
         set req_js [dict create]
@@ -497,6 +499,24 @@ namespace eval ::lyn::component {
         return $v
     }
 
+    # The number that the live values of a page go on from: the newest event before anything on the page was read. What is
+    # published while the page is made comes after it, so the browser hears of that. While nobody can read it, the page is shown
+    # all the same: with 0, as the browser asks for what is new from there on
+    proc live_from {} {
+        variable req_live_from
+        if {$req_live_from eq "" && [catch {::lyn::live::current_cursor} req_live_from opts]} {
+            ::lyn::app::_log_error {method LIVE path events} $req_live_from [dict get $opts -errorinfo]
+            set req_live_from 0
+        }
+        return $req_live_from
+    }
+
+    # Whether a component may show live values. One of Tcl code doesn't say
+    proc _may_be_live {entry} {
+        if {![dict exists $entry spec]} { return [llength $::lyn::live::rules] }
+        return [expr {[dict get $entry spec live] || [dict exists $entry spec liveInside]}]
+    }
+
     proc ctx_live {ctxVar stateKey channels initialJval rpcName {rpcArgs {}}} {
         upvar 1 $ctxVar ctx
         dict set ctx state $stateKey $initialJval
@@ -504,12 +524,11 @@ namespace eval ::lyn::component {
         foreach ch $channels { lappend chList [::lyn::json::jstr $ch] }
         set argList [list]
         foreach a $rpcArgs { lappend argList $a }
-        set cur [expr {[info commands ::lyn::live::current_cursor] ne "" ? [::lyn::live::current_cursor] : 0}]
         set liveSpec [::lyn::json::obj \
             channels [::lyn::json::jarr $chList] \
             rpc [::lyn::json::jstr $rpcName] \
             args [::lyn::json::jarr $argList] \
-            cursor [::lyn::json::jint $cur] \
+            cursor [::lyn::json::jint [live_from]] \
         ]
         dict set ctx live $stateKey $liveSpec
         dict set ctx hasLive 1
@@ -596,6 +615,7 @@ namespace eval ::lyn::component {
         set isInteractive [expr {[dict exists $entry isInteractive] ? [dict get $entry isInteractive] : 0}]
         set minJs [expr {[dict exists $entry minifiedJs] ? [dict get $entry minifiedJs] : ""}]
         set renderer [dict get $entry renderer]
+        if {[_may_be_live $entry]} { live_from }
 
         incr req_seq
         set peId "p${req_seq}"

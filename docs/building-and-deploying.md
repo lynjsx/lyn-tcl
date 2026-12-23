@@ -79,7 +79,7 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | | Development | Production |
 | --- | --- | --- |
 | Studio, hot reloading | on, for this computer | don't exist |
-| Errors | The message, and the Tcl trace in the log | "Internal Server Error"; the message is in the log |
+| Errors | The message for a browser on this computer, and the Tcl trace in the log | "Internal Server Error"; the message is in the log |
 | Session cookie | `Secure` over HTTPS | always `Secure`: sign-ins need HTTPS, or `localhost` |
 | Mail without a server | goes to a log file | an error |
 | [Admin console](admin.md) | on, for this computer; asks for a sign-in when the app has accounts | only with `--admin` or `enable_admin`; always asks for a sign-in |
@@ -99,7 +99,7 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 Errors go to stderr, so `journalctl -u shop` has them. Times are UTC:
 
 ```text
-2026-12-18 17:39:23 500 GET /orders: no such table: orders
+2026-12-18 17:39:23 500 GET /orders: no such table: orders (/srv/shop/ui/pages/orders.lynt:4)
 ```
 
 ## One process

@@ -180,12 +180,27 @@ namespace eval ::lyntest {
             same:w a {w a} ""        same:w a {w b} "The v and w must match."                same:w a {} "The v and w must match."
             different:w a {w b} ""   different:w a {w a} "The v and w must be different."
         } { assert_eq [_says $rules $value $others] $said "$rules of '$value' with $others" }
+        # A line break at the end belongs to none of them
+        foreach {rules value} {email a@b.example url https://a.example/x alpha abc alpha_num ab1 date 2026-12-23 boolean true in:red,blue red {regex:^[a-z]{2}$} ab} {
+            assert_true {[_says $rules $value] eq "" && [_says $rules "$value\n"] ne ""} $rules
+        }
+        assert_eq [::lyn::validator::validate [dict create a "5\n" b "1.50\n"] {a int b numeric}] {a 5 b 1.5}
 
         # What it gives back: only the fields with rules, and numbers as Tcl counts with them
         set ok [::lyn::validator::validate {age 08 price 010.50 code 007 admin 1 note ""} {age int price numeric code string note nullable gone sometimes|int}]
         assert_eq $ok {age 8 price 10.5 code 007 note {}}
         assert_eq [expr {[dict get $ok age] + 1}] 9
         assert_throws {::lyn::validator::validate {v 1} {v requird}} "requird"
+    }
+
+    test_case "Production: APP_ENV or LYN_ENV says so, and the other one can't take it back" {
+        clean_slate
+        foreach {app lyn is} {production "" 1    "" production 1    production development 1    development prod 1    " Production " " " 1    development "" 0    "" "" 0    productions "" 0} {
+            ::lyn::env::set_var APP_ENV $app
+            ::lyn::env::set_var LYN_ENV $lyn
+            assert_eq [::lyn::env::is_production] $is "APP_ENV='$app' LYN_ENV='$lyn'"
+        }
+        clean_slate
     }
 
     test_case "Files that aren't UTF-8 are read as they are: a page, .env and a migration" {
@@ -311,11 +326,25 @@ namespace eval ::lyntest {
             ::lyn::db::execute {INSERT INTO t VALUES (1)}
             ::lyn::db::after_commit {lappend ::lyntest::after later}
             assert_eq $::lyntest::after now
-            catch {::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (2)}; error "the inner one fails" }} said
-            assert_eq [::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (3)}; set inner ok }] ok
+            # What an inner one asked for goes with it when it is undone
+            catch {::lyn::db::transaction {
+                ::lyn::db::execute {INSERT INTO t VALUES (2)}
+                ::lyn::db::after_commit {lappend ::lyntest::after undone}
+                ::lyn::db::transaction { ::lyn::db::after_commit {lappend ::lyntest::after inside} }
+                error "the inner one fails"
+            }} said
+            assert_eq [::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (3)}; ::lyn::db::after_commit {lappend ::lyntest::after last}; set inner ok }] ok
             set outer done
         }]
-        assert_eq [list $said $got $::lyntest::after] {{the inner one fails} done {now later}}
+        assert_eq [list $said $got $::lyntest::after] {{the inner one fails} done {now later last}}
+        # One that fails is said in the log. The others are still done, and the transaction has its value
+        rename ::lyn::app::_log_error ::lyntest::_kept_log
+        proc ::lyn::app::_log_error {req msg info {status 500}} { lappend ::lyntest::logged "[dict get $req path]: $msg" [string match "*no ink*" $info] }
+        set ::lyntest::logged [list]
+        set got [::lyn::db::transaction { ::lyn::db::after_commit {error "no ink"}; ::lyn::db::after_commit {lappend ::lyntest::after next}; set outer value }]
+        rename ::lyn::app::_log_error ""
+        rename ::lyntest::_kept_log ::lyn::app::_log_error
+        assert_eq [list $got [lindex $::lyntest::after end] $::lyntest::logged] {value next {{after_commit: no ink} 1}}
         assert_eq [::lyn::db::query {SELECT n FROM t}] {{n 1} {n 3}}
         # return inside one ends it with that value, and what was written stays
         set early [list apply {{} { return "[::lyn::db::transaction {
@@ -502,19 +531,24 @@ namespace eval api {
             set res [::lyn::middleware::cors_mw $opts $req [list apply {{req} { ::lyn::http::response_text inside 200 {{Vary Accept}} }}]]
             set out [dict get $res status]
             foreach h {Origin Methods Headers Credentials} { lappend out [::lyn::http::get_header $res Access-Control-Allow-$h -] }
-            return [concat $out [list [dict get $res body]]]
+            return [concat $out [list [join [::lyn::http::all_headers $res Vary] |] [dict get $res body]]]
         }}]
         set one {origins https://partner.example methods GET headers X-Key}
-        assert_eq [{*}$asked $one GET https://partner.example] {200 https://partner.example - - - inside}
-        assert_eq [{*}$asked $one GET https://other.example] {200 - - - - inside}
-        assert_eq [{*}$asked $one GET ""] {200 - - - - inside}
-        assert_eq [{*}$asked $one OPTIONS https://partner.example] {204 https://partner.example GET X-Key - {}}
-        assert_eq [{*}$asked $one OPTIONS https://other.example] {204 - - - - {}}
-        assert_eq [{*}$asked {origins *} GET https://any.example] {200 * - - - inside}
-        assert_eq [{*}$asked [concat $one {credentials 1}] GET https://partner.example] {200 https://partner.example - - true inside}
+        assert_eq [{*}$asked $one GET https://partner.example] {200 https://partner.example - - - {Accept, Origin} inside}
+        # A cache keeps these apart from the answer for the partner
+        assert_eq [{*}$asked $one GET https://other.example] {200 - - - - {Accept, Origin} inside}
+        assert_eq [{*}$asked $one GET ""] {200 - - - - {Accept, Origin} inside}
+        assert_eq [{*}$asked $one OPTIONS https://partner.example] {204 https://partner.example GET X-Key - Origin {}}
+        assert_eq [{*}$asked $one OPTIONS https://other.example] {204 - - - - Origin {}}
+        # One answer for everybody
+        foreach origin {https://any.example ""} { assert_eq [{*}$asked {origins *} GET $origin] {200 * - - - Accept inside} $origin }
+        assert_eq [{*}$asked [concat $one {credentials 1}] GET https://partner.example] {200 https://partner.example - - true {Accept, Origin} inside}
         assert_eq [lrange [{*}$asked {origins https://partner.example credentials 1} OPTIONS https://partner.example] 1 4] \
             {https://partner.example {GET, POST, PUT, PATCH, DELETE, OPTIONS} {Content-Type, Authorization, X-CSRF-Token, X-Lyn-Rpc} true}
-        assert_eq [{*}$asked {} GET https://any.example] {200 - - - - inside}
+        assert_eq [{*}$asked {} GET https://any.example] {200 - - - - {Accept, Origin} inside}
+        foreach {has gives} {{} Origin {{Vary ""}} Origin {{Vary Accept} {vary Cookie}} {Accept, Cookie, Origin} {{Vary "Accept , ORIGIN"}} {Accept , ORIGIN} {{Vary *}} *} {
+            assert_eq [join [::lyn::http::all_headers [::lyn::http::add_vary [::lyn::http::response 200 $has] Origin] Vary] |] $gives $has
+        }
         assert_eq [_status {{*}$asked {origins {* https://a.example} credentials 1} GET ""}] LYN_CORS_CONFIG
     }
 
@@ -654,9 +688,9 @@ proc inner {} { return secret }
         }}}
         set json {Accept application/json}
         foreach {uri headers status body} {
-            /teapot {} 418 {<!doctype html><html><body><h1>418 I&#39;m a &lt;teapot&gt;</h1></body></html>}
+            /teapot {} 418 {<!doctype html><html><head><meta charset="utf-8"><title>418 I&#39;m a &lt;teapot&gt;</title></head><body><h1>418 I&#39;m a &lt;teapot&gt;</h1></body></html>}
             /teapot {Accept application/json} 418 {{"ok":false,"error":"I'm a <teapot>"}}
-            /broken {} 500 {<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>}
+            /broken {} 500 {<!doctype html><html><head><meta charset="utf-8"><title>500 Internal Server Error</title></head><body><h1>500 Internal Server Error</h1></body></html>}
             /broken {Accept application/json} 500 {{"error":"Internal Server Error"}}
         } {
             set res [::lyn::testing::get $t $uri $headers]
@@ -868,6 +902,12 @@ proc inner {} { return secret }
         foreach {text public} {8.8.8.8 1 10.1.2.3 0 ::ffff:10.1.2.3 0 64:ff9b::10.0.0.1 0 64:ff9b::8.8.8.8 1 2606:4700::1111 1 fe80::1 0 ::1 0} {
             assert_eq [::lyn::ip::is_public [::lyn::ip::parse $text]] $public $text
         }
+        # Whom a limit counts: the /64 network of an IPv6 address, an IPv4 one also when it is written inside an IPv6 one
+        foreach {text who} {
+            203.0.113.7 203.0.113.7    ::ffff:203.0.113.7 203.0.113.7    ::FFFF:cb00:7107 203.0.113.7    64:ff9b::203.0.113.7 203.0.113.7
+            2001:db8:1:2::1 2001:db8:1:2:0:0:0:0/64    2001:DB8:1:2:ffff:ffff:ffff:ffff 2001:db8:1:2:0:0:0:0/64    2001:db8:1:3::1 2001:db8:1:3:0:0:0:0/64
+            "" ""    somebody somebody    fe80::1%en0 fe80::1%en0
+        } { assert_eq [::lyn::ip::visitor $text] $who $text }
         assert_eq [::lyn::ip::in_list nonsense 0.0.0.0/0] 0
         assert_eq [::lyn::ip::in_list 10.1.2.3 {192.168.0.0/16 10.0.0.0/8}] 1
     }
@@ -953,8 +993,39 @@ proc inner {} { return secret }
             assert_eq [_status {::lyn::mailer::default_from $email $name}] LYN_MAIL_HEADER_INJECTION
         }
         assert_throws {::lyn::mailer::send {to {} subject x text y}} "no recipient"
+        # What it can't send isn't left out without a word
+        rename ::lyn::app::_log_error ::lyntest::_kept_log
+        proc ::lyn::app::_log_error {req msg info {status 500}} { lappend ::lyntest::logged $msg }
+        set ::lyntest::logged [list]
+        ::lyn::mailer::send {to a@b.example subject x text y cc c@b.example Reply-To d@b.example attachments {{name a.pdf}} note mine}
+        rename ::lyn::app::_log_error ""
+        rename ::lyntest::_kept_log ::lyn::app::_log_error
+        assert_eq [regexp -all -inline {'[^']+' was left out} $::lyntest::logged] {{'cc' was left out} {'Reply-To' was left out} {'attachments' was left out}}
+        assert_eq [dict get [lindex [::lyn::mailer::sent] end] note] mine
         ::lyn::mailer::reset
         ::lyn::db::reset
+    }
+
+    test_case "Mail: a name never adds a recipient, and never hides the others of a list" {
+        # What the header To says of a mail to these
+        set to [list apply {{to} {
+            if {![regexp {\r\nTo: (.*?)\r\nSubject: } [::lyn::mailer::build_mime [dict create from shop@x.test to $to subject x text y]] -> line]} { return none }
+            return [string map [list ",\r\n " " + "] $line]
+        }}]
+        foreach {given header} [list \
+            me@x.test me@x.test    "  me@x.test " me@x.test    <me@x.test> me@x.test    {Jo Lin <me@x.test>} {"Jo Lin" <me@x.test>}    {"Lin, Jo" <me@x.test>} {"Lin, Jo" <me@x.test>}    {Lin, Jo <me@x.test>} {"Lin, Jo" <me@x.test>} \
+            {a@x.test b@y.test} {a@x.test + b@y.test}    [list a@x.test {Jo Lin <b@y.test>}] {a@x.test + "Jo Lin" <b@y.test>}    {{Jo Lin <b@y.test>}} {"Jo Lin" <b@y.test>} \
+            {"Jo <other@y.test>" <me@x.test>} {"Jo <other@y.test>" <me@x.test>}    {other@y.test <me@x.test>} {"other@y.test" <me@x.test>} \
+            {"A \"B\" \\ C" <me@x.test>} {"A \"B\" \\ C" <me@x.test>}    {"other@y.test\\ " <me@x.test>} {"other@y.test\\" <me@x.test>}    {"other@y.test\ " <me@x.test>} {"other@y.test" <me@x.test>}    {J\o <me@x.test>} {"J\\o" <me@x.test>} \
+            "J\u7b <me@x.test>" "\"J\u7b\" <me@x.test>"    [list "J\u7b <me@x.test>"] "\"J\u7b\" <me@x.test>"    [list {"Jo <x@y.test>" <a@x.test>} {"Al" <b@y.test>}] {"Jo <x@y.test>" <a@x.test> + "Al" <b@y.test>}] {
+            assert_eq [{*}$to $given] $header $given
+        }
+        foreach given [list {<other@y.test> <me@x.test>} {<other@y.test> <me@x.test> } {"other@y.test" "third@y.test" <me@x.test>} {a@x.test, Jo <b@y.test>} {Jo "Tea" Lin <me@x.test>} {Jo <me@x.test>>} {"Jo" me@x.test} \
+            [list a@x.test {<other@y.test> <me@x.test>}]] { assert_throws [list {*}$to $given] "isn't a mail address" }
+        # In a list these have a \, as a name can: nobody could tell which it is
+        foreach given [list "other@y.test J\\ <me@x.test>" [list a@x.test "J\u7b <b@y.test>"] [list {Al <a@x.test>} "J\u7d <b@y.test>"]] {
+            assert_throws [list {*}$to $given] "can be one recipient or several"
+        }
     }
 
     test_case "Schedule: each way to write a time" {
@@ -979,7 +1050,7 @@ proc inner {} { return secret }
         assert_eq [::lyn::schedule::is_due @every_minute] 1
         assert_eq [::lyn::schedule::is_due "* * *"] 0
         foreach expression {"60 * * * *" "* 24 * * *" "* * 0 * *" "* * * 13 *" "30-10 * * * *" "*/0 * * * *" "* * * *" "a * * * *" "1, * * * *" @sometimes} {
-            assert_throws {::lyn::schedule::call x $expression {}} "Can't read the time"
+            assert_contains [::lyn::schedule::problem $expression] "Can't read the time '$expression'"
         }
         ::lyn::schedule::reset
         ::lyn::schedule::call broken @every_minute { error "no paper" }

@@ -151,6 +151,52 @@ proc Home {{first:int 0}} {
         }
     }
 
+    test_case "Parameters: the path counts before the query, and what isn't of the type gives the default, itself of that type" {
+        lassign [make_app {
+            {ui/pages/item/[id].lynt} "proc Item {id:int {tab one}} { return (<p>{\$id + 1}|{\$tab}</p>) }"
+            {ui/pages/unit/[n].lynt} "proc Unit {n:integer} { return (<p>{\$n + 1}</p>) }"
+            {ui/pages/rest/[...more].lynt} "proc Rest {more {page:int 1}} { return (<p>{\$more}|{\$page}</p>) }"
+            ui/pages/wrap.lynt "proc Wrap {{children x}} { return (<p>{\$children ?? 'nobody'}</p>) }"
+            ui/pages/need.lynt "proc Need {page:int who} { return (<p>{typeof \$page}|{\$page}|{\$who}</p>) }"
+            ui/pages/list.lynt {
+proc Lister {{page:int 1} {open:bool false} {price:float 2.50} {size:number 3} {n:integer 4} {on:boolean yes} {tags:array ""} {code 007} {zip:string 12} {children ""}} {
+    set offset [expr {($page - 1) * 20}]
+    return (<p>{[$page + 1, $offset, $open ? 'open' : 'shut', $price + 1, $size + 1, $n + 1, $on ? 'on' : 'off', $tags ? $tags.length : 'none', $code + 1, $zip + 1].join('|')}</p>)
+}
+}
+            ui/components/row.lynt {
+proc Row {{count:int 2} {price:float 2.50} {off:bool false} {zip:string 12} {any 5} {empty:int ""}} {
+    return (<b>{$count + 1}|{$price + 1}|{$off ? 'off' : 'on'}|{$zip + 1}|{$any + 1}|{$empty === '' ? 'nothing' : 'something'}</b>)
+}
+}
+            ui/pages/rows.lynt {
+proc Rows {} {
+    set open [state false]
+    return (<div><Row /><button id="show" onClick={() => $open = true}>show</button><p id="label">{$open ? <Row /> : 'closed'}</p></div>)
+}
+}
+        }] app t dir
+        set shown [list apply {{t uri} { set r [::lyn::testing::get $t $uri]; return [expr {[regexp {<p>(.*?)</p>} [dict get $r body] -> text] ? $text : [dict get $r status]}] }} $t]
+        foreach {uri want} {
+            /item/7 8|one    /item/7?id=50&tab=two 8|two    /item/7?id=x 8|one    /item/x 404    /item/010 404
+            /unit/5 6    /unit/x 404    /rest/a/b?more=c a/b|1    /rest/a?page=2 a|2
+            /need string||    /need?page=2&who=me number|2|me    /need?page=x string||    /wrap nobody    /wrap?children=y nobody
+            /need?page=2&page=3&who=me&who=you number|3|you    /need?page=2&page=x string||    /need?page[]=2 string||
+        } { assert_eq [{*}$shown $uri] $want $uri }
+        # (in the order of the page's parameters)
+        set usual {2 0 shut 3.5 4 5 on none 0071 121}
+        assert_eq [split [{*}$shown /list] |] $usual
+        assert_eq [split [{*}$shown {/list?page=3&open=On&price=.5&size=1e2&n=0&on=no&tags=["a","b"]&code=1&zip=1&children=x}] |] {4 40 open 1.5 101 1 off 2 11 11}
+        foreach {name values} [list page {x 0x10 010 1e3 true NaN "" 1.0 %201 99999999999999999999 1%00} open {maybe 2 "" %00} price {x 0x10 NaN Inf 1e999 ""} size {""} n {x 1.5} on {maybe} tags {a "" 7 {{"a":1}} {["a"}}] {
+            foreach v $values { assert_eq [split [{*}$shown "/list?$name=$v"] |] $usual "$name=$v" }
+        }
+        # The browser draws a component with the same defaults
+        with_server $dir { set page [lindex [drive $url {/rows {#show}}] 0] }
+        assert_eq [dict get $page errors] {}
+        assert_eq [dict get [lindex [dict get $page seen] 1] label] {3|3.5|on|121|6|nothing}
+        assert_contains [dict get $page source] <b>3|3.5|on|121|6|nothing</b>
+    }
+
     test_case "A namespace around a file: names are found without it, places in errors stay right" {
         clean_slate
         lassign [make_app {

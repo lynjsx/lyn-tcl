@@ -572,8 +572,11 @@ namespace eval ::lyn::admin {
             LYN_VALIDATION { return [_no $res 422] }
         }
         ::lyn::app::_log_error [lindex $command 2] $res [dict get $opts -errorinfo]
-        return [_no [expr {[::lyn::env::is_production] ? "Internal Server Error" : $res}] 500]
+        return [_no [_told [lindex $command 2] $res [dict get $opts -errorinfo]] 500]
     }
+
+    # The text of an unexpected error for this visitor
+    proc _told {req text trace} { return [if {[::lyn::app::tells_errors $req]} {::lyn::places::told $text $trace} else {format %s "Internal Server Error"}] }
 
     # In development another site's page could reach this console under a name of its own (DNS rebinding), whatever its password. A
     # server with a rule or password of its own may have any name, unless there is a list of them
@@ -625,11 +628,6 @@ namespace eval ::lyn::admin {
 
     # ------------------------------------------------------------------ signing in
 
-    # An address, or the network of an IPv6 one: one visitor has many of those
-    proc _address {req} {
-        set a [::lyn::ip::parse [dict get $req remoteAddr]]
-        return [expr {[lindex $a 0] eq "6" ? [join [lrange $a 1 4] :] : [dict get $req remoteAddr]}]
-    }
     proc _too_many {seconds} { return [_no "Too many login attempts. Try again in ${seconds}s." 429 [list [list Retry-After $seconds]]] }
 
     proc _shown {u} {
@@ -641,7 +639,7 @@ namespace eval ::lyn::admin {
     }
 
     proc _api_login {adm req} {
-        set address [_address $req]
+        set address [::lyn::ip::visitor [dict get $req remoteAddr]]
         set hit [::lyn::ratelimit::hit "admin-login:$address" 10 60]
         if {![dict get $hit allowed]} { return [_too_many [dict get $hit retryAfter]] }
         set b [::lyn::body::read $req]
@@ -879,10 +877,10 @@ namespace eval ::lyn::admin {
         return [::lyn::http::response_json [::lyn::json::obj {*}$out] [expr {$ok ? 200 : $status}] $headers]
     }
 
-    # Runs a function with its guards. In development an error's own text is shown; on a server it goes to the log
+    # Runs a function with its guards. The developer at this computer reads an error's own text; otherwise it goes to the log
     proc _run {spec args req from} {
         set was $::lyn::rpc::debug_mode
-        if {![::lyn::env::is_production]} { set ::lyn::rpc::debug_mode 1 }
+        set ::lyn::rpc::debug_mode 1
         foreach {status answer headers} [::lyn::rpc::invoke_spec $spec $args $req] {}
         set ::lyn::rpc::debug_mode $was
         if {$status < 400} { return [_outcome $from 200 "" [dict create result [::lyn::json::jget $answer result]] $headers] }
@@ -919,7 +917,7 @@ namespace eval ::lyn::admin {
                 LYN_NOT_FOUND { return [_outcome $from 404 $res] }
             }
             ::lyn::app::_log_error $req "[dict get $ep name]: $res" [dict get $opts -errorinfo]
-            return [_outcome $from 500 [expr {[::lyn::env::is_production] ? "Internal Server Error" : $res}]]
+            return [_outcome $from 500 [_told $req $res [dict get $opts -errorinfo]]]
         }
         set status [dict get $res status]
         set body [dict get $res body]

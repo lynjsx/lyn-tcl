@@ -57,9 +57,12 @@ namespace eval ::lyn::taskruns {
         if {$proj eq ""} { return [_answer failed "" "The task didn't run: this app has no project folder that `lynt schedule:run` could start it from"] }
         set dir [::lyn::activity::dir_of [dict get $proj cacheDir]]
         set began [clock microseconds]
+        set result [file join $dir runs [::lyn::activity::_stamp $began].tmp]
         if {[catch {
-            # (the process writes its result there, and nowhere when nobody waits any more)
-            set result [::lyn::util::private_temp_file run]
+            # The process writes its result there, and nowhere when nobody waits any more. That of a server which died is deleted
+            # with the other unfinished files of this folder
+            _make_folder $dir
+            close [open $result {WRONLY CREAT EXCL} 0600]
             _start [dict get $proj rootDir] $id $result
         } pipe]} {
             catch {file delete $result}
@@ -83,9 +86,12 @@ namespace eval ::lyn::taskruns {
         return [_answer failed "" $why]
     }
 
+    # Makes the folder of the runs, for this user only
+    proc _make_folder {dir} { foreach d [list $dir [file join $dir runs]] { ::lyn::activity::_make_private $d } }
+
     # {status durationMs error} once the process has said it, or ""
     proc _said {result} {
-        # (the task may have cleared the folder for temporary files)
+        # (the task may have cleared the folder)
         if {[catch {open $result rb} fh]} { return "" }
         set text [::lyn::util::text [read $fh]]
         close $fh
@@ -107,10 +113,9 @@ namespace eval ::lyn::taskruns {
         set said [list failed ""]
         if {[catch {
             # One Run now of a task at a time: a second click is a mistake
-            set dir [file join [::lyn::activity::dir_of $cacheDir] runs]
-            ::lyn::activity::_make_private [file dirname $dir]
-            ::lyn::activity::_make_private $dir
-            set lock [::lyn::filelock::take [file join $dir [string range [::lyn::crypto::sha256_hex $task] 0 39].lock] 100]
+            set dir [::lyn::activity::dir_of $cacheDir]
+            _make_folder $dir
+            set lock [::lyn::filelock::take [file join $dir runs [string range [::lyn::crypto::sha256_hex $task] 0 39].lock] 100]
         } why]} {
             lappend said "The task didn't run: [::lyn::mask::message $why]"
         } elseif {$lock eq ""} {
@@ -120,11 +125,11 @@ namespace eval ::lyn::taskruns {
         } elseif {[set at [find [::lyn::util::text [::lyn::crypto::hex_decode $task]]]] < 0} {
             lappend said {`lynt schedule:run` doesn't know this task: register it in the file that "bootstrap" in lyn.json names}
         } else {
+            # (who sees that it has ended can click again: the lock is given back before)
             set tasks [::lyn::schedule::list_tasks]
-            set ran [::lyn::schedule::run_now [lindex $tasks $at] [lindex [::lyn::activity::task_keys $tasks] $at]]
+            set ran [::lyn::schedule::run_now [lindex $tasks $at] [lindex [::lyn::activity::task_keys $tasks] $at] [list ::lyn::filelock::free $lock]]
             set said [list [dict get $ran status] [dict get $ran durationMs] [if {[dict get $ran status] eq "failed"} {::lyn::mask::message [dict get $ran error]}]]
         }
-        # (before the answer: who has it can click again)
         ::lyn::filelock::free $lock
         catch {
             set fh [open $result {WRONLY}]

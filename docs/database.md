@@ -96,14 +96,18 @@ namespace eval shop {
             set changed [::lyn::db::execute {UPDATE accounts SET cents = cents - ? WHERE id = ? AND cents >= ?} [list $cents $from $cents]]
             if {!$changed} { ::lyn::throw_http 422 "There isn't enough in the account" }
             ::lyn::db::execute {UPDATE accounts SET cents = cents + ? WHERE id = ?} [list $cents $to]
-            ::lyn::db::after_commit { ::lyn::live::publish accounts }
+            ::lyn::live::publish accounts
+            ::lyn::db::after_commit { ::lyn::cache::forget totals }
         }
     }
 }
 ```
 
 An error undoes everything. `return` ends the transaction, which is then written, and gives its value to whoever started it: the lines after
-the transaction still run. A transaction inside another is a savepoint. `after_commit` runs when the outermost one is written.
+the transaction still run. A transaction inside another is a savepoint.
+
+`after_commit` runs a command when the outermost transaction is written, and never when one that it stands in is undone. When the command
+fails, the log says so, and what was written stays. [Live events](live.md) don't need it: they go with the transaction by themselves.
 
 ## Migrations
 

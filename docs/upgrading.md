@@ -26,10 +26,25 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Form fields**: a `<textarea value={$text}>` in a condition or a list keeps its text when the page's JavaScript starts; it was emptied
   before. What a visitor typed in a field before that [stays too](components.md#state).
 - **Mail**: jobs of `::lyn::mailer::queue` are sent by `lynt queue:work` as well. Before, another process than the server didn't know them.
+  A `to` that ends with `<address>` is one recipient. Before, a name such as `"Jo <x@y.example>"` got the mail, too, and a single `{` in the last
+  name of a list hid the others.
 - **Schedules**: a database transaction that a task leaves open is undone before the next task runs. A task that ends with `return` counts as
-  run, no longer as failed.
-- **Live values**: numbers of events never start over. Before, pages that were open stood still after a restart when the app had no database
-  or one in memory, or when its file was replaced. [Pages that missed something](live.md#good-to-know) are told so once.
+  run, no longer as failed. A time that can't be read doesn't stop the app any more: only that task doesn't run, and the log says why.
+- **Jobs** that leave a transaction open fail, and what they wrote in it is undone. Before, such a job stopped `lynt queue:work`, or took the
+  writes of the jobs after it with it.
+- **Transactions**: when a transaction inside another is undone, what it asked for with `after_commit` isn't run any more.
+- **Parameters of a page** have values of their type, [else the default](pages.md). Before, the default of `{page:int 1}` was the text `1`, so
+  `{$page + 1}` showed 11, and `{open:bool false}` counted as true. A `?page=x` or `?page=0x10` reached the page as it was, and `?id=8` took the
+  place of the 7 in `/products/7`. Defaults of components have their type too: `{zip:string 12}` is a text, `{price:float 2.50}` a number.
+- **Refusals**: a page that `# @Can`, `# @Permission` or `# @RateLimit` refuses is a page with the reason; it was JSON before. A limit counts all
+  addresses of a visitor's IPv6 network together.
+- **Errors while you develop**: only a browser on your computer gets the message, without passwords and keys. A visitor elsewhere, also one who
+  comes through a tunnel or a proxy, gets "500 Internal Server Error", as in production. The terminal has all of it.
+  An error of a component has its line in the `.lynt` file now, and one of a helper or of a `::lyn::db::transaction` no longer a wrong line.
+- **Live values**: numbers of events never start over; each is at least the milliseconds of the clock. Before, pages that were open stood still
+  after a restart when the app had no database or one in memory, or when its file was replaced. [Pages that missed
+  something](live.md#good-to-know) are told so once. What is published while a page is made reaches it, too, and what is published in a
+  transaction of another database waits until that is written.
 - **Roles and groups**: `::lyn::permissions` refuses the id of a role or group that doesn't exist.
 - **Numbers that are text** stay as they are: a text such as `007` or `1e5` in a cache, an attribute or an id was changed to a number before.
 - **Tcl 9** works too. Markup [counts an emoji as two characters](browser-stdlib.md#in-markup) on every Tcl, as the browser does. With Tcl 8.5

@@ -183,7 +183,7 @@ namespace eval ::lyn::rpc {
                 return [list 404 [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $err]]]
             }
             ::lyn::app::_log_error $req "$fnName: $err" [dict get $opts -errorinfo]
-            set msg [expr {$debug_mode ? $err : "Internal server error"}]
+            set msg [if {$debug_mode && [::lyn::app::tells_errors $req]} {::lyn::places::told [::lyn::mask::message $err] [dict get $opts -errorinfo]} else {format %s "Internal server error"}]
             return [list 500 [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]]]
         }
         return $err

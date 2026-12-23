@@ -1,5 +1,6 @@
-# lib/lyn/mask.tcl — The one place that takes secrets out of messages before Lyn Studio or the Admin Console shows or keeps
-# them: the message of a server or a driver can repeat the address it was given, password included.
+# lib/lyn/mask.tcl — The one place that takes secrets out of messages before Lyn Studio, the Admin Console or the error page of a
+# development server shows or keeps them: the message of a server or a driver can repeat the address it was given, password
+# included.
 
 namespace eval ::lyn::mask {
     variable text "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"

@@ -797,7 +797,7 @@ namespace eval ::lyn::oauth {
             if {$id eq "" && ([::lyn::json::jtype $v] eq "string" || ([::lyn::json::jtype $v] eq "int" && [::lyn::json::jval $v] > 0))} { set id [::lyn::json::jval $v] }
         }
         # Without an id, different people would get the same account
-        if {$id eq "" || [string length $id] > 255} { ::lyn::throw_http 502 "The sign-in provider gave no account id" }
+        if {[::lyn::util::trim $id] eq "" || [string length $id] > 255} { ::lyn::throw_http 502 "The sign-in provider gave no account id" }
 
         set address [_text $raw email]
         set email ""

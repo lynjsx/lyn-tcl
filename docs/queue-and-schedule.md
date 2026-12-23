@@ -83,6 +83,7 @@ lynt queue:work            # runs the jobs that wait, then stops
 - A job that says nothing for a minute counts as lost, and another worker may run it again. Report progress in long ones, and write jobs so
   that running twice does no harm. The first worker can't report on it or end it any more: its next `update_progress` is an error.
 - After three workers that stopped halfway, the job counts as failed.
+- A database transaction that a job leaves open is undone, and the job fails.
 
 ## Schedules
 
@@ -98,11 +99,11 @@ lynt schedule:list
 ```
 
 Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17` and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The
-times are UTC. A time that can't be read stops the app at the start. `schedule:run` runs what is due in this minute, so it has to be called
-every minute; what was missed isn't made up for.
+times are UTC. A task whose time can't be read doesn't run: the log, `schedule:list` and Studio say why, and the others run. `schedule:run`
+runs what is due in this minute, so it has to be called every minute; what was missed isn't made up for.
 
 - Names such as `MON` aren't read. A time that never comes, such as 31 February, has no next run.
 - `schedule:run` prints which tasks ran and which failed, with the reason. One that fails doesn't stop the others of that minute, and a
-  database transaction that it leaves open is undone.
+  database transaction that it leaves open is undone: the log says so.
 - A task that still runs when it is due again starts a second time. Write one that takes longer than its interval so that this does no harm.
 - [Lyn Studio](studio.md#activity) → **Activity → Schedules** lists the tasks with their last run, and **Run now** runs one, due or not.

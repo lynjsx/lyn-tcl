@@ -166,7 +166,8 @@ namespace eval app::pages {
     proc _refused {t id {given "{}"}} {
         foreach {status answer} [_invoke $t $id $given] break
         assert_true {![::lyn::json::unwrap [::lyn::json::jget $answer ok]] && [::lyn::json::unwrap [::lyn::json::jget $answer status]] == $status} "$id: [::lyn::json::encode $answer]"
-        return [list $status [::lyn::json::jget_str $answer error]]
+        regsub { \(/[^ ]*/(ui/[^ ]*)\)$} [::lyn::json::jget_str $answer error] { (\1)} said
+        return [list $status $said]
     }
     proc _by_id {items id} { foreach it $items { if {[dict get $it id] eq $id} { return $it } }; error "There is no item $id" }
 
@@ -349,12 +350,12 @@ namespace eval app::pages {
         assert_eq [_refused $t "endpoint:GET:/api/notes/{id}" {{"id":404}}] {404 {No such note}}
         assert_eq [_refused $t "endpoint:GET:/api/notes/{id}" {{"id":410}}] {404 {Nobody has it}}
         set id "endpoint:GET:/api/notes/{id}"
-        assert_eq [_refused $t $id {{"id":405}}] {500 {secret path /etc/y}}
+        assert_eq [_refused $t $id {{"id":405}}] {500 {secret path /etc/y (ui/api/admin.lynt:51)}}
         foreach {status answer} [_invoke $t $id {{"id":406}}] break
         assert_eq "$status [dict keys [::lyn::json::unwrap [::lyn::json::jget $answer errors]]]" "422 text"
         assert_eq [_result $t $id {{"id":407}}] "plain words"
         assert_eq "[_refused $t $id {{"id":408}}] [_refused $t $id {{"id":409}}]" "409 {Not now} 410 {HTTP 410}"
-        assert_eq [_refused $t admin_rpc:breaks] {500 {secret path /etc/x}} "in development the text helps"
+        assert_eq [_refused $t admin_rpc:breaks] {500 {secret path /etc/x (ui/api/admin.lynt:26)}} "in development the text helps"
         assert_eq [_refused $t registered:kaputt] {500 kaputt}
         assert_eq [list [_result $t admin_rpc:twice] [_result $t admin_rpc:twice] [lindex [_refused $t admin_rpc:twice] 0]] {again again 429}
         assert_eq [_admin_no $t 403 invoke {{"id":"admin_rpc:boss_only"}}] Forbidden "an ability that Ann doesn't have"
@@ -395,12 +396,15 @@ namespace eval app::cache {
 }
 }}] {}
         set shown "redis://$::lyn::mask::text@cache:6379 is down"
+        # (an error that nobody meant to be read has its place after it)
+        set ends [dict create {admin_rpc:is_down {{}}} " ($dir/ui/api/cache.lynt:5)" {endpoint:GET:/api/down/{n} {{"n":1}}} " ($dir/ui/api/cache.lynt:15)"]
         foreach {id args status} {
             admin_rpc:is_down {{}} 500  admin_rpc:is_busy {{}} 409  admin_rpc:is_wrong {{}} 422
             endpoint:GET:/api/down/{n} {{"n":1}} 500  endpoint:GET:/api/down/{n} {{"n":2}} 422  endpoint:GET:/api/down/{n} {{"n":3}} 409  endpoint:GET:/api/down/{n} {{"n":4}} 503
         } {
             foreach {got answer} [_invoke $t $id $args] break
-            assert_eq "$got [::lyn::json::jget_str $answer error]" "$status $shown" "$id $args"
+            set key "$id {$args}"
+            assert_eq "$got [::lyn::json::jget_str $answer error]" "$status $shown[expr {$status == 500 ? [dict get $ends $key] : {}}]" "$id $args"
             if {$status == 422} { assert_eq [::lyn::json::unwrap [::lyn::json::jget $answer errors]] [list url [list "$shown, twice"]] "$id: of the field" }
         }
         # The app's own list of accounts can't be read. Whoever wants to sign in still has the form
@@ -643,6 +647,17 @@ namespace eval app::cache {
         foreach {status answer} [_admin_send $t login {{"email":"row","password":"pw"}}] break
         assert_eq "$status [::lyn::json::encode $answer]" {200 {"ok":true,"user":{"id":9,"name":"Zoe","email":"zoe@x.io","role":"helper"}}}
         assert_eq [dict get [_admin $t schema] mode] guarded
+        # The developer at this computer reads what an error says, an administrator who is elsewhere what is said on a server
+        set id "endpoint:GET:/api/notes/{id}"
+        foreach {ip rpc endpoint registered login} {
+            127.0.0.1 {secret path /etc/x (ui/api/admin.lynt:26)} {secret path /etc/y (ui/api/admin.lynt:51)} kaputt "the directory doesn't answer"
+            192.0.2.7 {Internal Server Error} {Internal Server Error} {Internal Server Error} {Internal Server Error}
+        } {
+            ::lyn::testing::from_ip $t $ip
+            assert_eq [list [_refused $t admin_rpc:breaks] [_refused $t $id {{"id":405}}] [_refused $t registered:kaputt]] [list [list 500 $rpc] [list 500 $endpoint] [list 500 $registered]] $ip
+            assert_eq [_admin_no $t 500 login {{"email":"breaks","password":"pw"}}] $login $ip
+            assert_eq [_refused $t admin_rpc:refuses] {409 {That one is taken}} "$ip: what is meant to be said"
+        }
         # The account of the settings doesn't go past it
         _with_env {LYN_ADMIN_PASSWORD "a long password"} { assert_eq [_login $t admin "a long password"] 401 }
         ::lyn::env::set_var APP_ENV production
@@ -679,6 +694,12 @@ namespace eval app::cache {
         assert_eq [_login $t x wrong] 429
         ::lyn::testing::from_ip $t 2001:db8:1:3::1
         assert_eq [_login $t x wrong] 401
+        # Those of IPv4 stay apart when a proxy writes them inside an IPv6 one
+        for {set i 0} {$i < 10} {incr i} { ::lyn::testing::from_ip $t ::ffff:203.0.113.5; assert_eq [_login $t x$i wrong] 401 }
+        foreach {ip status} {::ffff:203.0.113.6 401 ::ffff:203.0.113.5 429 203.0.113.5 429} {
+            ::lyn::testing::from_ip $t $ip
+            assert_eq [_login $t x wrong] $status $ip
+        }
         _studio_end $dir
     }
 
@@ -1038,8 +1059,11 @@ namespace eval app::cache {
     test_case "Hot reloading: the page finds the message on the error page, with its file and line" {
         set js [get_file [file join [::lyn::root_dir] runtime hmr.js]]
         assert_true {[regexp {title !== '([^']+)'} $js -> title]} "the title that hmr.js looks for"
-        set body [dict get [::lyn::dev::render_error_page "ui/a.lynt:3:1: <Oops>" {path /} {}] body]
+        set body [dict get [::lyn::dev::render_error_page "ui/a.lynt:3:1: <Oops>" [::lyn::http::request_new GET /] {}] body]
         assert_contains $body "<title>$title</title>"
         assert_contains $body "<pre>ui/a.lynt:3:1: &lt;Oops&gt;</pre>"
+        # (not the whole of a very long one)
+        regexp {<pre>(.*)</pre>} [dict get [::lyn::dev::render_error_page [string repeat x 100000] [::lyn::http::request_new GET /] {}] body] -> long
+        assert_eq [string length $long] 65537
     }
 }

@@ -81,32 +81,22 @@ namespace eval ::lyn::middleware {
             return -code error -errorcode {LYN_CORS_CONFIG} "CORS wildcard '*' cannot be combined with credentials=true"
         }
         set origin [::lyn::http::header $req origin ""]
-        set allowed ""
-        if {$origin ne ""} {
-            if {"*" in $origins} {
-                set allowed "*"
-            } elseif {$origin in $origins} {
-                set allowed $origin
-            }
-        }
+        set allowed [expr {"*" in $origins ? "*" : $origin in $origins ? $origin : ""}]
         if {[dict get $req method] eq "OPTIONS"} {
             set res [::lyn::http::response 204]
             if {$allowed ne ""} {
-                set res [::lyn::http::set_header $res "Access-Control-Allow-Origin" $allowed]
                 set res [::lyn::http::set_header $res "Access-Control-Allow-Methods" $methods]
                 set res [::lyn::http::set_header $res "Access-Control-Allow-Headers" $allowHdrs]
-                if {$creds} { set res [::lyn::http::set_header $res "Access-Control-Allow-Credentials" "true"] }
-                set res [::lyn::http::set_header $res "Vary" "Origin"]
             }
-            return $res
+        } else {
+            set res [{*}$next $req]
         }
-        set res [{*}$next $req]
         if {$allowed ne ""} {
             set res [::lyn::http::set_header $res "Access-Control-Allow-Origin" $allowed]
             if {$creds} { set res [::lyn::http::set_header $res "Access-Control-Allow-Credentials" "true"] }
-            set res [::lyn::http::set_header $res "Vary" "Origin"]
         }
-        return $res
+        # A cache has to keep an answer for each origin, and one for requests that don't name any
+        return [expr {$allowed eq "*" ? $res : [::lyn::http::add_vary $res Origin]}]
     }
 
     # TrustedProxies middleware (H-12): the visitor's address behind proxies you trust
@@ -249,6 +239,14 @@ namespace eval ::lyn::ip {
             if {[lrange $w 0 5] in {{0 0 0 0 0 65535} {100 65435 0 0 0 0}}} { return $v4 }
         }
         return $addr
+    }
+
+    # What a limit counts as one visitor: an IPv4 address, or the /64 network of an IPv6 one, all of whose addresses are one
+    # visitor's
+    proc visitor {address} {
+        set addr [_plain [parse $address]]
+        if {[lindex $addr 0] eq "6"} { return "[text [concat [lrange $addr 0 4] {0 0 0 0}]]/64" }
+        return [if {$addr eq ""} {set address} else {text $addr}]
     }
 
     proc in_list {text nets} {

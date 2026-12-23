@@ -6,6 +6,7 @@ namespace eval ::lyn::db {
     variable connections [dict create]
     variable conn_dsn [dict create]
     variable in_tx [dict create]
+    variable open_in [list]           ;# the connections of the open `transaction`s, the innermost last
     variable after_commit_cbs [dict create]
     variable query_listener ""
     variable opened 0                 ;# how many were opened, for the names of their commands
@@ -353,18 +354,28 @@ namespace eval ::lyn::db {
         }
     }
 
+    # The connection of the innermost open `transaction`, or ""
+    proc innermost {} { variable open_in; return [lindex $open_in end] }
+
     proc transaction {body {name "default"} {immediate 1}} {
         variable in_tx
         variable after_commit_cbs
+        variable open_in
         set cmd [_cmd $name]
+        set around $open_in
         set depth [expr {[dict exists $in_tx $name] ? [dict get $in_tx $name] : 0}]
         if {$depth > 0} {
             set sp "lyn_sp_${depth}"
             $cmd eval "SAVEPOINT $sp"
             dict set in_tx $name [expr {$depth + 1}]
+            lappend open_in $name
+            set before [dict get $after_commit_cbs $name]
             set rc [catch {uplevel 1 $body} res opts]
             dict set in_tx $name $depth
+            set open_in $around
             if {$rc != 0 && $rc != 2} {
+                # (what it asked for with after_commit goes with it)
+                dict set after_commit_cbs $name $before
                 catch {$cmd eval "ROLLBACK TO SAVEPOINT $sp"}
                 catch {$cmd eval "RELEASE SAVEPOINT $sp"}
                 return -options $opts $res
@@ -376,7 +387,9 @@ namespace eval ::lyn::db {
         $cmd eval [expr {$immediate ? "BEGIN IMMEDIATE" : "BEGIN"}]
         dict set in_tx $name 1
         dict set after_commit_cbs $name [list]
+        lappend open_in $name
         set rc [catch {uplevel 1 $body} res opts]
+        set open_in $around
         if {$rc != 0 && $rc != 2} {
             catch {$cmd eval "ROLLBACK"}
             dict set in_tx $name 0
@@ -393,20 +406,31 @@ namespace eval ::lyn::db {
         dict set in_tx $name 0
         set cbs [dict get $after_commit_cbs $name]
         dict set after_commit_cbs $name [list]
-        foreach cb $cbs { catch {uplevel #0 $cb} }
+        foreach cb $cbs {
+            # (what was written stays, so whoever started the transaction doesn't get this as its error)
+            if {[catch {uplevel #0 $cb} why failed]} { ::lyn::app::_log_error {method CALL path after_commit} $why [dict get $failed -errorinfo] }
+        }
         if {$rc == 2} { return -options $opts $res }
         return $res
     }
 
-    # Ends what a request left open: a transaction must not reach the next request. Not those of the connections in `except`
+    # Ends what a request, a job or a task left open: a transaction must not reach the next one. Not those of the connections in
+    # `except`. Gives the names of the connections that had one
     proc rollback_open {{except {}}} {
         variable connections; variable in_tx; variable after_commit_cbs
+        set ended [list]
         dict for {name cmd} $connections {
             if {$name in $except} { continue }
-            catch {$cmd eval ROLLBACK}
+            if {![catch {$cmd eval ROLLBACK}]} { lappend ended $name }
             dict set in_tx $name 0
             dict set after_commit_cbs $name [list]
         }
+        return $ended
+    }
+
+    # What is said of a job or a task that left a transaction open
+    proc left_open_text {names} {
+        return "It left a transaction open in the database '[join $names "' and in '"]', so what it wrote there was undone: end it with COMMIT, or use ::lyn::db::transaction"
     }
 
     # The connections with an open transaction, also one that was begun with a statement
@@ -558,6 +582,11 @@ namespace eval ::lyn::migrations {
         return [list [string trim $up] [string trim $down]]
     }
 
+    # The database's error doesn't say in which file it is
+    proc _about {what script} {
+        if {[catch {uplevel 1 $script} why opts]} { return -options $opts "$what: $why" }
+    }
+
     # {name status batch appliedAt} of each file. Looking doesn't make the table, nor the database
     proc status {dir {conn "default"}} {
         set applied [dict create]
@@ -589,7 +618,7 @@ namespace eval ::lyn::migrations {
             set name [dict get $item name]
             foreach {upSql _} [_parse_sql_file [file join $dir $name]] {}
             set mine 1
-            ::lyn::db::transaction {
+            _about "Migration $name failed" {::lyn::db::transaction {
                 # Another process may have run it since the list was made
                 if {[llength [::lyn::db::query {SELECT 1 AS n FROM _lyn_migrations WHERE name = ?} [list $name] $conn]]} {
                     set mine 0
@@ -597,7 +626,7 @@ namespace eval ::lyn::migrations {
                     if {$upSql ne ""} { ::lyn::db::execute_text $upSql $conn }
                     ::lyn::db::execute {INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)} [list $name $nextBatch [clock seconds]] $conn
                 }
-            } $conn
+            } $conn}
             if {$mine} { lappend ran $name }
         }
         return $ran
@@ -618,13 +647,13 @@ namespace eval ::lyn::migrations {
                 foreach {_ downSql} [_parse_sql_file $path] {}
             }
             set mine 0
-            ::lyn::db::transaction {
+            _about "Rolling $name back failed" {::lyn::db::transaction {
                 # Another process may have undone it since the list was made
                 if {[::lyn::db::execute {DELETE FROM _lyn_migrations WHERE name = ?} [list $name] $conn]} {
                     set mine 1
                     if {$downSql ne ""} { ::lyn::db::execute_text $downSql $conn }
                 }
-            } $conn
+            } $conn}
             if {$mine} { lappend rolled $name }
         }
         return $rolled

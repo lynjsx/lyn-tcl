@@ -510,20 +510,36 @@ namespace eval ::lyn::mailer {
         variable default_from_name $name
     }
 
-    # {name address} of "Maya Lin <maya@example.com>" or a bare address
+    # {name address} of `maya@example.com`, `Maya Lin <maya@example.com>` or `"Lin <tea>" <maya@example.com>`. In quotes a name may have
+    # any character: a quote or a backslash has a \ in front of it there
     proc _address {text} {
         set name ""
         set addr [::lyn::util::trim $text]
-        regexp {^\s*"?([^"<>]*?)"?\s*<([^<>]+)>\s*$} $text -> name addr
+        if {[regexp {^"((?:[^"\\]|\\.)*)"\s*<([^<>]+)>$} $addr -> quoted inner]} {
+            set name [regsub -all {\\(.)} $quoted {\1}]
+            set addr $inner
+        } elseif {[regexp {^"?([^"<>]*?)"?\s*<([^<>]+)>$} $addr -> name inner] && ![regexp {@[^\s,;]+\s*[,;]} $name]} {
+            # (`ann@example.com, Jo <jo@example.com>` are two)
+            set addr $inner
+        }
         if {![regexp {^[^\s<>()\[\],;:\\"@\u0000-\u001f\u007f]+@[A-Za-z0-9](?:[A-Za-z0-9.\-]*[A-Za-z0-9])?$} $addr]} {
             error "'$addr' isn't a mail address"
         }
         return [list [::lyn::util::trim $name] $addr]
     }
 
-    # One recipient, or a list of them
+    # One recipient, or a list of them. In Tcl a text can be both, and a name may come from a visitor: what ends with <address> is one
+    # recipient, and all before it is the name. So a name never adds somebody, and never hides the others of a list
     proc _recipients {msg} {
-        set to [dict get $msg to]
+        set to [::lyn::util::trim [dict get $msg to]]
+        if {[string index $to end] eq ">"} {
+            # (in a list, the last name has a \ when it holds a single brace)
+            if {[string first \\ $to] >= 0 && [string index $to 0] ne "\"" && ![catch { foreach t $to { _address $t } }]} {
+                if {[llength $to] > 1} { error "'$to' can be one recipient or several: leave \\, { and } out of their names" }
+                set to [lindex $to 0]
+            }
+            return [list [_address $to]]
+        }
         if {![catch {_address $to} one] || [catch {llength $to}]} { return [list [_address $to]] }
         set list $to
         set out [list]
@@ -552,9 +568,10 @@ namespace eval ::lyn::mailer {
         foreach {name addr} $pair {}
         if {$name eq ""} { return $addr }
         set shown [_header_text $name]
-        if {$shown eq $name} { set shown "\"[string map {\\ \\\\ \" \\\"} $name]\"" }
+        if {$shown eq $name} { set shown [_in_quotes $name] }
         return "$shown <$addr>"
     }
+    proc _in_quotes {name} { return "\"[string map {\\ \\\\ \" \\\"} $name]\"" }
 
     proc _part {type text} {
         set b64 [::lyn::crypto::b64_encode [::lyn::util::utf8 [string map {\r\n \r\n \n \r\n \r \r\n} $text]]]
@@ -593,6 +610,11 @@ namespace eval ::lyn::mailer {
 
     proc send {msg} {
         set mime [build_mime $msg]
+        foreach key [dict keys $msg] {
+            if {[string map {- "" _ ""} [string tolower $key]] in {cc bcc replyto headers attachments}} {
+                ::lyn::app::_log_error {method MAIL path send} "'$key' was left out: a message has only from, to, subject, text and html" "" 200
+            }
+        }
         set rc [catch {_deliver $msg $mime} status opts]
         _keep $msg $mime [if {$rc} {format %s failed} else {set status}] [if {$rc} {set status}]
         if {$rc} { return -options $opts $status }
@@ -643,7 +665,12 @@ namespace eval ::lyn::mailer {
                 headers $headers transport [dict get {"" log log log array memory smtp smtp} $driver] status $status error $error]
         }
     }
-    proc _shown {pair} { return [if {[lindex $pair 0] eq ""} {lindex $pair 1} else {format %s "[lindex $pair 0] <[lindex $pair 1]>"}] }
+    proc _shown {pair} {
+        foreach {name addr} $pair {}
+        if {$name eq ""} { return $addr }
+        # (a name that looks like more than one can't be taken for that)
+        return "[if {[regexp {[<>"\\,;]} $name]} {_in_quotes $name} else {set name}] <$addr>"
+    }
 
     # curl gets no argument that depends on the mail: server, password, addresses and text are in private files
     proc _send_smtp {msg mime} {
@@ -806,7 +833,8 @@ namespace eval ::lyn::queue {
             ::lyn::db::execute {UPDATE _lyn_job_progress SET status=?, progress=?, message=?, updated_at=? WHERE job_id=?} \
                 [list $status $progress $message $now $jobId]
         }
-        ::lyn::live::publish "job:${jobId}" "progress" [::lyn::json::obj jobId [::lyn::json::jint $jobId] status [::lyn::json::jstr $status] progress [::lyn::json::jint $progress] message [::lyn::json::jstr $message]]
+        # (it belongs to the rows above, so it waits for no transaction of another database)
+        ::lyn::live::_store "job:${jobId}" "progress" [::lyn::json::obj jobId [::lyn::json::jint $jobId] status [::lyn::json::jstr $status] progress [::lyn::json::jint $progress] message [::lyn::json::jstr $message]]
     }
 
     # Only the attempt that has the job may report on it or end it
@@ -863,8 +891,12 @@ namespace eval ::lyn::queue {
             }
             set before $held
             dict set held $jid [dict get $claimed attempts]
+            set open [::lyn::db::open_transactions]
             set rc [catch {uplevel #0 [list {*}[dict get $handlers $jname] $payload $jobCtx]} err opts]
             set held $before
+            # One that it left open would hold what comes next, the note of its own end too
+            set left [::lyn::db::rollback_open $open]
+            if {$rc == 0 && [llength $left]} { set rc 1; set err [::lyn::db::left_open_text $left] }
             if {$rc != 0} {
                 # What Tcl has for the kind of an error: the first word of its code (LYN_HTTP, POSIX, ARITH)
                 set kind [expr {[dict exists $opts -errorcode] ? [lindex [dict get $opts -errorcode] 0] : ""}]
@@ -1074,15 +1106,17 @@ namespace eval ::lyn::schedule {
         if {!$ok} { return -code error "Can't read the time '$expression': five fields such as \"30 8 * * 1-5\" (minute, hour, day, month, weekday), or @hourly, @daily, @weekly, @monthly, @yearly" }
     }
 
+    # A time that can't be read doesn't stop the app: the task says so where the tasks are listed, and fails when it is due
     proc call {name expression cmd {description ""}} {
         variable tasks
-        _check $expression
+        set problem [problem $expression]
+        if {$problem ne ""} { ::lyn::app::_log_error [dict create method SCHEDULE path $name] $problem "" }
         lappend tasks [dict create name $name expression $expression description $description cmd $cmd]
     }
 
     proc list_tasks {} { variable tasks; return $tasks }
 
-    # Runs the tasks that are due (or all). One that fails, or whose time can't be read any more, doesn't hold up the others
+    # Runs the tasks that are due (or all). One that fails, or whose time can't be read, doesn't hold up the others
     proc run_due {{forceAll 0} {ts ""}} {
         variable tasks
         set results [list]
@@ -1097,10 +1131,11 @@ namespace eval ::lyn::schedule {
         return $results
     }
 
-    # Runs a task once: {name status error durationMs}
-    proc run_now {task key} { return [_run $task $key] }
+    # Runs a task once: {name status error durationMs}. before_end: a command that is called when the task has ended, and before
+    # anybody can see that
+    proc run_now {task key {before_end ""}} { return [_run $task $key $before_end] }
 
-    proc _run {t key} {
+    proc _run {t key {before_end ""}} {
         variable tasks
         set run [::lyn::activity::run_started $key]
         set open [::lyn::db::open_transactions]
@@ -1108,10 +1143,12 @@ namespace eval ::lyn::schedule {
         set rc [catch {uplevel #0 [dict get $t cmd]} err]
         set ms [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]
         # A transaction that it left open would hold what the next task writes
-        ::lyn::db::rollback_open $open
+        set left [::lyn::db::rollback_open $open]
+        if {[llength $left]} { ::lyn::app::_log_error [dict create method SCHEDULE path [dict get $t name]] [::lyn::db::left_open_text $left] "" }
         # (a script may end with `return`)
         set status [expr {$rc in {0 2} ? "ran" : "failed"}]
         if {$status eq "ran"} { set err "" } elseif {[string trim $err] eq ""} { set err "The task failed" }
+        uplevel #0 $before_end
         ::lyn::activity::run_ended $run $status $ms $err [::lyn::activity::task_keys $tasks]
         return [dict create name [dict get $t name] status $status error $err durationMs $ms]
     }
@@ -1123,8 +1160,8 @@ namespace eval ::lyn::schedule {
 namespace eval ::lyn::live {
     variable rules [list]
     variable max_channels 32
-    # An open page asks for what came after the last number it saw, also after a restart, so numbers never start over. Without
-    # a database each is at least the clock's milliseconds, and the newest 2,000 events are kept here.
+    # An open page asks for what came after the last number it saw, also after a restart, so numbers never start over: each is
+    # higher than the last one, and at least the clock's milliseconds. Without a database the newest 2,000 events are kept here.
     # mem_gone: events up to this number are no longer here
     variable mem_events [list]
     variable mem_seq [clock milliseconds]
@@ -1141,24 +1178,16 @@ namespace eval ::lyn::live {
         variable mem_gone [_next_id]
     }
 
-    # AUTOINCREMENT gives no number twice. A new table goes on from the clock: the database before it may have been one in
-    # memory, or a file that was replaced, and pages that saw its events are still open
     proc _ensure_table {} {
         if {![::lyn::db::is_connected]} { return }
-        if {[llength [::lyn::db::query {SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = '_lyn_live_events'}]]} { return }
-        ::lyn::db::transaction {
-            ::lyn::db::execute {
-                CREATE TABLE IF NOT EXISTS _lyn_live_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    channel TEXT NOT NULL,
-                    event TEXT NOT NULL,
-                    payload TEXT NOT NULL,
-                    created_at INTEGER NOT NULL
-                )
-            }
-            ::lyn::db::execute {
-                INSERT INTO sqlite_sequence (name, seq) SELECT '_lyn_live_events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')
-            } [list [clock milliseconds]]
+        ::lyn::db::execute {
+            CREATE TABLE IF NOT EXISTS _lyn_live_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel TEXT NOT NULL,
+                event TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
         }
     }
 
@@ -1243,15 +1272,28 @@ namespace eval ::lyn::live {
         return $mem_seq
     }
 
+    # Tells the pages that listen. In a transaction the event goes with it: a page hears of a change when it can read it, and not
+    # of one that is undone. The database of the events sees to that by itself; the transaction of another one has to end first
     proc publish {channel {event "change"} {payload ""}} {
+        set in [::lyn::db::innermost]
+        if {$in in {"" default}} { return [_store $channel $event $payload] }
+        ::lyn::db::after_commit [list ::lyn::live::_store $channel $event $payload] $in
+        return ""
+    }
+
+    proc _store {channel event payload} {
         variable mem_events; variable mem_gone
         set now [clock seconds]
         set pJson [if {$payload ne ""} {if {[::lyn::json::is_jval $payload]} {::lyn::json::encode $payload} else {set payload}}]
         if {[::lyn::db::is_connected]} {
             _ensure_table
-            set id [::lyn::db::insert_get_id {INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES (?, ?, ?, ?)} [list $channel $event $pJson $now]]
+            # (AUTOINCREMENT alone starts over in a new database, and goes back in a copy of an older one)
+            set id [::lyn::db::insert_get_id {
+                INSERT INTO _lyn_live_events (id, channel, event, payload, created_at)
+                VALUES (MAX(CAST(? AS INTEGER), (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')), ?, ?, ?, ?)
+            } [list [clock milliseconds] $channel $event $pJson $now]]
             # Pages ask every few seconds, so nobody needs the events of yesterday
-            if {$id % 200 == 0} { prune 86400 }
+            if {$id % 200 == 0 && [catch {prune 86400} why opts]} { ::lyn::app::_log_error {method LIVE path events} $why [dict get $opts -errorinfo] }
             return $id
         }
         set id [_next_id]
@@ -1267,7 +1309,8 @@ namespace eval ::lyn::live {
         if {![::lyn::db::is_connected]} { return 0 }
         _ensure_table
         set cutoff [expr {[clock seconds] - max(1, $olderThanSeconds)}]
-        return [::lyn::db::execute {DELETE FROM _lyn_live_events WHERE created_at < ?} [list $cutoff]]
+        # The newest of them stays: it says that a page which has seen it misses nothing
+        return [::lyn::db::execute {DELETE FROM _lyn_live_events WHERE created_at < ? AND id < (SELECT MAX(id) FROM _lyn_live_events WHERE created_at < ?)} [list $cutoff $cutoff]]
     }
 
     # An event as pages get it
@@ -1304,10 +1347,13 @@ namespace eval ::lyn::live {
         if {[::lyn::db::is_connected]} {
             _ensure_table
             set phs [join [lrepeat [llength $channels] "?"] ","]
-            set ends [lindex [::lyn::db::query {SELECT COALESCE((SELECT MAX(id) FROM _lyn_live_events), 0) AS last, COALESCE((SELECT MIN(id) FROM _lyn_live_events), 1) - 1 AS gone}] 0]
-            set cursor [dict get $ends last]
-            set gone [dict get $ends gone]
-            set rows [::lyn::db::query "SELECT * FROM _lyn_live_events WHERE id > ? AND id <= ? AND channel IN ($phs) ORDER BY id ASC LIMIT 100" [concat [list $since $cursor] $channels]]
+            # In one statement, so that no event comes or goes in between. Without events it gives one row that has no id
+            set rows [::lyn::db::query "SELECT last, gone, e.* FROM (
+                    SELECT COALESCE((SELECT MAX(id) FROM _lyn_live_events), 0) AS last, COALESCE((SELECT MIN(id) FROM _lyn_live_events), 1) - 1 AS gone
+                ) LEFT JOIN _lyn_live_events AS e ON id > ? AND channel IN ($phs) ORDER BY id LIMIT 100" [concat [list $since] $channels]]
+            set cursor [dict get [lindex $rows 0] last]
+            set gone [dict get [lindex $rows 0] gone]
+            if {[dict get [lindex $rows 0] id] eq ""} { set rows [list] }
             # when there are more than 100, the next request goes on from here
             if {[llength $rows] == 100} { set cursor [dict get [lindex $rows end] id] }
         } else {

@@ -25,6 +25,7 @@ foreach _mod {
     js.tcl
     jsx.tcl
     flow.tcl
+    places.tcl
     ssr.tcl
     compiler.tcl
     routing.tcl

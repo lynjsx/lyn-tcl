@@ -25,7 +25,7 @@
 | Files | Paths can't leave `public` or a disk's folder. Files that start with a dot aren't served |
 | Mail | No line breaks in addresses and subjects; certificates are checked |
 | Redirects | Stay on the site, unless you say otherwise. An address with a control character is refused in every case |
-| Errors | In production the visitor reads "Internal Server Error". What Studio and the Admin Console show has no passwords of addresses and no secret settings |
+| Errors | The visitor reads "Internal Server Error". Only a browser on [this computer](#your-development-server) gets the message, while you develop. There, in Studio and in the Admin Console it has no passwords of addresses and no secret settings |
 | Studio, hot reloading | For [this computer](#your-development-server), never in production. [What Studio keeps](studio.md#activity) of mails is for your user only |
 | Demos of others' components | Run only [where the system confines them](studio.md#the-ui-kit-and-the-online-explorer) |
 | Admin console | In production always with a sign-in; ten tries a minute, new session at each one, out at once when the account changes |
@@ -75,14 +75,14 @@ The proxy has to send them: nginx needs `proxy_set_header Host $host;` and
 ## Your development server
 
 Studio, hot reloading, the Admin Console while nothing says who may come in, and its [sign-in with one click](admin.md#signing-in-with-one-click)
-answer only you, at this computer:
+answer only you, at this computer, and only you read the message of an error:
 
 - The connection comes from this computer. `trusted_proxies_mw` has no say in that.
 - No header names a visitor elsewhere. Lyn reads `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
   `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` and `X-Forwarded-Host`, which tunnels such as ngrok and cloudflared send. The refusal
   names the one it found.
 
-A `guard` of your own on Studio or the console decides alone, so check there who may come in.
+A `guard` of your own on Studio or the console decides alone, so check there who may come in. It doesn't open the messages of errors.
 
 **What Lyn can't detect:** whatever passes on no address looks like your own browser, and opens these tools to its visitors. Never put one of
 these in front of a development server that others can reach:

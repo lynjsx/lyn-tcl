@@ -25,7 +25,7 @@ if {[catch {
     # (it has no environment)
     interp eval $box {array set ::env {}}
     set here [file dirname [file normalize [info script]]]
-    foreach module {core json crypto env http mask middleware db auth permissions validation filelock activity batteries runtime js jsx flow ssr compiler routing rpc admin} {
+    foreach module {core json crypto env http mask middleware db auth permissions validation filelock activity batteries runtime js jsx flow places ssr compiler routing rpc admin} {
         interp invokehidden $box source [file join $here $module.tcl]
     }
     interp eval $box {

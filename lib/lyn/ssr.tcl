@@ -595,7 +595,13 @@ namespace eval ::lyn::ssr {
         return $v
     }
 
+    # What a call can't do, such as JSON.parse with something else than JSON, has its place too
     proc call {e sc} {
+        set rc [catch {_call $e $sc} v opts]
+        if {$rc == 1 && [lindex [dict get $opts -errorcode] 0] ne "LYN_RENDER_ERROR"} { fail [lindex $sc 0] [lindex $e 1] $v }
+        return -options $opts $v
+    }
+    proc _call {e sc} {
         set callee [::lyn::js::strip [lindex $e 2]]
         set inst [lindex $sc 0]
         set at [lindex $e 1]

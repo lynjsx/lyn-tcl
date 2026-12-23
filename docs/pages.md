@@ -45,7 +45,8 @@ DROP TABLE products;
 ```
 
 - `{id}` is the parameter `id`. It is an `int`, so `/products/x` is a 404.
-- Other parameters come from the query: `/products/7?tab=price`.
+- Other parameters come from the query: `/products/7?tab=price`. A value that isn't of the parameter's type gives the default: for
+  `{page:int 1}`, `?page=x` is page 1.
 
 ## What a page says about itself
 

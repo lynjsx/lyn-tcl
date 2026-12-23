@@ -407,6 +407,15 @@ namespace eval ::lyn::http {
         return [response $status $hdrs $html]
     }
 
+    # The page for a visitor whose request is refused or failed. note: a sentence below it
+    proc response_error {message status {extraHeaders {}} {note ""}} {
+        set title "$status [::lyn::html::escape $message]"
+        set body "<h1>$title</h1>"
+        # (over an open page, hmr.js shows the title or, for this one, the text)
+        if {$note ne ""} { append body "\n<p>[::lyn::html::escape $note]</p>"; set title "Lyn error" }
+        return [response_html "<!doctype html><html><head><meta charset=\"utf-8\"><title>$title</title></head><body>$body</body></html>" $status [concat {{Cache-Control no-store}} $extraHeaders]]
+    }
+
     proc response_json {jval {status 200} {extraHeaders {}}} {
         set hdrs [list [list "Content-Type" "application/json; charset=utf-8"] [list "Cache-Control" "no-store"]]
         foreach p $extraHeaders { lappend hdrs $p }
@@ -481,6 +490,15 @@ namespace eval ::lyn::http {
             }
         }
         return $out
+    }
+
+    # Says that the answer depends on this header of the request, next to what Vary says already
+    proc add_vary {res field} {
+        set fields [join [all_headers $res Vary] ", "]
+        foreach f [split $fields ,] {
+            if {[string tolower [::lyn::util::trim $f]] in [list * [string tolower $field]]} { return $res }
+        }
+        return [set_header $res Vary [expr {$fields eq "" ? $field : "$fields, $field"}]]
     }
 
     proc status_text {code} {

@@ -167,13 +167,21 @@ namespace eval ::lyn::dev {
         dict set profilers $profId entries [list]
     }
 
-    # The title tells runtime/hmr.js that the message is in the <pre>, for what it shows over an open page
-    proc render_error_page {errMsg req queries} {
-        set escErr [::lyn::html::escape $errMsg]
+    # For ::lyn::app::tells_errors only. The title tells runtime/hmr.js that the message is in the <pre>, for what it shows over
+    # an open page
+    proc render_error_page {errMsg req queries {trace ""}} {
+        set settings [concat [list "" ""] [::lyn::mask::settings]]
+        set shown [::lyn::mask::secrets [::lyn::mask::cut $errMsg $::lyn::mask::looked_at] $settings]
+        if {[::lyn::http::expects_json $req]} {
+            set told [list error [::lyn::json::jstr $shown]]
+            if {[regexp {^(.*):([0-9]+)$} [::lyn::places::of $trace] -> file line]} { lappend told file [::lyn::json::jstr $file] line [::lyn::json::jint $line] }
+            return [::lyn::http::response_json [::lyn::json::obj {*}$told] 500 [list [list "Cache-Control" "no-store"]]]
+        }
+        set escErr [::lyn::html::escape [::lyn::places::told $shown $trace "\n\n" ""]]
         set escPath [::lyn::html::escape [dict get $req path]]
         set qHtml ""
         foreach q $queries {
-            append qHtml "<li><code>[::lyn::html::escape [dict get $q sql]]</code> <small>([dict get $q durationMs]ms)</small></li>"
+            append qHtml "<li><code>[::lyn::html::escape [::lyn::mask::secrets [dict get $q sql] $settings]]</code> <small>([dict get $q durationMs]ms)</small></li>"
         }
         set html "<!doctype html><html><head><meta charset=\"utf-8\"><title>Lyn error</title><style>body{font-family:system-ui,sans-serif;background:#1e1e26;color:#e5e7eb;padding:32px;max-width:860px;margin:auto}pre{background:#111827;padding:16px;border-radius:10px;overflow:auto;color:#fca5a5}code{color:#93c5fd}</style></head><body><h1>Unhandled Exception on <code>${escPath}</code></h1><pre>${escErr}</pre><h3>Captured SQL Queries ([llength $queries])</h3><ul>${qHtml}</ul></body></html>"
         return [::lyn::http::response_html $html 500 [list [list "Cache-Control" "no-store"]]]

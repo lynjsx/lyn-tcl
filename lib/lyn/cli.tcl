@@ -321,7 +321,10 @@ More:
                 say "  [dict get $r name]: [dict get $r status][expr {[dict get $r status] eq "failed" ? " ([dict get $r error])" : ""}]"
             }
         } else {
-            foreach t [::lyn::schedule::list_tasks] { say "  [dict get $t expression]  [dict get $t name] — [dict get $t description]" }
+            foreach t [::lyn::schedule::list_tasks] {
+                set problem [::lyn::schedule::problem [dict get $t expression]]
+                say "  [dict get $t expression]  [dict get $t name] — [dict get $t description][if {$problem ne ""} {format { (%s)} $problem}]"
+            }
         }
         return 0
     }

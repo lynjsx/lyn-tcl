@@ -326,7 +326,8 @@ namespace eval app::api {
         }
         assert_eq [::lyn::schedule::is_due "0 3 * * 7" [expr {$sunday + 86400}]] 0 Monday
         foreach wrong {nonsense "* * * *" "60 * * * *" "* * * * 8" "a * * * *" "*/0 * * * *" "1- * * * *"} {
-            assert_throws [list ::lyn::schedule::call x $wrong foo] "Can't read the time"
+            assert_contains [::lyn::schedule::problem $wrong] "Can't read the time"
+            assert_eq [::lyn::schedule::next_run $wrong] ""
         }
     }
 

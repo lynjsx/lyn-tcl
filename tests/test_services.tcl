@@ -35,6 +35,8 @@ namespace eval ::lyntest {
         assert_true {[regexp {text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n([A-Za-z0-9+/=\n]+)\n--} $data -> body]}
         assert_eq [string map {\r\n \n} [encoding convertfrom utf-8 [::lyn::crypto::b64_decode [string map {\n ""} $body]]]] $text
 
+        ::lyn::mailer::send [dict create to {"Lin <b@example.com>" <a@example.com>} subject x text y]
+        assert_eq [dict get [lindex [fetch /mails] end] rcpt] {<a@example.com>} "a name gets no mail"
         assert_throws {::lyn::mailer::send [dict create to "refused@example.com" subject x text y]} "wasn't sent"
         ::lyn::mailer::use_smtp localhost [dict get $s smtp] [list user me password wrong caFile [file join [dict get $s dir] cert.pem]]
         assert_throws {::lyn::mailer::send [dict create to "a@example.com" subject x text y]} "wasn't sent"
@@ -43,7 +45,7 @@ namespace eval ::lyntest {
         assert_throws {::lyn::mailer::send [dict create to "a@example.com" subject x text y]} "wasn't sent"
         assert_throws {::lyn::mailer::use_smtp localhost 25 {user me password x tls none}} "only sent over TLS"
         assert_throws {::lyn::mailer::send [dict create to "-oX@" subject x text y]} "isn't a mail address"
-        assert_eq [llength [fetch /mails]] 1
+        assert_eq [llength [fetch /mails]] 2
         ::lyn::mailer::reset
     }
 
@@ -196,7 +198,15 @@ namespace eval ::lyntest {
         set ::oauth_other [::lyn::testing::tester_new $app]
         assert_eq [dict get [::oauth_round $tester google $good {set tester $::oauth_other}] status] 400
         set ::lyn::app::log_errors 0
-        assert_eq [dict get [::oauth_round $tester google {{"name":"No id"}}] status] 502
+        # Everybody without one would have the same account
+        foreach profile {{{"name":"No id"}} {{"sub":null}} {{"sub":""}} {{"sub":" \n"}} {{"sub":[]}} {{"sub":["42"]}} {{"sub":{"id":42}}} {{"sub":true}} {{"id":0}} {{"id":-1}} {{"id":4.2}} {{"sub":null,"id":false}} {[]} {"42"}} {
+            assert_eq [dict get [::oauth_round $tester google $profile] status] 502 $profile
+            assert_eq $::oauth_got "" $profile
+        }
+        foreach profile {{{"id":42}} {{"sub":null,"id":"42"}} {{"sub":"42","id":7}}} {
+            assert_eq [dict get [::oauth_round $tester google $profile] status] 200 $profile
+            assert_eq [dict get $::oauth_got id] 42 $profile
+        }
         # The provider refuses a wrong PKCE verifier: the stand-in checks it
         assert_eq [dict get [::oauth_round $tester google $good {
             set ::lyn::session::store [string map [list [lindex [regexp -inline {verifier (\S+)} $::lyn::session::store] 1] wrong] $::lyn::session::store]
@@ -366,8 +376,26 @@ namespace eval ::lyntest {
                 lappend seen [list $::lyntest::asked [lindex [dict get $opts -errorcode] 1] $err]
             }
         } err opts]
+        if {!$rc} {
+            assert_eq $seen {{1 503 {Closed today}} {2 502 {Service 'billing' didn't answer}}}
+            # What isn't an answer of a service is this side's fault, not the visitor's
+            set ::lyn::mesh::client {apply {{method url headers body} {
+                incr ::lyntest::asked
+                return [dict create status $::lyntest::status headers {} body $::lyntest::answer]
+            }}}
+            foreach {::lyntest::status answers} {200 {<h1>hello</h1> {} 5 {[1]} null {{"result":1}} {{"ok":"true","result":1}}} 404 {<h1>nothing</h1> 5 {["here"]}} 503 {null {"later"}}} {
+                foreach ::lyntest::answer $answers {
+                    set ::lyntest::asked 0
+                    catch { ::lyn::mesh::call billing charge {} } why how
+                    lappend others $::lyntest::status [list $::lyntest::asked [lrange [dict get $how -errorcode] 0 1] $why]
+                }
+            }
+            # (each once; a 503 that isn't the function's comes from a proxy without a service behind it, so the next address is asked)
+            set no {{LYN_HTTP 502} {Service 'billing' didn't answer}}
+            set rc [catch {foreach {status said} $others { assert_eq $said [linsert $no 0 [expr {$status == 503 ? 2 : 1}]] $status }} err opts]
+        }
         set ::lyn::app::log_errors 1
         ::lyn::mesh::reset
-        return -options $opts [assert_eq $seen {{1 503 {Closed today}} {2 502 {Service 'billing' didn't answer}}}]
+        return -options $opts $err
     }
 }

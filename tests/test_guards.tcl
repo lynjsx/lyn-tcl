@@ -146,6 +146,36 @@ proc Home {} {
         assert_eq [dict get [::lyn::testing::get $t /account] status] 302
     }
 
+    test_case "Guards: a refused page is a page for people and JSON for programs; a limit counts a network of IPv6 as one visitor" {
+        clean_slate
+        set ::lyn::app::log_errors 0
+        lassign [make_app {ui/pages/index.lynt "# @RateLimit(1, 60)\nproc Home {} { return (<p>home</p>) }" ui/pages/desk.lynt "# @Can(\"desk.<b>\")\nproc Desk {} { return (<p>desk</p>) }"
+            ui/api/price.lynt "# @RateLimit(1, 60)\n# @Route(\"GET\", \"/api/price\")\nproc price {} { return 5 }"
+            ui/pages/till.lynt "# @Permission(\"till.open\")\nproc Till {} { return (<p>till</p>) }" ui/pages/door.lynt "# @Middleware(\"nobody\")\nproc Door {} { return (<p>door</p>) }"}] app t dir
+        foreach uri {/ /api/price} { assert_eq [dict get [::lyn::testing::get $t $uri] status] 200 $uri }
+        ::lyn::testing::acting_as $t {id 7 name Ann}
+        # (an address that isn't a page has no page to show, whatever the visitor's program takes)
+        assert_eq [dict get [::lyn::testing::get $t /api/price {Accept text/html}] body] {{"error":"Too many requests"}}
+        foreach {uri status words} {/ 429 "Too many requests" /desk 403 "Forbidden: missing ability 'desk.<b>'" /till 403 "Forbidden: missing permission 'till.open'" /door 403 Forbidden} {
+            foreach accept {text/html */* ""} {
+                set res [::lyn::testing::get $t $uri [if {$accept ne ""} {list Accept $accept}]]
+                assert_eq [list [dict get $res status] [::lyn::http::get_header $res Content-Type]] [list $status "text/html; charset=utf-8"] "$uri $accept"
+                assert_contains [dict get $res body] "<h1>$status [::lyn::html::escape $words]</h1>"
+                assert_eq [::lyn::http::all_headers $res Cache-Control] no-store $uri
+                assert_eq [expr {[::lyn::http::get_header $res Retry-After] in {59 60}}] [expr {$status == 429}] $uri
+            }
+            set res [::lyn::testing::get $t $uri {Accept application/json}]
+            assert_eq [list [dict get $res status] [::lyn::json::parse_plain [dict get $res body]]] [list $status [list error $words]] $uri
+            assert_eq [expr {[::lyn::http::get_header $res Retry-After] in {59 60}}] [expr {$status == 429}] $uri
+        }
+        set ::lyn::app::log_errors 1
+        foreach {ip status} {2001:db8:1:2::1 200 2001:db8:1:2:ffff::9 429 2001:db8:1:3::1 200 203.0.113.7 200 ::ffff:203.0.113.7 429 ::ffff:203.0.113.8 200} {
+            ::lyn::testing::from_ip $t $ip
+            assert_eq [dict get [::lyn::testing::get $t /] status] $status $ip
+        }
+        file delete -force $dir
+    }
+
     test_case "Trusted proxies: over HTTPS the cookie is Secure and the browser is told to stay with HTTPS" {
         lassign [_plain_app] app t
         ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1}]

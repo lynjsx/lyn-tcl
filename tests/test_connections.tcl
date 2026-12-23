@@ -80,10 +80,15 @@ namespace eval ::lyntest {
         # One that fails: those before it stay
         put_file $dir database/migrations/004_one.sql "-- UP\nCREATE TABLE one (a);\n"
         put_file $dir database/migrations/005_wrong.sql "-- UP\nCREATE TABLE two (a);\nCREATE TABLES three (a);\n"
-        assert_contains [_studio_no $t 500 migrations/run "{}"] "syntax error"
+        assert_contains [_studio_no $t 500 migrations/run "{}"] "Migration 005_wrong.sql failed: near \"TABLES\": syntax error"
         assert_true {"one" in [::lyn::db::tables] && "two" ni [::lyn::db::tables]}
         assert_eq [dict get [lindex [dict get [_studio $t migrations] migrations] end] status] pending
         assert_eq [dict get [lindex [dict get [_studio $t migrations] migrations] end-1] status] ran
+        put_file $dir database/migrations/005_wrong.sql "-- UP\nCREATE TABLE two (a);\n-- DOWN\nDROP TABLE two;\nDROP TABLE three;\n"
+        assert_eq [dict get [_studio $t migrations/run "{}"] applied] 005_wrong.sql
+        assert_contains [_studio_no $t 500 migrations/rollback "{}"] "Rolling 005_wrong.sql back failed: no such table: three"
+        assert_true {"two" in [::lyn::db::tables]} "it is there as before"
+        assert_eq [dict get [lindex [dict get [_studio $t migrations] migrations] end] status] ran
 
         # Names that aren't there and other types, on all six
         foreach wrong [list nobody "$odd_name " Default "a\u0000b" "\u65e5"] {

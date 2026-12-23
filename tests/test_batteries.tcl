@@ -205,6 +205,37 @@ namespace eval ::lyntest {
         assert_eq [llength [::lyn::db::query {SELECT id FROM _lyn_failed_jobs}]] 0
     }
 
+    test_case "Jobs: one that leaves a transaction open fails, and the ones after it are done" {
+        clean_slate
+        set dir [make_temp_dir jobs]
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite:$dir/a.sqlite
+        ::lyn::db::connect sqlite:$dir/b.sqlite other
+        foreach db {default other} { ::lyn::db::execute {CREATE TABLE done (word TEXT)} {} $db }
+        proc _writes {word dbs end payload job} {
+            foreach db $dbs {
+                if {$end ne ""} { ::lyn::db::execute BEGIN {} $db }
+                ::lyn::db::execute {INSERT INTO done VALUES (?)} [list $word] $db
+            }
+            if {$end eq "error"} { error "no paper" }
+        }
+        ::lyn::queue::register works [list ::lyntest::_writes worked {default other} ""]
+        foreach {dbs end why} {default return "in the database 'default'," other return "in the database 'other'," {default other} return "in the database 'default' and in 'other'," {default other} error "no paper"} {
+            ::lyn::queue::register leaves [list ::lyntest::_writes left $dbs $end]
+            set id [::lyn::queue::dispatch leaves]
+            ::lyn::queue::dispatch works
+            assert_eq [::lyn::queue::work] 2 $dbs
+            foreach db {default other} { assert_eq [::lyn::db::query {SELECT word FROM done} {} $db] {{word worked}} "$dbs: $db"; ::lyn::db::execute {DELETE FROM done} {} $db }
+            assert_eq [dict get [::lyn::queue::job_progress $id] status] failed $dbs
+            assert_contains [dict get [lindex [::lyn::db::query {SELECT error_message FROM _lyn_failed_jobs ORDER BY id DESC}] 0] error_message] $why
+        }
+        # A transaction of whoever runs the jobs stays open
+        ::lyn::queue::dispatch works
+        ::lyn::db::transaction { ::lyn::db::execute {INSERT INTO done VALUES ('mine')} {} other; ::lyn::queue::work } other
+        assert_eq [list [::lyn::db::query {SELECT word FROM done}] [::lyn::db::query {SELECT word FROM done} {} other]] {{{word worked}} {{word mine} {word worked}}}
+        ::lyn::db::reset
+    }
+
     test_case "Jobs: one whose workers keep dying ends as failed" {
         clean_slate
         ::lyn::db::connect sqlite::memory:
@@ -248,30 +279,46 @@ namespace eval ::lyntest {
         clean_slate
         _live_start sqlite::memory:
         set asleep [::lyn::live::publish news]
-        set old [::lyn::live::publish other]
+        ::lyn::live::publish other
+        set old [::lyn::live::publish news]
         ::lyn::db::execute {UPDATE _lyn_live_events SET created_at = created_at - 90000}
-        # Every 200th number looks for them
-        for {set i 1} {$i <= 200} {incr i} { ::lyn::live::publish news }
-        assert_eq [lindex [::lyn::db::query {SELECT MIN(id) AS a, COUNT(*) AS n FROM _lyn_live_events}] 0] [list a [expr {$old + 1}] n 200]
+        # One of 200 numbers looks for them. The newest of them stays
+        set n 1
+        while {[set last [::lyn::live::publish news]] % 200} { incr n; assert_true {$n < 20000} }
+        assert_eq [lindex [::lyn::db::query {SELECT MIN(id) AS a, COUNT(*) AS n FROM _lyn_live_events}] 0] [list a $old n [expr {$n + 1}]]
         # A page that saw them all misses nothing; one that slept hears once that its channels changed
-        assert_eq [_live_after $old other] [list [expr {$old + 200}] {}]
-        assert_eq [_live_after $asleep other] [list [expr {$old + 200}] {{other change {}}}]
-        assert_eq [_live_after [expr {$old + 200}] other] [list [expr {$old + 200}] {}]
+        assert_eq [_live_after $old other] [list $last {}]
+        assert_eq [_live_after $asleep other] [list $last {{other change {}}}]
+        assert_eq [_live_after $last other] [list $last {}]
         assert_eq [lindex [_live_after 0 other] 1] {} "one that asks for the first time"
+        # When they can't be removed, the log says so, and publishing goes on
+        ::lyn::db::execute {CREATE TRIGGER kept BEFORE DELETE ON _lyn_live_events BEGIN SELECT RAISE(ABORT, 'they stay'); END}
+        ::lyn::db::execute {UPDATE _lyn_live_events SET created_at = created_at - 90000}
+        set ::lyntest::said [list]
+        proc ::lyn::app::puts {to text} { lappend ::lyntest::said [lindex [split $text \n] 0] }
+        set rc [catch { set n 0; while {[::lyn::live::publish news] % 200} { assert_true {[incr n] < 20000} } } err opts]
+        rename ::lyn::app::puts ""
+        if {$rc} { return -options $opts $err }
+        assert_true {[llength $::lyntest::said] == 1 && [string match "* 500 LIVE events: they stay" [lindex $::lyntest::said 0]]} $::lyntest::said
         _live_start
     }
 
     test_case "Live: numbers never start over, so a page that was open before a restart hears of what comes next" {
         clean_slate
         set dir [make_temp_dir live]
-        # Without a database; with one whose old events are gone; with one in memory; with a file that is replaced
-        foreach {dsn before} [list "" {} sqlite:$dir/a.sqlite {::lyn::db::execute {DELETE FROM _lyn_live_events}} sqlite::memory: {} sqlite:$dir/b.sqlite {}] {
+        # Without a database; with one whose old events are gone, or the whole table; with one in memory; with a file that is
+        # replaced by a new one, or by a copy from before
+        foreach {dsn before} [list "" {} sqlite:$dir/a.sqlite {::lyn::db::execute {DELETE FROM _lyn_live_events}} sqlite:$dir/a.sqlite {::lyn::db::execute {DROP TABLE _lyn_live_events}} \
+            sqlite::memory: {} sqlite:$dir/b.sqlite {} sqlite:$dir/copied.sqlite {}] {
             _live_start $dsn
+            ::lyn::live::publish news
+            if {[string match *copied* $dsn]} { ::lyn::db::execute "VACUUM INTO '$dir/copy.sqlite'" }
             for {set i 0} {$i < 5} {incr i} { ::lyn::live::publish news }
             set old [::lyn::live::current_cursor]
             assert_eq [_live_after $old] [list $old {}] $dsn
             ::lyn::db::reset
             file delete $dir/b.sqlite
+            if {[string match *copied* $dsn]} { file delete $dir/copied.sqlite $dir/copied.sqlite-wal $dir/copied.sqlite-shm; file rename $dir/copy.sqlite $dir/copied.sqlite }
             after 20
             _live_start $dsn
             eval $before
@@ -281,33 +328,38 @@ namespace eval ::lyntest {
             assert_true {$cursor > $old} "$dsn: and the page goes on from there"
             assert_eq [_live_after $cursor] [list $cursor {}] $dsn
         }
-        # A table that an older version made goes on counting
+        # A table that an older version made: the numbers go on from the clock
         ::lyn::db::reset
         ::lyn::db::connect sqlite:$dir/c.sqlite
         ::lyn::db::execute {CREATE TABLE _lyn_live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL)}
         ::lyn::db::execute {INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) VALUES (40, 'news', 'change', '', ?)} [list [clock seconds]]
         assert_eq [::lyn::live::current_cursor] 40
-        assert_eq [::lyn::live::publish news] 41
+        set now [clock milliseconds]
+        set next [::lyn::live::publish news]
+        assert_true {$next >= $now && $next < $now + 5000} "$next at $now"
         # A page's question doesn't wait for a program that is writing
         sqlite3 ::_live_writer $dir/c.sqlite
         ::_live_writer eval {BEGIN IMMEDIATE; INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES ('news', 'change', '', 1)}
         set t0 [clock milliseconds]
-        assert_eq [_live_after 40] {41 {{news change {}}}}
-        assert_eq [::lyn::live::current_cursor] 41
+        assert_eq [_live_after 40] [list $next {{news change {}}}]
+        assert_eq [::lyn::live::current_cursor] $next
         assert_true {[clock milliseconds] - $t0 < 2000} "[expr {[clock milliseconds] - $t0}] ms"
         ::_live_writer eval ROLLBACK
         ::_live_writer close
-        # Another process makes the table at the same moment as this one, and is first: one counter for both
+        # Another process makes the table at the same moment as this one, and is first: one counter for both, also when many
+        # events in one millisecond take it past the clock
         _live_start sqlite:$dir/d.sqlite
         ::lyn::db::query {SELECT 1}
-        set ::_live_other [_live_process $dir "::lyn::db::connect sqlite:$dir/d.sqlite\nputs \[::lyn::live::publish news\]"]
+        set ::_live_other [_live_process $dir "::lyn::db::connect sqlite:$dir/d.sqlite
+            set n \[::lyn::live::publish news\]
+            ::lyn::db::execute {INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) VALUES (?, 'news', 'ahead', '', 1)} \[list \[incr n 60000\]\]
+            puts \$n"]
         proc ::_live_first {args} {
-            trace remove execution ::lyn::db::transaction enter ::_live_first
+            trace remove execution ::lyn::db::execute enter ::_live_first
             set ::_live_number [eval $::_live_other]
         }
-        trace add execution ::lyn::db::transaction enter ::_live_first
-        after 20
-        assert_eq [::lyn::live::publish news] [expr {$::_live_number + 1}]
+        trace add execution ::lyn::db::execute enter ::_live_first
+        foreach more {1 2 3} { assert_eq [::lyn::live::publish news] [expr {$::_live_number + $more}] }
         assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM sqlite_sequence WHERE name = '_lyn_live_events'}] {{n 1}}
         rename ::_live_first ""
         unset ::_live_number ::_live_other
@@ -360,6 +412,168 @@ namespace eval ::lyntest {
         assert_eq [lindex [_live_after $cursor] 1] {{news change {}}} "its events are gone, but not what they say"
         assert_eq [llength [lindex [_live_after 0 news,other] 1]] 2000
         assert_eq [_live_after $last] [list $last {}]
+        _live_start
+    }
+
+    test_case "Live: what is published while a page is made is heard, because its number is older than its values" {
+        clean_slate
+        _live_start
+        lassign [make_app {
+            ui/actions/news.lynt {
+# @Server
+proc news_of {} {
+    set read [jarr [list [jint 1]]]
+    ::lyntest::meanwhile
+    return $read
+}
+}
+            ui/components/news.lynt {
+proc News {{first:array ""}} {
+    set news [live news $first news_of]
+    return (<p>{$news.length}</p>)
+}
+}
+            ui/components/frame.lynt "proc Frame {{first:array {}}} {\n    return (<div><News first={\$first} /></div>)\n}"
+            ui/pages/direct.lynt "proc Direct {} {\n    set news \[live news \[news_of\] news_of\]\n    return (<p>{\$news.length}</p>)\n}"
+            ui/pages/passed.lynt "proc Passed {} {\n    set first \[news_of\]\n    return (<News first={\$first} />)\n}"
+            ui/pages/deep.lynt "proc Deep {} {\n    set first \[news_of\]\n    return (<Frame first={\$first} />)\n}"
+            ui/pages/two.lynt "proc Two {} {\n    set first \[news_of\]\n    return (<div><News first={\$first} /><News first={\$first} /></div>)\n}"
+            ui/pages/plain.lynt "proc Plain {} {\n    set first \[news_of\]\n    return (<p>{\$first.length}</p>)\n}"
+            ui/pages/perhaps.lynt "proc Perhaps {{show:bool false}} {\n    return (<div>{\$show ? <News /> : 'no news'}</div>)\n}"
+        }] app t dir
+        # What another process does while the page is made
+        proc ::lyntest::meanwhile {} { set ::lyntest::published [::lyn::live::publish news said] }
+        proc ::lyntest::asked {args} { incr ::lyntest::times }
+        trace add execution ::lyn::live::current_cursor enter ::lyntest::asked
+        set rc [catch {
+            foreach dsn {"" sqlite::memory:} {
+                _live_start $dsn
+                ::lyn::live::publish news
+                foreach {page numbers} {direct 1 passed 1 deep 1 two 2 plain 0} {
+                    set ::lyntest::times 0
+                    set body [dict get [::lyn::testing::get $t /$page] body]
+                    assert_eq $::lyntest::times [expr {$numbers > 0}] "$page: one number for all of them, and none is looked up for a page without live values"
+                    set from [regexp -all -inline {(?:"cursor":)([0-9]+)} $body]
+                    assert_eq [llength $from] [expr {2 * $numbers}] "$page: $body"
+                    foreach {- since} $from { assert_eq [_live_after $since] [list $::lyntest::published {{news said {}}}] "$page, '$dsn'" }
+                }
+                # A component that Tcl code draws doesn't say that it is live
+                ::lyn::component::register Hand {isInteractive 1 minifiedJs {} renderer {apply {{props ctx} {
+                    ::lyntest::meanwhile
+                    ::lyn::component::ctx_live $ctx news news [::lyn::json::jint 1] news_of
+                    return <p>1</p>
+                }}}}
+                ::lyn::component::begin_request
+                assert_true {[regexp {"cursor":([0-9]+)} [::lyn::component::render_component Hand] -> since]}
+                assert_eq [_live_after $since] [list $::lyntest::published {{news said {}}}] "of Tcl code, '$dsn'"
+                ::lyn::component::unregister Hand
+            }
+            # Nobody can read the events: pages with live values are shown all the same, go on from 0, and the log says it once for each
+            ::lyn::db::execute {DROP TABLE _lyn_live_events}
+            ::lyn::db::execute {CREATE TABLE _lyn_live_events (x)}
+            proc ::lyntest::meanwhile {} {}
+            foreach {uri numbers looked} {/plain 0 0 /perhaps 0 1 /perhaps?show=true 1 1 /direct 1 1 /two 2 1} {
+                set ::lyntest::said [list]
+                proc ::lyn::app::puts {to text} { lappend ::lyntest::said [lindex [split $text \n] 0] }
+                set res [::lyn::testing::get $t $uri]
+                rename ::lyn::app::puts ""
+                assert_eq [list [dict get $res status] [lsort -unique [regexp -all -inline {"cursor":[0-9]+} [dict get $res body]]]] [list 200 [expr {$numbers ? {{"cursor":0}} : {}}]] $uri
+                assert_eq [llength $::lyntest::said] $looked "$uri: $::lyntest::said"
+                if {$looked} { assert_contains $::lyntest::said "500 LIVE events: no such column: id" }
+            }
+        } err opts]
+        set ::lyn::app::log_errors 1
+        trace remove execution ::lyn::live::current_cursor enter ::lyntest::asked
+        rename ::lyntest::meanwhile ""
+        rename ::lyntest::asked ""
+        _live_start
+        file delete -force $dir
+        if {$rc} { return -options $opts $err }
+    }
+
+    # The names of the events that a page hears of next, when it saw the one with the number in this variable
+    proc _live_names {seenVar} {
+        upvar 1 $seenVar seen
+        lassign [_live_after $seen] seen events
+        set names [list]
+        foreach e $events { lappend names [lindex $e 1] }
+        return $names
+    }
+
+    test_case "Live: an event goes with the transaction that it is published in, whichever database that is of" {
+        clean_slate
+        set dir [make_temp_dir live]
+        # The events are in the default database, or in memory when the app has only the other one
+        foreach dsn [list sqlite:$dir/a.sqlite ""] {
+            _live_start $dsn
+            ::lyn::db::connect sqlite:$dir/shop.sqlite shop
+            ::lyn::db::execute {CREATE TABLE IF NOT EXISTS t (n)} {} shop
+            if {$dsn ne ""} { ::lyn::db::execute {CREATE TABLE t (n)} }
+            set seen [::lyn::live::publish news start]
+            # Another database: not before a page can read the change, and not at all when it is undone
+            assert_eq [::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (1)} {} shop; ::lyn::live::publish news paid; _live_names seen } shop] {} "too early"
+            assert_eq [_live_names seen] paid
+            catch {::lyn::db::transaction { ::lyn::live::publish news undone; error no } shop}
+            ::lyn::db::transaction {
+                ::lyn::live::publish news outer
+                catch {::lyn::db::transaction { ::lyn::live::publish news undone; error no } shop}
+                ::lyn::db::transaction { ::lyn::live::publish news inner } shop
+            } shop
+            assert_eq [_live_names seen] {outer inner}
+            # One that a statement began: the event isn't lost
+            ::lyn::db::execute BEGIN {} shop
+            ::lyn::live::publish news statement
+            ::lyn::db::execute COMMIT {} shop
+            assert_eq [_live_names seen] statement
+            # What a job says of itself is written in the default database, so it waits for no other
+            if {$dsn ne ""} {
+                set id [::lyn::queue::dispatch nothing]
+                ::lyn::live::channel "job:{id}" {apply {{user params} { return 1 }}}
+                catch {::lyn::db::transaction { ::lyn::queue::update_progress $id running 5 half; error no } shop}
+                assert_eq [lindex [_live_after $seen job:$id] 1] [list [list job:$id progress [list jobId $id status running progress 5 message half]]]
+                _live_names seen
+            }
+        }
+        # The database of the events itself: they are written, or undone, with the rest
+        _live_start sqlite:$dir/a.sqlite
+        ::lyn::db::connect sqlite:$dir/shop.sqlite shop
+        set seen [::lyn::live::publish news start]
+        catch {::lyn::db::transaction { ::lyn::live::publish news undone; error no }}
+        assert_true {[::lyn::db::transaction { ::lyn::live::publish news both }] > $seen} "at once, in the same transaction"
+        ::lyn::db::transaction { catch {::lyn::db::transaction { ::lyn::live::publish news undone; error no }} }
+        assert_eq [_live_names seen] both
+        # The innermost of two counts
+        catch {::lyn::db::transaction { ::lyn::db::transaction { ::lyn::live::publish news mine }; error no } shop}
+        ::lyn::db::transaction { ::lyn::db::transaction { ::lyn::live::publish news theirs } shop }
+        ::lyn::db::transaction { catch {::lyn::db::transaction { ::lyn::db::transaction { ::lyn::live::publish news deep }; ::lyn::live::publish news dropped; error no } shop} }
+        assert_eq [_live_names seen] {mine theirs deep}
+        # The first event of all, in a transaction that a statement began
+        ::lyn::db::execute {DROP TABLE _lyn_live_events}
+        after 20
+        ::lyn::db::execute BEGIN
+        ::lyn::live::publish news first
+        ::lyn::db::execute COMMIT
+        assert_eq [lindex [_live_names seen] end] first
+        ::lyn::db::execute BEGIN
+        assert_eq [_live_names seen] {} "a page's question, with a transaction open"
+        ::lyn::db::execute ROLLBACK
+        _live_start
+    }
+
+    test_case "Live: a page's question reads the table at one moment, though another process takes old events away" {
+        clean_slate
+        set dir [make_temp_dir live]
+        _live_start sqlite:$dir/a.sqlite
+        set seen [::lyn::live::publish news a]
+        ::lyn::live::publish news b
+        set last [::lyn::live::publish other c]
+        sqlite3 ::_live_writer $dir/a.sqlite
+        ::lyn::db::set_query_listener {apply {{q} { if {[string match {*AS gone*} [dict get $q sql]]} { ::_live_writer eval {DELETE FROM _lyn_live_events} } }}}
+        set got [_live_after $seen news,other]
+        ::lyn::db::set_query_listener ""
+        assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM _lyn_live_events}] {{n 0}} "they went away in between"
+        assert_eq $got [list $last {{news b {}} {other c {}}}]
+        ::_live_writer close
         _live_start
     }
 

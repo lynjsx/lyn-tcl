@@ -127,7 +127,7 @@ namespace eval shop::pages {
 | `# @Auth("staff")`, `# @Can("staff")` | Whom the gate allows |
 | `# @Permission("orders.refund")` | Who has the permission |
 | `# @Middleware("active")` | Whom the middleware lets through |
-| `# @RateLimit(30, 60)` | 30 requests in 60 seconds, for each address |
+| `# @RateLimit(30, 60)` | 30 requests in 60 seconds, for each address. With IPv6, for each /64 network: a visitor has all of its addresses |
 
 - Several guards must all agree. A visitor who isn't signed in is sent to the sign-in page, or gets 401 from a function; others get 403.
 - **Guard the functions too.** A page's guard doesn't cover the functions its buttons call.

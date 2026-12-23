@@ -186,9 +186,15 @@ namespace eval ::lyn::app {
     proc _log_error {req msg info {status 500}} {
         variable log_errors
         if {!$log_errors} { return }
-        set line "[::lyn::util::datetime_iso] $status [dict get $req method] [dict get $req path]: $msg"
+        set line "[::lyn::util::datetime_iso] $status [dict get $req method] [dict get $req path]: [::lyn::places::told $msg $info]"
         # Tcl's trace repeats arguments (passwords too), so production logs leave it out
-        if {$info ne "" && ![::lyn::env::is_production]} { append line "\n$info" }
+        if {$info ne "" && ![::lyn::env::is_production]} {
+            # (it begins with the place and the message, which stand above already)
+            foreach said [list "[::lyn::places::marked $info]: $msg\n" "$msg\n"] {
+                if {[string first $said $info] == 0} { set info [string range $info [string length $said] end]; break }
+            }
+            append line "\n$info"
+        }
         catch {puts stderr $line}
     }
 
@@ -238,16 +244,16 @@ namespace eval ::lyn::app {
         if {$rc != 0 && [lindex [dict get $opts -errorcode] 0] eq "LYN_HTTP"} {
             set res [_error_response $res $opts $req]
         } elseif {$rc != 0} {
-            set errMsg $res
-            _log_error $req $res [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
-            if {$hmr ne "" && ![::lyn::env::is_production]} {
-                set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries]
+            set trace [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
+            _log_error $req $res $trace
+            set errMsg [::lyn::places::told $res $trace]
+            if {$hmr ne "" && [tells_errors $req]} {
+                set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries $trace]
+            } elseif {[::lyn::http::expects_json $req]} {
+                set res [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Internal Server Error"]] 500]
             } else {
-                if {[::lyn::http::expects_json $req]} {
-                    set res [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Internal Server Error"]] 500]
-                } else {
-                    set res [::lyn::http::response_html "<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>" 500 [list [list "Cache-Control" "no-store"]]]
-                }
+                set res [::lyn::http::response_error "Internal Server Error" 500 {} \
+                    [if {$hmr ne ""} {format %s "What went wrong is said where the server runs: in its terminal, and in a browser on that computer."}]]
             }
         }
 
@@ -267,6 +273,10 @@ namespace eval ::lyn::app {
         return $res
     }
 
+    # Whether this visitor may read what an unexpected error says, without its passwords and keys: only the developer at this
+    # computer. An error names files, code and data of the app. Everybody else gets what production gives, and the log has it all
+    proc tells_errors {req} { return [expr {![::lyn::env::is_production] && [::lyn::visitor::is_local $req]}] }
+
     # The answer to ::lyn::throw_http 422 "…", or to an unexpected error, whose text goes to the log only
     proc _error_response {msg opts req} {
         set code [dict get $opts -errorcode]
@@ -280,7 +290,7 @@ namespace eval ::lyn::app {
         if {[::lyn::http::expects_json $req]} {
             return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]] $status]
         }
-        return [::lyn::http::response_html "<!doctype html><html><body><h1>$status [::lyn::html::escape $msg]</h1></body></html>" $status {{Cache-Control no-store}}]
+        return [::lyn::http::response_error $msg $status]
     }
 
     # What answers this request, for the profiler: kind is page, endpoint, rpc or something of Lyn itself

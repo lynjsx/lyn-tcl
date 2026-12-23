@@ -216,6 +216,7 @@ set _suites {
     test_language.tcl
     test_batteries.tcl
     test_requests.tcl
+    test_places.tcl
     test_guards.tcl
     test_services.tcl
     test_studio.tcl
@@ -235,13 +236,20 @@ set _suites {
 }
 
 # Names of suites on the command line run only those
-if {[llength $argv] > 0} { set _suites $argv }
+if {[llength $argv] > 0} { set _suites $argv } else {
+    # (a file that isn't in the list would never run, and nobody would see it)
+    foreach f [lsort [glob -tails -directory $_tests_dir test_*.tcl]] {
+        if {$f ni $_suites} { ::lyntest::test_case $f [list error "Not in the list of tests/run_all.tcl"] }
+    }
+}
 foreach s $_suites {
     set sp [file join $_tests_dir $s]
     if {[file isfile $sp]} {
         puts "\n=== Suite: $s ==="
         # (one that can't be read to its end is a failure, and the others still run)
         if {[catch {source $sp} err opts]} { ::lyntest::test_case "$s" [list return -code error -errorinfo [dict get $opts -errorinfo] $err] }
+    } else {
+        ::lyntest::test_case $s [list error "There is no such suite"]
     }
 }
 
