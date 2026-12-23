@@ -449,6 +449,17 @@ namespace eval ::lyntest {
         assert_true {[clock milliseconds] - $from < 3000}
         assert_eq [get_file $dir/schedule.json] $was
         assert_eq [::lyn::activity::run_ended {} ran 1 "" {}] ""
+        # Another process holds it for a moment: the run is noted all the same
+        put_file [file dirname $dir] brief.tcl "source [list [file join [::lyn::root_dir] lib lyn lyn.tcl]]
+            set lock \[::lyn::filelock::take [list $dir/schedule.lock] 2000\]
+            puts \[expr {\$lock ne \"\"}\]; flush stdout
+            after 200"
+        set run [::lyn::activity::run_started [lindex $keys 0]]
+        set other [open |[list [info nameofexecutable] [file dirname $dir]/brief.tcl]]
+        assert_eq [gets $other] 1 "the other process has it"
+        ::lyn::activity::run_ended $run failed 5 "it waited" $keys
+        close $other
+        assert_eq [dict get [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0] lastRun error] "it waited"
         _kept_end $dir
     }
 

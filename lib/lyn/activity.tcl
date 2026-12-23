@@ -10,7 +10,7 @@
 #     a server would go on collecting mail there;
 #   - the process is a server or one of the `lynt` commands (keep_in), not a test run.
 #
-# Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than 100 ms.
+# Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than half a second.
 
 namespace eval ::lyn::activity {
     variable keep_in ""     ;# the folder of this process, once it keeps
@@ -242,8 +242,8 @@ namespace eval ::lyn::activity {
     }
 
     proc _remember {dir runs tasks} {
-        set lock [::lyn::filelock::take [file join $dir schedule.lock] 100]
-        # (the task isn't held up for this)
+        set lock [::lyn::filelock::take [file join $dir schedule.lock] 500]
+        # (enough on a busy computer; the task isn't held up for longer)
         if {$lock eq ""} { return }
         set rc [catch {
             foreach {_ dead files} [_marks $dir] break
