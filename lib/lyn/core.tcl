@@ -2,7 +2,7 @@
 
 namespace eval ::lyn {
     variable root_dir [file normalize [file join [file dirname [info script]] .. ..]]
-    variable version "0.2.2"
+    variable version "0.2.3"
 
     proc root_dir {} {
         variable root_dir
