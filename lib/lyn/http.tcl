@@ -423,10 +423,17 @@ namespace eval ::lyn::http {
     }
 
     proc response_redirect {location {status 302} {allowExternal 0}} {
-        if {!$allowExternal && ![::lyn::html::is_safe_redirect $location]} {
+        if {$allowExternal ? [::lyn::html::has_ctrl $location] : ![::lyn::html::is_safe_redirect $location]} {
             ::lyn::throw_http 400 "Unsafe redirect target rejected (H-09)"
         }
-        return [response $status [list [list "Location" $location]] ""]
+        return [response $status [list [list "Location" [ascii_url $location]]] ""]
+    }
+
+    # An address with what isn't ASCII as %C3%A9: a header holds bytes, not characters
+    proc ascii_url {url} {
+        set out ""
+        foreach c [split [::lyn::util::utf8 $url] ""] { if {[scan $c %c] > 127} { append out [format %%%02X [scan $c %c]] } else { append out $c } }
+        return $out
     }
 
     proc response_sse {sseBody} {

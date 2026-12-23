@@ -331,4 +331,37 @@ proc Home {} {
         } "" --host=0.0.0.0
         file delete -force $dir
     }
+
+    test_case "A redirect to an address with letters beyond ASCII stays on this site and in one line" {
+        clean_slate
+        set dir [make_project [list ui/pages/index.lynt {
+proc Home {} { return (<p>home</p>) }
+# @Route("GET", "/go")
+proc Go {{next /}} { ::lyn::http::response_redirect $next }
+# @Route("GET", "/note")
+proc Note {} { return [::lyn::http::response 200 [list [list X-Note "caf\u00e9 \u010a \u012f"]] ok] }
+}]]
+        with_server $dir {
+            set port [lindex [split $url :] end]
+            set ask {{port uri} {
+                set sock [socket 127.0.0.1 $port]
+                fconfigure $sock -translation binary
+                puts -nonewline $sock "GET $uri HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                flush $sock
+                set answer [read $sock]; close $sock
+                return $answer
+            }}
+            foreach {next want} {/%C4%AF/other.example /%C4%AF/other.example /%C4%8D%C4%8AX-More:1 /%C4%8D%C4%8AX-More:1 /caf%C3%A9?a=%C3%BC /caf%C3%A9?a=%C3%BC /plain?a=1 /plain?a=1} {
+                set answer [apply $ask $port /go?next=$next]
+                assert_contains $answer "HTTP/1.1 302" $next
+                assert_contains $answer "\r\nLocation: $want\r\n" $next
+                assert_not_contains $answer "\nX-More" $next
+            }
+            foreach next {//other.example /%0d%0aX-More:1 /%5Cother.example} {
+                assert_not_contains [apply $ask $port /go?next=$next] "\r\nLocation:" $next
+            }
+            assert_contains [apply $ask $port /note] "\r\nX-Note: caf\u00c3\u00a9 \u00c4\u008a \u00c4\u00af\r\n"
+        }
+        file delete -force $dir
+    }
 }
