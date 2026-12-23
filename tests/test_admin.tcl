@@ -802,6 +802,25 @@ namespace eval app::cache {
         _studio_end $dir
     }
 
+    test_case "Rules: a role that the app gave at the sign-in stays when the accounts have no column for it" {
+        foreach {app t dir} [_admin_app {ui/api/enter.lynt {
+# @Route("GET", "/enter")
+proc enter {} {
+    ::lyn::auth::login {id 2 email bob@x.io role manager}
+    return [jbool 1]
+}
+}} {} ""] {}
+        ::lyn::auth::define_gate office {apply {{u args} { return [expr {[dict exists $u role] && [dict get $u role] eq "manager"}] }}}
+        ::lyn::app::enable_admin $app {ability office}
+        assert_eq [dict get [::lyn::testing::get $t /enter] status] 200
+        assert_eq [_access $t] "403 403" "with the column, the table says it"
+        ::lyn::db::execute {ALTER TABLE users DROP COLUMN role}
+        assert_eq [_access $t] "200 200" "without it, the session does"
+        ::lyn::db::execute {DELETE FROM users WHERE id = 2}
+        assert_eq [_access $t] "200 401" "for as long as the account is there"
+        _studio_end $dir
+    }
+
     test_case "Rules: the gate named admin says who is an administrator" {
         foreach {app t dir} [_admin_app {} {} ""] {}
         ::lyn::auth::define_gate admin {apply {{u args} { return [expr {[dict get $u email] eq "bob@x.io"}] }}}
