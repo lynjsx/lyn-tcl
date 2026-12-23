@@ -384,6 +384,110 @@ namespace eval ::lyntest {
         ::lyn::db::reset
     }
 
+    test_case "Database: after it ended a transaction by itself, nothing more is written in that block" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_temp_dir full]
+        ::lyn::db::connect sqlite:$dir/a.sqlite
+        ::lyn::db::connect sqlite::memory: other
+        foreach db {default other} { ::lyn::db::execute {CREATE TABLE t (n UNIQUE)} {} $db }
+        set wide [string repeat x 200000]
+        foreach {ends why} {
+            {::lyn::db::execute {INSERT INTO t VALUES (?)} [list $wide]} "database or disk is full"
+            {::lyn::db::execute {INSERT OR ROLLBACK INTO t VALUES (1)}} "UNIQUE"
+            {::lyn::db::execute ROLLBACK; error stop} "stop"
+        } {
+            foreach later {
+                {::lyn::db::execute {INSERT INTO t VALUES (2)}}
+                {::lyn::db::query {INSERT INTO t VALUES (2)}}
+                {::lyn::db::execute_text "INSERT INTO t VALUES (2);"}
+                {::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (2)} }}
+            } {
+                # (no room for more than there is now)
+                ::lyn::db::query "PRAGMA max_page_count = [expr {[dict get [lindex [::lyn::db::query {PRAGMA page_count}] 0] page_count] + 1}]"
+                set rc [catch {::lyn::db::transaction {
+                    ::lyn::db::execute {INSERT INTO t VALUES (1)}
+                    assert_contains [assert_throws $ends] $why
+                    # (another database has nothing to do with it)
+                    ::lyn::db::execute {INSERT OR IGNORE INTO t VALUES (5)} {} other
+                    set said ""
+                    catch $later said
+                }} ended]
+                assert_eq [list $rc [::lyn::db::query {SELECT n FROM t}]] {1 {}} "$ends, then $later"
+                assert_contains $said "The transaction has ended already" $later
+                ::lyn::db::query {PRAGMA max_page_count = 100000}
+                ::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (3)} }
+                assert_eq [::lyn::db::execute {DELETE FROM t}] 1 "the next one works"
+            }
+        }
+        assert_eq [::lyn::db::query {SELECT n FROM t} {} other] {{n 5}}
+        ::lyn::db::reset
+        file delete -force $dir
+    }
+
+    test_case "Database: a file that is replaced or removed while the app runs" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_project {ui/api/words.lynt {
+namespace eval app::api {
+    # @Route("POST", "/api/words")
+    proc add {word} { ::lyn::db::execute {INSERT INTO words VALUES (?)} [list $word]; return [count] }
+    # @Route("GET", "/api/words")
+    proc count {} { return [jint [dict get [lindex [::lyn::db::query {SELECT COUNT(*) AS n FROM words}] 0] n]] }
+}
+}} {{"database": "app.sqlite"}}]
+        set make {{path n} {
+            ::lyn::db::connect sqlite:$path made
+            ::lyn::db::execute {CREATE TABLE words (word TEXT)} {} made
+            for {set i 0} {$i < $n} {incr i} { ::lyn::db::execute {INSERT INTO words VALUES ('old')} {} made }
+            ::lyn::db::execute {PRAGMA journal_mode=DELETE} {} made
+            [dict get $::lyn::db::connections made] close
+            dict unset ::lyn::db::connections made
+            dict unset ::lyn::db::conn_dsn made
+        }}
+        apply $make $dir/app.sqlite 1
+        set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
+        set t [::lyn::testing::tester_new $app]
+        set add {{t} { return [dict get [::lyn::testing::post_json $t /api/words [::lyn::json::obj word [::lyn::json::jstr new]]] body] }}
+        assert_eq [apply $add $t] 2
+        set cmd [dict get $::lyn::db::connections default]
+        assert_eq [apply $add $t] 3
+        assert_eq [dict get $::lyn::db::connections default] $cmd "one connection for all requests"
+        # Another file in its place: what is written goes there
+        apply $make $dir/next.sqlite 10
+        file rename -force $dir/next.sqlite $dir/app.sqlite
+        assert_eq [apply $add $t] 11
+        ::lyn::db::connect sqlite:$dir/app.sqlite look
+        assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM words} {} look] {{n 11}}
+        [dict get $::lyn::db::connections look] close
+        dict unset ::lyn::db::connections look
+        dict unset ::lyn::db::conn_dsn look
+        # No file any more: an error, no empty database and no app without accounts
+        file delete $dir/app.sqlite
+        foreach n {1 2} { assert_eq [dict get [::lyn::testing::get $t /api/words] status] 500 }
+        assert_throws {::lyn::db::tables} "was removed while the app was running"
+        assert_eq [file exists $dir/app.sqlite] 0
+        apply $make $dir/app.sqlite 4
+        assert_eq [apply $add $t] 5 "there is one again"
+        ::lyn::db::reset
+        file delete -force $dir
+        clean_slate
+    }
+
+    test_case "Permissions: an app that names its own in app/boot.tcl starts while the database can't be read" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_project [list database/app.sqlite [string repeat "this is no database\n" 200] ui/pages/index.lynt "proc Home {} { return (<p>open</p>) }" \
+            app/boot.tcl "namespace eval ::app {}\nproc ::app::boot {id dir} { ::lyn::permissions::define orders.refund {Give money back} Orders }\n"] \
+            {{"bootstrap": "app/boot.tcl", "database": "database/app.sqlite"}}]
+        set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
+        assert_eq [dict get [::lyn::testing::get [::lyn::testing::tester_new $app] /] status] 200
+        assert_eq [dict keys $::lyn::permissions::defined_objects] orders.refund
+        ::lyn::db::reset
+        file delete -force $dir
+        clean_slate
+    }
+
     test_case "Database: one that can't be made is an error at once, and no connection of the app" {
         clean_slate
         ::lyn::db::reset

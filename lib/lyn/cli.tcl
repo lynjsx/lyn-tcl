@@ -213,12 +213,16 @@ More:
             set id all
             if {[regexp {^(?:[0-9]+|all)$} [lindex $words 0]]} { set id [lindex $words 0]; set words [lrange $words 1 end] }
             load_app [_dir $words]
-            say "Put [::lyn::queue::retry_failed [expr {$id eq "all" ? "" : $id}]] job(s) back in the queue."
+            set back [::lyn::queue::retry_failed [if {$id ne "all"} {set id}]]
+            if {!$back && $id ne "all"} { error "There is no failed job $id. See: lynt queue:failed" }
+            say "Put $back job(s) back in the queue."
             return 0
         }
+        set most [::lyn::util::whole [_option $options max-jobs 0]]
+        if {$most eq "" || $most < 0} { error "--max-jobs is how many jobs to run at most (0: all of them), not '[_option $options max-jobs]'" }
         load_app [_dir $words] 1
         switch -- $command {
-            queue:work { say "Processed [::lyn::queue::work [_option $options queue default] [_option $options max-jobs 0]] job(s)." }
+            queue:work { say "Processed [::lyn::queue::work [_option $options queue default] $most] job(s)." }
             queue:status { say [::lyn::json::encode [::lyn::json::from_dict [::lyn::queue::stats] {pending delayed reserved failed}] 0 1] }
             queue:failed {
                 foreach f [::lyn::queue::failed 100] {

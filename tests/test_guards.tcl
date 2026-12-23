@@ -96,6 +96,30 @@ proc Home {} {
         } {
             assert_contains [_reads "# @Server\n$comment\n$body"] $text $comment
         }
+        # In small letters too: nobody would notice that a function is open to everybody
+        foreach {comment meant} {
+            "# @atuh(\"admin\")" Auth  "# @atuh" Auth        "# @requireAuth" Auth  "# @authenticated" Auth  "#@auht" Auth
+            "# @sever" Server          "# @permision(\"a.b\")" Permission           "# @permisions" Permission  "# @rateLimits" RateLimit
+            "# @ratelimt" RateLimit    "# @adminOnly" Admin  "# @midleware(\"x\")" Middleware  "# @cna(\"edit\")" Can  "# @rout(\"/x\")" Route
+            "# @Atuh" Auth
+        } {
+            assert_contains [_reads "# @Server\n$comment\n$body"] "Unknown attribute @[regsub {^#\s*@(\w+).*$} $comment {\1}]: write @$meant" $comment
+        }
+        foreach comment {{# @guard("staff")} {# @needsLogin()} {# @loggedIn ("x")}} { assert_contains [_reads "# @Server\n$comment\n$body"] ": there are @Route, @Server, @Auth" $comment }
+        foreach {source text} {
+            "# @Server\nproc f {} {\n    # @atuh\n return 1\n}"   "inside the proc"
+            "# @requireAuth\nvariable x 1\nproc f {} { return 1 }" "no proc below"
+        } { assert_contains [_reads $source] $text $source }
+        # What documentation tools and people write stays a comment
+        foreach comment {
+            "@param id the note" "@param {string} id" "@return its text" "@returns(string)" "@author Ann" "@authors Ann, Bo" "@note not for guests" "@todo(ann) later" "@see list_notes"
+            "@throws LYN_HTTP" "@deprecated" "@since 0.3" "@example f 1" "@private" "@var x" "@test" "@shop.example is ours" "@types/node" "ann@auth.example" "write to auht@shop.example"
+            "@home we do it so" "@maya: is that right?" "@date 2026-12-23" "uses @atuh"
+        } {
+
+            assert_eq [_reads "# @Server\n# $comment\n$body"] "" $comment
+            assert_eq [_reads "# @Server\nproc f {} {\n    # $comment\n    return 1\n}"] "" $comment
+        }
         # `@param` and an address are other things
         assert_eq [_reads "# @Server\n# @param id the note\n# @return its text\n# mail a@Auth.example\n$body"] ""
         foreach {source text} {

@@ -433,6 +433,8 @@ namespace eval ::lyn::db {
         set depth [expr {[dict exists $in_tx $name] ? [dict get $in_tx $name] : 0}]
         if {$depth > 0} {
             set sp "lyn_sp_${depth}"
+            # (a savepoint outside a transaction would begin one, and write it)
+            _still_in_transaction $cmd $name
             $cmd eval "SAVEPOINT $sp"
             dict set in_tx $name [expr {$depth + 1}]
             lappend open_in $name

@@ -236,6 +236,33 @@ namespace eval ::lyntest {
         ::lyn::db::reset
     }
 
+    test_case "Jobs: one whose payload can't be read fails, and the ones behind it are done" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        set ::_done [list]
+        ::lyn::queue::register works {apply {{payload job} { lappend ::_done [dict get $payload n] }}}
+        foreach n {1 2 3} { set id($n) [::lyn::queue::dispatch works [dict create n $n]] }
+        # (as another program could have written them)
+        ::lyn::db::execute {UPDATE _lyn_jobs SET payload = '["n", pin-4711' WHERE id = ?} [list $id(1)]
+        ::lyn::db::execute {UPDATE _lyn_jobs SET payload = '', attempts = 7 WHERE id = ?} [list $id(3)]
+        assert_eq [::lyn::queue::work] 3
+        assert_eq $::_done 2
+        assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM _lyn_jobs}] {{n 0}}
+        set failed [::lyn::db::query {SELECT id, error_message FROM _lyn_failed_jobs ORDER BY id}]
+        assert_eq [llength $failed] 2
+        foreach f $failed { assert_contains [dict get $f error_message] "The job's payload can't be read" }
+        # Put back, it would fail again: it stays, and the others go
+        set bad [dict get [lindex $failed 0] id]
+        assert_throws {::lyn::queue::retry $bad} "The payload of job #$bad can't be read"
+        ::lyn::queue::register works {apply {{payload job} { error "no paper" }}}
+        ::lyn::queue::dispatch works {n 4}
+        ::lyn::queue::work
+        assert_eq [::lyn::queue::retry_failed] 1
+        assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM _lyn_failed_jobs}] {{n 2}}
+        ::lyn::db::reset
+    }
+
     test_case "Jobs: one whose workers keep dying ends as failed" {
         clean_slate
         ::lyn::db::connect sqlite::memory:

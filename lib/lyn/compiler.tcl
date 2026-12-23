@@ -258,14 +258,64 @@ namespace eval ::lyn::compiler {
 
     variable attribute_words {Route Server Auth Can Permission Middleware RateLimit Service Admin}
 
+    # What documentation tools and people write in comments
+    variable comment_words {abstract access alias api arg argument arguments args async attention author authors brief bug callback category change changelog class code const
+        constant constructor contributor copyright covers date default defgroup deprecated desc description detail details end endcode enum error errors event example examples
+        exception export extends external file fires fixme function generator global group hidden history id ignore implements important inheritdoc inner instance interface internal
+        item kind lends license link listens local member memberof method mixes mixin module name namespace note notes optional override overview package par param params
+        parameter parameters pre post private proc procedure prop property protected public purpose readonly ref remark remarks requires result return returns section see sideeffects
+        since source static subpackage summary synopsis tag template test testcase this throw throws title todo tparam tutorial type typedef unreleased unused usage uses value var
+        variable variation version virtual warn warning yield yields}
+
     # The attribute that a comment starts with, or "": `# @Auth`, `#@Auth`, `## @Auth`, `#: - @Auth`. Any case
-    # counts, so that a guard that is misspelled is an error and not a comment.
-    proc _attribute_in {comment} {
+    # counts, so that a guard that is misspelled is an error and not a comment. above: the comment stands above a proc, where
+    # any word with parentheses looks like one
+    proc _attribute_in {comment {above 0}} {
+        variable comment_words
+        if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*)(.*))$} $comment -> text word rest]} { return "" }
+        if {[string match {[A-Z]*} $word] || [_attribute_like $word 1] ne ""} { return $text }
+        # @param, @return and the like belong to other tools; @types/node and @shop.example are names
+        if {[string tolower $word] in $comment_words || [regexp {^[-./:]\w} $rest]} { return "" }
+        if {$above && [regexp {^(?:\(|\s+\(\s*")} $rest]} { return $text }
+        return [if {[_attribute_like $word] ne ""} {set text}]
+    }
+
+    # The attribute that a word is meant to be: one in another case, or, unless `exact`, one with a letter or two wrong or with
+    # more around it (requireAuth, authenticated)
+    proc _attribute_like {word {exact 0}} {
         variable attribute_words
-        if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*).*)$} $comment -> text word]} { return "" }
-        # @param, @return and the like belong to other tools
-        if {![string match {[A-Z]*} $word] && [lsearch -exact [string tolower $attribute_words] [string tolower $word]] < 0} { return "" }
-        return $text
+        set word [string tolower $word]
+        set best ""; set least 3
+        foreach a $attribute_words {
+            set name [string tolower $a]
+            if {$word eq $name} { return $a }
+            if {$exact} { continue }
+            set far [_letters_apart $word $name]
+            if {$far < $least && ($far == 1 || [string length $name] > 5)} { set best $a; set least $far }
+        }
+        if {$exact || $best ne ""} { return $best }
+        # (`can` is in too many words)
+        foreach a $attribute_words { if {$a ne "Can" && [string first [string tolower $a] $word] >= 0} { return $a } }
+        return ""
+    }
+
+    # How many letters have to be put in, taken out, changed or swapped with the next one to make one word of the other
+    proc _letters_apart {a b} {
+        set before [list]; set row [list]
+        for {set j 0} {$j <= [string length $b]} {incr j} { lappend row $j }
+        for {set i 1} {$i <= [string length $a]} {incr i} {
+            set next [list $i]
+            for {set j 1} {$j <= [string length $b]} {incr j} {
+                set same [expr {[string index $a [expr {$i - 1}]] eq [string index $b [expr {$j - 1}]]}]
+                set n [expr {min([lindex $row $j] + 1, [lindex $next end] + 1, [lindex $row [expr {$j - 1}]] + !$same)}]
+                if {$i > 1 && $j > 1 && [string range $a [expr {$i - 2}] [expr {$i - 1}]] eq "[string index $b [expr {$j - 1}]][string index $b [expr {$j - 2}]]"} {
+                    set n [expr {min($n, [lindex $before [expr {$j - 2}]] + 1)}]
+                }
+                lappend next $n
+            }
+            set before $row; set row $next
+        }
+        return [lindex $row end]
     }
 
     # Reads the comments above a proc: {text position own-line}. One line may hold several attributes.
@@ -276,12 +326,12 @@ namespace eval ::lyn::compiler {
         set strings {^\s*"([^"]+)"\s*(?:,\s*"[^"]+"\s*)*$}
         for {set n 0} {$n < [llength $comments]} {incr n} {
             foreach {raw at} [lindex $comments $n] {}
-            set line [string trimright [_attribute_in $raw]]
+            set line [string trimright [_attribute_in $raw 1]]
             if {$line eq "" && [dict get $attrs summary] eq ""} { dict set attrs summary [string trim $raw "# \t\r"] }
             # One that is longer goes on in the comments below it, until its parentheses are closed
             while {$line ne "" && [_is_open $line] && $n + 1 < [llength $comments]} {
                 set more [lindex $comments [expr {$n + 1}] 0]
-                if {[_attribute_in $more] ne ""} { break }
+                if {[_attribute_in $more 1] ne ""} { break }
                 append line " " [string trim $more "# \t\r"]
                 incr n
             }
@@ -289,8 +339,8 @@ namespace eval ::lyn::compiler {
             while {$rest ne ""} {
                 if {![regexp {^@([A-Za-z][A-Za-z0-9_]*)(.*)$} $rest -> word rest]} { _fail $at "Can't read this attribute: $line" }
                 if {$word ni $attribute_words} {
-                    set k [lsearch -exact [string tolower $attribute_words] [string tolower $word]]
-                    _fail $at "Unknown attribute @$word[expr {$k < 0 ? "" : ": write @[lindex $attribute_words $k]"}]"
+                    set meant [_attribute_like $word]
+                    _fail $at "Unknown attribute @$word: [expr {$meant ne "" ? "write @$meant" : "there are @[join $attribute_words {, @}]"}]"
                 }
                 set call 0
                 set given ""

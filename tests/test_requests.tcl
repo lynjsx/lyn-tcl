@@ -325,6 +325,33 @@ namespace eval app::api {
             assert_eq [::lyn::schedule::is_due $time $sunday] $due $time
         }
         assert_eq [::lyn::schedule::is_due "0 3 * * 7" [expr {$sunday + 86400}]] 0 Monday
+        # As cron has it: 5/15 is from 5 on, and a day with a step isn't a day that is named
+        foreach {time same} {
+            "5/15 * * * *" "5,20,35,50 * * * *"   "0 20/2 * * *" "0 20,22 * * *"      "0 0 28/2 * *" "0 0 28,30 * *"   "0 0 * 11/1 *" "0 0 * 11,12 *"
+            "0 0 * * 5/1" "0 0 * * 5,6,7"         "0 0 * * 2/5" "0 0 * * 0,2"         "0 0 * * */3" "0 0 * * 0,3,6"    "0 0 * * */7" "0 0 * * 0"
+            "7/2147483648 * * * *" "7 * * * *"    "0 0 1-7/1 * *" "0 0 1-7 * *"
+        } {
+            # (every 23 hours of 2026, so that each hour comes)
+            for {set at 1767225600} {$at < 1767225600 + 366 * 86400} {incr at 82800} {
+                foreach minute {0 5 7 20} {
+                    set when [expr {$at + $minute * 60}]
+                    assert_eq [::lyn::schedule::is_due $time $when] [::lyn::schedule::is_due $same $when] "$time at [clock format $when -gmt 1]"
+                }
+            }
+        }
+        foreach {time dates} {
+            "0 0 */2 * 1"  {2026-06-01 2026-06-15 2026-06-29 2026-07-13}
+            "0 0 13 * */5" {2026-09-13 2026-11-13 2026-12-13 2027-06-13}
+            "0 0 13 * 5"   {2026-06-05 2026-06-12 2026-06-13 2026-06-19}
+            "5/25 9 * * *" {2026-06-01 2026-06-01 2026-06-01 2026-06-02}
+        } {
+            set at [clock scan "2026-05-31 12:00:00" -gmt 1]
+            foreach date $dates {
+                set at [::lyn::schedule::next_run $time $at]
+                assert_eq [clock format $at -format %Y-%m-%d -gmt 1] $date $time
+                assert_eq [::lyn::schedule::is_due $time $at] 1
+            }
+        }
         foreach wrong {nonsense "* * * *" "60 * * * *" "* * * * 8" "a * * * *" "*/0 * * * *" "1- * * * *"} {
             assert_contains [::lyn::schedule::problem $wrong] "Can't read the time"
             assert_eq [::lyn::schedule::next_run $wrong] ""

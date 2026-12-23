@@ -1012,9 +1012,14 @@ namespace eval ::lyn::queue {
         set rows [expr {$id ne "" ? [::lyn::db::query {SELECT * FROM _lyn_failed_jobs WHERE CAST(id AS TEXT) = ?} [list $id]] : [::lyn::db::query {SELECT * FROM _lyn_failed_jobs ORDER BY id}]}]
         set out [list]
         foreach r $rows {
+            # One whose payload can't be read would fail again: it stays where it is, and the others go
+            if {[catch {::lyn::json::parse [dict get $r payload]} payload]} {
+                if {$id ne ""} { ::lyn::throw_http 422 "The payload of job #$id can't be read: $payload" }
+                continue
+            }
             ::lyn::db::transaction {
                 if {[::lyn::db::execute {DELETE FROM _lyn_failed_jobs WHERE id = ?} [list [dict get $r id]]]} {
-                    lappend out [dispatch [dict get $r name] [::lyn::json::parse [dict get $r payload]] [dict get $r queue]]
+                    lappend out [dispatch [dict get $r name] $payload [dict get $r queue]]
                 }
             }
         }
@@ -1034,7 +1039,11 @@ namespace eval ::lyn::schedule {
     proc _match_field {exprStr val minV maxV} {
         foreach part [split $exprStr ","] {
             set step 1
-            if {[regexp {^(.+)/([0-9]+)$} $part -> base st]} { set part $base; set step $st }
+            # 5/15 is 5-59/15, as cron has it
+            if {[regexp {^(.+)/([0-9]+)$} $part -> base st]} {
+                set part [expr {[string is digit -strict $base] ? "$base-$maxV" : $base}]
+                set step $st
+            }
             if {$part eq "*"} {
                 if {(($val - $minV) % $step) == 0} { return 1 }
             } elseif {[regexp {^([0-9]+)-([0-9]+)$} $part -> lo hi]} {
@@ -1072,8 +1081,9 @@ namespace eval ::lyn::schedule {
         if {![_match_field $month $mon 1 12]} { return 0 }
         set domMatch [_match_field $day $dom 1 31]
         # Sunday is 0 and 7
-        set dowMatch [expr {[_match_field $weekday $dow 0 6] || ($dow == 0 && [_match_field $weekday 7 1 7])}]
-        if {$day ne "*" && $weekday ne "*"} { return [expr {$domMatch || $dowMatch}] }
+        set dowMatch [expr {[_match_field $weekday $dow 0 7] || ($dow == 0 && [_match_field $weekday 7 0 7])}]
+        # Two days that are named: either will do. One that begins with * (also */2) names none, and both have to match
+        if {![string match "\\**" $day] && ![string match "\\**" $weekday]} { return [expr {$domMatch || $dowMatch}] }
         return [expr {$domMatch && $dowMatch}]
     }
 

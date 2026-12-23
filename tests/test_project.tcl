@@ -506,7 +506,9 @@ namespace eval ::lyntest {
         assert_eq [_lynt_ok queue:work $dir] "Processed 1 job(s)."
         assert_true {[regexp {^  (\d+)  broken  default  no paper$} [_lynt_ok queue:failed $dir] -> id]}
         assert_eq [_lynt_ok queue:retry $id $dir] "Put 1 job(s) back in the queue."
-        assert_eq [_lynt_ok queue:retry $id $dir] "Put 0 job(s) back in the queue." "twice"
+        assert_contains [_lynt_no queue:retry $id $dir] "There is no failed job $id" "twice"
+        assert_eq [_lynt_ok queue:retry all $dir] "Put 0 job(s) back in the queue."
+        foreach many {abc -1 1.5 ""} { assert_contains [_lynt_no queue:work $dir --max-jobs=$many] "--max-jobs is how many jobs" $many }
         _lynt_ok queue:work $dir
         assert_eq [_lynt_ok queue:retry $dir] "Put 1 job(s) back in the queue." "all of them"
 
