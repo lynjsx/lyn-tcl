@@ -612,7 +612,7 @@ namespace eval ::lyn::studio {
                 event [::lyn::json::jstr [dict get $e event]] payload [_live_payload [dict get $e payload]] createdAt [_number_or_null [dict get $e created_at]]]
         }
         # (an SQLite database in memory is this process's own)
-        set shared [expr {$database && ![regexp {^(?:sqlite:)?:memory:$} [::lyn::db::dsn]]}]
+        set shared [expr {$database && ![regexp -nocase {^(?:sqlite:(?://)?)?:memory:$} [::lyn::db::dsn]]}]
         return [_json [::lyn::json::obj transport [::lyn::json::jstr [expr {$database ? "database" : "memory"}]] scope [::lyn::json::jstr [expr {$shared ? "shared" : "process"}]] \
             history [::lyn::json::jstr all] payloads [::lyn::json::jbool 1] error [::lyn::json::jnull] channels [::lyn::json::jarr $channels] events [::lyn::json::jarr $events]]]
     }

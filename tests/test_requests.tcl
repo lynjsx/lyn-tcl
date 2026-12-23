@@ -153,6 +153,16 @@ namespace eval app::pages {
 namespace eval app::api {
     # @Route("GET", "/go")
     proc go {next:string {away:bool false}} { return [::lyn::http::response_redirect $next 302 $away] }
+    # An answer that the app puts together itself, with nobody to look at its headers
+    # @Route("GET", "/by-hand")
+    proc by_hand {next:string {how:string new}} {
+        if {$how eq "new"} { return [::lyn::http::response 302 [list [list location $next]] ""] }
+        if {$how eq "with"} { return [::lyn::http::with_header [::lyn::http::response_text x 302] Location $next] }
+        if {$how eq "set"} { return [::lyn::http::set_header [::lyn::http::response_text x 302] Location $next] }
+        set res [::lyn::http::response_text fine 302]
+        dict lappend res headers [list [if {$how eq "name"} {set next} else {format Location}] $next]
+        return $res
+    }
     # @Route("GET", "/header")
     proc header {} { return [::lyn::http::response 200 [list [list X-Name "na\u00efve \u65e5\u012f"]] fine] }
     # @Route("GET", "/says/{path}")
@@ -213,6 +223,16 @@ namespace eval app::api {
             set answer [_answer_of [_send_to $url /go?away=1&next=https://other.example/%0d%0aSet-Cookie:a=b]]
             assert_contains $answer "HTTP/1.1 400"
             assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} $answer]}
+            foreach how {new with set raw} {
+                foreach {next want} {/%C4%AF/other.example /%C4%AF/other.example /%C4%8D%C4%8ASet-Cookie:a=b /%C4%8D%C4%8ASet-Cookie:a=b /a%2520b /a%20b} {
+                    set answer [_answer_of [_send_to $url /by-hand?how=$how&next=$next]]
+                    assert_contains [string map {location: Location:} $answer] "\r\nLocation: $want\r\n" "$how $next"
+                }
+                set answer [_answer_of [_send_to $url /by-hand?how=$how&next=/%0d%0aSet-Cookie:a=b]]
+                assert_true {[regexp {^HTTP/1.1 [45]00 } $answer]} $how
+                assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} $answer]} $how
+            }
+            assert_contains [_answer_of [_send_to $url /by-hand?how=name&next=a%20b]] "HTTP/1.1 500"
             assert_contains [_answer_of [_send_to $url /header]] "X-Name: [::lyn::util::utf8 "na\u00efve \u65e5\u012f"]\r\n"
 
             # What a browser reads in a <textarea>: the first line break isn't part of it, so there is one more

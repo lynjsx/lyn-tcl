@@ -113,7 +113,7 @@ namespace eval ::lyn::html {
         }
         if {$type eq "bool"} { return " $name" }
         set text [if {$type in {array object}} {_tokens $v} else {::lyn::ssr::shown $v}]
-        if {$lower in {href xlink:href src action formaction poster cite srcset}} { set text [safe_url $text $lower] }
+        if {$lower in {href xlink:href src action formaction poster cite srcset data}} { set text [safe_url $text $lower] }
         return " $name=\"[escape $text]\""
     }
 
@@ -182,20 +182,14 @@ namespace eval ::lyn::html {
 
     proc url_decode {str {plusAsSpace 1}} {
         if {$plusAsSpace} { set str [string map {"+" " "} $str] }
-        set out ""
-        set len [string length $str]
-        for {set i 0} {$i < $len} {incr i} {
-            set ch [string index $str $i]
-            if {$ch eq "%" && $i + 2 < $len} {
-                set hex [string range $str [expr {$i + 1}] [expr {$i + 2}]]
-                if {[string is xdigit -strict $hex]} {
-                    scan $hex %x byte
-                    append out [binary format c $byte]
-                    incr i 2
-                    continue
-                }
-            }
-            append out $ch
+        # (text that isn't the bytes of a request)
+        if {[regexp {[^\x00-\xff]} $str]} { set str [::lyn::util::utf8 $str] }
+        set pieces [split $str %]
+        set out [lindex $pieces 0]
+        foreach piece [lrange $pieces 1 end] {
+            if {[regexp {^[0-9A-Fa-f]{2}} $piece hex]} {
+                append out [format %c [scan $hex %x]] [string range $piece 2 end]
+            } else { append out % $piece }
         }
         return [::lyn::util::text $out]
     }

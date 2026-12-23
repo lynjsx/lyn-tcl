@@ -310,7 +310,7 @@ namespace eval ::lyn::routing {
             ::lyn::app::note_route endpoint [dict get $ep pattern] [dict get $ep name] $pathParams
             # H-06 body size checks
             set isMp [expr {[dict get $req baseContentType] eq "multipart/form-data"}]
-            set maxB [expr {$isMp ? $::lyn::http::default_max_upload_bytes : 1048576}]
+            set maxB [expr {$isMp ? $::lyn::http::default_max_upload_bytes : $::lyn::http::max_body_bytes}]
             if {[string length [dict get $req body]] > $maxB} {
                 return [list 1 [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Payload too large"]] 413]]
             }

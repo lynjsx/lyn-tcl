@@ -178,7 +178,8 @@ namespace eval ::lyn::project {
     proc database_dsn {proj} {
         set dsn [::lyn::env::get DB_DSN ""]
         if {$dsn eq ""} { set dsn [dict get $proj config database] }
-        regsub {^sqlite:} $dsn "" path
+        # ("database": "" is an app that has none: it starts, and a query says that there is nothing to open)
+        set path [if {$dsn eq ""} {set dsn} else {::lyn::db::path_of $dsn}]
         return [expr {$path eq ":memory:" ? "sqlite::memory:" : "sqlite:[file join [dict get $proj rootDir] $path]"}]
     }
 

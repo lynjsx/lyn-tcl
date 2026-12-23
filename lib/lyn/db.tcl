@@ -11,7 +11,7 @@ namespace eval ::lyn::db {
     variable query_listener ""
     variable opened 0                 ;# how many were opened, for the names of their commands
     variable waiting [dict create]    ;# name -> dsn of a database that is opened by the first query
-    variable files [dict create]      ;# name -> {path device inode} of an open file
+    variable files [dict create]      ;# name -> {path which-file which-journal} of an open file, see _which
     variable gone [dict create]       ;# name -> path of a file that was removed while it was open
     variable allowed_ops {= != <> < <= > >= LIKE {NOT LIKE} IS {IS NOT}}
 
@@ -66,8 +66,29 @@ namespace eval ::lyn::db {
         return "\"[string map {\" \"\"} $name]\""
     }
 
+    # The path of a database, or :memory:, from what may name one: a path, sqlite:PATH, sqlite://PATH (three slashes before an
+    # absolute one) and file:PATH. The address of another database is an error, or it would be the name of a new, empty file
+    proc path_of {dsn} {
+        set path $dsn
+        if {[regexp -nocase {^sqlite:(?://)?(.*)$} $dsn -> path]} { return [_named $dsn $path] }
+        if {[regexp -nocase {^file:(?://(?:localhost)?(?=/))?(.*)$} $dsn -> path]} {
+            if {![regexp {[?#%]} $path]} { return [_named $dsn $path] }
+            return -code error "The database '[::lyn::mask::secrets $dsn {}]' has parameters or encoded characters in it, which Lyn doesn't read: name the file with sqlite:PATH"
+        }
+        # (one letter is a drive of Windows)
+        if {[regexp {^[A-Za-z][A-Za-z0-9+.-]+:} $dsn]} {
+            return -code error "The database '[::lyn::mask::secrets $dsn {}]' is not an SQLite one: Lyn Tcl works with SQLite only, as sqlite:database/app.sqlite"
+        }
+        return [_named $dsn $path]
+    }
+    proc _named {dsn path} {
+        if {$path eq ""} { return -code error "The database '$dsn' names no file: write sqlite:PATH, or sqlite::memory:" }
+        return $path
+    }
+
     # Names a database without opening it: the first query does, and creates the file then
     proc connect_later {dsn {name "default"}} {
+        path_of $dsn
         variable waiting; variable connections; variable conn_dsn; variable gone
         dict unset gone $name
         if {[dict exists $connections $name]} {
@@ -84,8 +105,7 @@ namespace eval ::lyn::db {
     proc _untouched {name} {
         variable waiting; variable connections; variable gone
         if {[dict exists $connections $name] || ![dict exists $waiting $name] || [dict exists $gone $name]} { return 0 }
-        set path [dict get $waiting $name]
-        if {[string match "sqlite:*" $path]} { set path [string range $path 7 end] }
+        set path [path_of [dict get $waiting $name]]
         return [expr {$path ne ":memory:" && [catch {file lstat $path about} why opts] && [lindex [dict get $opts -errorcode] 1] eq "ENOENT"}]
     }
 
@@ -98,14 +118,18 @@ namespace eval ::lyn::db {
     proc check_files {} {
         variable files; variable waiting; variable connections; variable conn_dsn; variable gone; variable in_tx
         dict for {name opened} $files {
-            foreach {path was} $opened {}
+            foreach {path was journal} $opened {}
             set now [_which $path]
-            if {$now eq $was || ![dict exists $connections $name] || [dict get $in_tx $name] > 0} { continue }
-            set cmd [dict get $connections $name]
-            # (what its journal still holds belongs to the old file: the new one would take it for its own)
-            catch {$cmd eval {PRAGMA wal_checkpoint(TRUNCATE)}}
+            if {$now eq $was} {
+                # (SQLite makes it with the first write)
+                if {[set new [_which $path-wal]] ne $journal} { dict set files $name [list $path $was $new] }
+                continue
+            }
+            if {![dict exists $connections $name] || [dict get $in_tx $name] > 0} { continue }
             connect_later [dict get $conn_dsn $name] $name
             dict unset files $name
+            # What the old file's journal still holds would be written into the new one. One that came with the new file stays
+            if {$journal ne "" && [_which $path-wal] eq $journal} { file delete $path-wal $path-shm }
             if {$now eq ""} { dict set gone $name $path }
             catch {puts stderr "The database file $path was [expr {$now eq "" ? "removed" : "replaced"}] while the app was running[expr {$now eq "" ? ": put it back, or start the app again" : ": it is opened again"}]"}
         }
@@ -150,10 +174,7 @@ namespace eval ::lyn::db {
 
     proc _open {dsn name} {
         variable connections; variable waiting; variable in_tx; variable after_commit_cbs; variable opened
-        set path $dsn
-        if {[string match "sqlite:*" $dsn]} {
-            set path [string range $dsn 7 end]
-        }
+        set path [path_of $dsn]
         if {$path ne ":memory:" && [file dirname $path] ne "."} {
             file mkdir [file dirname $path]
         }
@@ -175,7 +196,7 @@ namespace eval ::lyn::db {
         variable files; variable gone
         dict unset files $name
         dict unset gone $name
-        if {$path ne ":memory:"} { dict set files $name [list $path [_which $path]] }
+        if {$path ne ":memory:"} { dict set files $name [list $path [_which $path] [_which $path-wal]] }
         dict set in_tx $name 0
         dict set after_commit_cbs $name [list]
         return $cmd

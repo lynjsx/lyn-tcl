@@ -53,8 +53,9 @@ namespace eval ::lyn::redact {
     # A text without the passwords of addresses and the secret settings in it
     proc _addresses {text} { variable settings; return [::lyn::mask::secrets $text $settings] }
 
-    # Masks what follows the key in each match of a pattern with two groups: what stays, and the key in it
-    proc _values {text pattern} {
+    # Masks what follows the key in each match of a pattern with two groups: what stays, and the key in it. known: they are taken
+    # out of everything else, too
+    proc _values {text pattern {known 0}} {
         variable mask
         set out ""
         set at 0
@@ -62,8 +63,47 @@ namespace eval ::lyn::redact {
             if {![is_sensitive [::lyn::html::url_decode [string range $text {*}$key] 0]]} { continue }
             append out [string range $text $at [lindex $keep 1]] $mask
             set at [expr {[lindex $all 1] + 1}]
+            if {$known} { remember [::lyn::json::jstr [::lyn::html::url_decode [string range $text [expr {[lindex $keep 1] + 1}] [lindex $all 1]] 0]] }
         }
         return [append out [string range $text $at end]]
+    }
+
+    # Whether a value is, or has in it, an address with a secret: /reset?token=… or http://user:password@host, however often it is
+    # encoded
+    proc _holds_secret {value} {
+        for {set i 0} {$i < 4} {incr i} {
+            foreach {_ name secret} [regexp -all -inline {[?&;#]([^=&?;#\s]{1,200})=([^&;#\s]+)} $value] {
+                if {[is_sensitive [::lyn::html::url_decode $name 0]]} { remember [::lyn::json::jstr [::lyn::html::url_decode $secret 0]]; return 1 }
+            }
+            if {[_addresses $value] ne $value} { return 1 }
+            if {[string first % $value] < 0} { return 0 }
+            set plain [::lyn::html::url_decode $value 0]
+            if {$plain eq $value} { return 0 }
+            set value $plain
+        }
+        # (encoded more often than any program does: what it says isn't known)
+        return 1
+    }
+
+    # A text in which an address may have another one as a value: /login?next=%2Freset%3Ftoken%3D…
+    proc _nested {text} {
+        variable mask
+        set out ""
+        set at 0
+        foreach {_ keep value} [regexp -all -inline -indices {((?:^|[?&;#\s])[^=&?;#\s"<>]{1,200}=)([^&;\s"<>]+)} $text] {
+            set given [string range $text {*}$value]
+            if {![regexp {[%=@]} $given] || ![_holds_secret $given]} { continue }
+            append out [string range $text $at [lindex $keep 1]] $mask
+            set at [expr {[lindex $value 1] + 1}]
+        }
+        return [append out [string range $text $at end]]
+    }
+
+    # The value of a field, a parameter or a column, which may be such an address itself
+    proc _field {text} {
+        variable mask
+        if {[string first = $text] < 0} { return [if {[string first % $text] >= 0 && [_holds_secret $text]} {set mask} else {set text}] }
+        return [_nested [_values $text {([?&;#]([^=&?;#\s"<>]{1,200})=)[^&;\s"<>]+} 1]]
     }
 
     # What a job or its worker said: whole, without the secrets of an address and those that were in a payload
@@ -80,7 +120,7 @@ namespace eval ::lyn::redact {
             set k [string range $text {*}$key]
             if {$k eq "args" || [is_sensitive $k]} { set text "[string range $text 0 [lindex $all 1]]$mask"; break }
         }
-        set text [_values $text {((?:^|[?&;\s])([^=&?;\s"<>]{1,200})=)[^&;\s"<>]+}]
+        set text [_nested [_values $text {((?:^|[?&;\s])([^=&?;\s"<>]{1,200})=)[^&;\s"<>]+}]]
         # A part of a form with files, and a field of a page
         set text [_values $text {(\mname="([^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)[^\r\n]+}]
         set text [_values $text {(\mname="([^"]*)"[^<>]*\s(?:value|content)=")[^"]+}]
@@ -114,7 +154,7 @@ namespace eval ::lyn::redact {
             }
             string {
                 set text [::lyn::json::jval $v]
-                return [::lyn::json::jstr [_addresses [::lyn::mask::cut $text 1024]]]
+                return [::lyn::json::jstr [_field [_addresses [::lyn::mask::cut $text 1024]]]]
             }
         }
         return $v
@@ -153,7 +193,7 @@ namespace eval ::lyn::redact {
     proc headers {pairs} {
         variable mask
         set out [dict create]
-        foreach {k v} $pairs { dict set out $k [::lyn::json::jstr [expr {[is_sensitive $k] ? $mask : [text $v]}]] }
+        foreach {k v} $pairs { dict set out $k [::lyn::json::jstr [if {[is_sensitive $k]} {set mask} else {_field [text $v]}]] }
         return [::lyn::json::jobj $out]
     }
 

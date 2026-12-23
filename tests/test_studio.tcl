@@ -490,6 +490,40 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    test_case "Studio, profiler: the secret of an address inside another one is masked too, however often it is encoded" {
+        lassign [_studio_app {ui/api/away.lynt "namespace eval app::api {
+            # @Route(\"GET\", \"/away\")
+            proc away {to:string} { return \[::lyn::http::response_redirect \$to\] }
+        }"}] app t dir
+        set secret hunter2-secret
+        set form {Content-Type application/x-www-form-urlencoded}
+        foreach inner [list /reset?token=$secret&page=2 /reset?a=1&api_key=$secret http://ann:$secret@db.example/ /in#access_token=$secret] {
+            set given $inner
+            for {set i 0} {$i < 4} {incr i} {
+                ::lyn::testing::get $t /login?next=$given&x=1 [list Referer http://127.0.0.1/login?next=$given X-Original-URL $given]
+                ::lyn::testing::request $t POST /nowhere $form a=1&next=$given&b=2
+                ::lyn::testing::request $t POST /nowhere {Content-Type application/json} "{\"next\":\"$given\",\"deep\":\[{\"to\":\"see $given now\"}\]}"
+                ::lyn::testing::get $t /away?to=$given
+                set given [::lyn::html::url_encode $given]
+                set text [::lyn::json::encode [lindex [_studio_send $t profiler] 1]]
+                assert_not_contains $text $secret "$inner, encoded $i times"
+            }
+        }
+        # What is none stays
+        ::lyn::testing::get $t /login?next=%2Fshop%3Fpage%3D2%26q%3D50%2525&mail=ann%40x.example&note=a%3Db
+        set e [lindex [dict get [_studio $t profiler] entries] 0]
+        assert_contains $e "/shop?page=2&q=50%25"
+        assert_contains $e ann@x.example
+        assert_contains $e a=b
+        # A long one costs no time
+        set started [clock milliseconds]
+        ::lyn::testing::request $t POST /nowhere $form [string repeat next=%2Fa%3Fb%3Dc& 20000]
+        ::lyn::testing::get $t /login?[string repeat a=%25& 2000]
+        _studio $t profiler
+        assert_true [expr {[clock milliseconds] - $started < 5000}]
+        _studio_end $dir
+    }
+
     test_case "Studio, profiler: an answer's size is the bytes that leave, and only text has a preview" {
         lassign [_studio_app {ui/api/answers.lynt "namespace eval app::api {
             # @Route(\"GET\", \"/bytes\")

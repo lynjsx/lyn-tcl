@@ -32,6 +32,15 @@ namespace eval ::lyntest {
         } {
             assert_eq [::lyn::html::safe_url $url $attr] [if {$want eq "="} {set url} else {set want}] "$attr $url"
         }
+        foreach {sent text} {a%20b+c {a b c} %C3%A9%zz% \u00e9%zz% \u65e5%20\u672c {\u65e5 \u672c} caf\u00e9%41 caf\u00e9A %e2%82%ac%2B \u20ac+ %4 %4 "" ""} {
+            assert_eq [::lyn::html::url_decode [subst -nocommands -novariables $sent]] [subst -nocommands -novariables $text] $sent
+        }
+        # Every attribute that a browser loads from or goes to
+        foreach attr {href xlink:href src action formaction poster cite srcset data HREF FormAction} {
+            assert_not_contains [::lyn::html::attribute $attr [_js javascript:alert(1)]] javascript $attr
+            assert_contains [::lyn::html::attribute $attr [_js /page]] /page $attr
+        }
+        assert_contains [::lyn::html::attribute data-note [_js javascript:x]] javascript:x
         foreach {name json want} {
             draggable        false                          { draggable="false"}
             aria-hidden      true                           { aria-hidden="true"}
@@ -135,7 +144,12 @@ namespace eval ::lyntest {
         assert_eq [dict get [::lyn::upload::new file "C:\\fakepath\\..\\.ht\u0001access " "" x] name] htaccess
         assert_eq [dict get [::lyn::upload::new file "/ .." "" x] name] upload.bin
         set long [dict get [::lyn::upload::new file "[string repeat \u4e16 100].png" "" x] name]
-        assert_eq $long [string repeat \u4e16 66]
+        assert_eq $long [string repeat \u4e16 65].png
+        # The names in a form are UTF-8, as its values are
+        set form "--b\r\nContent-Disposition: form-data; name=\"pr\u00e9nom\"\r\n\r\nZo\u00eb\r\n--b\r\nContent-Disposition: form-data; name=\"\u5199\u771f\"; filename=\"\u732b.png\"\r\n\r\nx\r\n--b--\r\n"
+        foreach {fields uploads} [::lyn::http::parse_multipart [::lyn::util::utf8 $form] b] break
+        assert_eq $fields [dict create pr\u00e9nom Zo\u00eb]
+        assert_eq "[dict keys $uploads] [dict get $uploads \u5199\u771f name]" "\u5199\u771f \u732b.png"
 
         set png [::lyn::upload::new file a.png "" "\x89PNG\r\n\x1a\n...."]
         set svg [::lyn::upload::new file a.svg "" "<svg/>"]
@@ -462,6 +476,13 @@ namespace eval app::api {
         [dict get $::lyn::db::connections look] close
         dict unset ::lyn::db::connections look
         dict unset ::lyn::db::conn_dsn look
+        # One that comes with its own journal keeps it
+        ::lyn::db::connect sqlite:$dir/next.sqlite made
+        ::lyn::db::execute {CREATE TABLE words (word TEXT)} {} made
+        for {set i 0} {$i < 20} {incr i} { ::lyn::db::execute {INSERT INTO words VALUES ('in the journal')} {} made }
+        foreach end {"" -wal} { file copy $dir/next.sqlite$end $dir/kept$end }
+        foreach end {"" -wal} { file rename -force $dir/kept$end $dir/app.sqlite$end }
+        assert_eq [apply $add $t] 21
         # No file any more: an error, no empty database and no app without accounts
         file delete $dir/app.sqlite
         foreach n {1 2} { assert_eq [dict get [::lyn::testing::get $t /api/words] status] 500 }
@@ -1005,6 +1026,9 @@ proc inner {} { return secret }
             return [if {$file ne ""} {set file} else {::lyn::http::response_text "got [dict get $req body]"}]
         }} $dir] "" 100]
         set port [dict get $srv port]
+        # (after a refusal the server waits for the visitor to close, and _raw for the server)
+        set linger $::lyn::server::linger_ms
+        set ::lyn::server::linger_ms 100
         foreach {sent first body} [list \
             "GET /x HTTP/1.1\r\n\r\n" "200 OK" "got " \
             "POST /x HTTP/1.1\r\nContent-Length: 010\r\n\r\n0123456789" "200 OK" "got 0123456789" \
@@ -1034,10 +1058,94 @@ proc inner {} { return secret }
         set rc [catch {_raw $port "GET /fail HTTP/1.1\r\n\r\n"} answer]
         rename ::puts ""; rename ::lyntest::_puts ::puts
         ::lyn::server::stop [dict get $srv id]
+        set ::lyn::server::linger_ms $linger
         assert_contains $answer "500 Internal Server Error"
         assert_not_contains $answer secret
         assert_contains $::lyntest::said "500 GET /fail: at /srv/secret/path"
         file delete -force $dir
+    }
+
+    # Sends head and body as a visitor does who listens only after having sent everything: {the answer, or what went wrong}
+    proc _send_all {port head bytes} {
+        set c [socket 127.0.0.1 $port]
+        fconfigure $c -translation binary -blocking 0
+        set ::lyntest::told ""; set ::lyntest::done ""
+        puts -nonewline $c $head
+        fileevent $c writable [list ::lyntest::_send_more $c $bytes]
+        set guard [after 20000 {set ::lyntest::done "no answer in time"}]
+        vwait ::lyntest::done
+        after cancel $guard
+        close $c
+        return "$::lyntest::done$::lyntest::told"
+    }
+    proc _send_more {c left} {
+        if {[catch {puts -nonewline $c [string repeat a [expr {min($left, 65536)}]]; flush $c} why]} { set ::lyntest::done "sending: $why"; return }
+        if {$left > 65536} { fileevent $c writable [list ::lyntest::_send_more $c [expr {$left - 65536}]]; return }
+        fileevent $c writable {}
+        fileevent $c readable [list apply {{c} {
+            if {[catch {append ::lyntest::told [read $c]} why]} { set ::lyntest::done "reading: $why"; return }
+            if {[eof $c] || [regexp {\r\n\r\n.} $::lyntest::told]} { set ::lyntest::done " " }
+        }} $c]
+    }
+
+    test_case "Server: who sends too much is told so, also after sending all of it, and a form may have one megabyte" {
+        set srv [::lyn::server::start localhost 0 [list apply {{req} { return [::lyn::http::response_text "got [string length [dict get $req body]]"] }}] "" 2000000]
+        set port [dict get $srv port]
+        set form "Content-Type: application/x-www-form-urlencoded; charset=utf-8\r\n"
+        foreach {head bytes want} [list \
+            "Content-Length: 5000000\r\n" 5000000 "413 Payload Too Large" \
+            "${form}Content-Length: 1048577\r\n" 1048577 "413 Payload Too Large" \
+            "Content-Length: 1500000\r\n${form}" 1500000 "413 Payload Too Large" \
+            "${form}Content-Length: 1048576\r\n" 1048576 "200 OK" \
+            "Content-Type: text/plain\r\nContent-Length: 1500000\r\n" 1500000 "200 OK" \
+            "Transfer-Encoding: chunked\r\n" 3000000 "411 " \
+            "Content-Length: many\r\n" 3000000 "400 Bad Request"] {
+            assert_contains [_send_all $port "POST /x HTTP/1.1\r\n$head\r\n" $bytes] "HTTP/1.1 $want" $head
+        }
+        # Not for ever: a while, and a number of bytes
+        foreach {name few} {linger_ms 50 linger_bytes 100000} {
+            set was [set ::lyn::server::$name]
+            set ::lyn::server::$name $few
+            set c [socket 127.0.0.1 $port]
+            fconfigure $c -translation binary -blocking 0
+            puts -nonewline $c "POST /x HTTP/1.1\r\nContent-Length: 5000000\r\n\r\n[if {$name eq "linger_bytes"} {string repeat a 200000}]"
+            catch {flush $c}
+            for {set i 0} {$i < 100 && ($i < 3 || [dict size $::lyn::server::conn_state])} {incr i} { after 50 {set ::lyntest::done ""}; vwait ::lyntest::done }
+            assert_eq [dict size $::lyn::server::conn_state] 0 $name
+            catch {close $c}
+            set ::lyn::server::$name $was
+        }
+        ::lyn::server::stop [dict get $srv id]
+        # The same in a test of an app, without a connection
+        set t [::lyn::testing::tester_new [::lyn::app::new]]
+        assert_eq [dict get [::lyn::testing::request $t POST /x {Content-Type application/x-www-form-urlencoded} [string repeat a=1& 300000]] status] 413
+        assert_eq [dict get [::lyn::testing::request $t POST /x {Content-Type application/x-www-form-urlencoded} a=1] status] 404
+    }
+
+    test_case "Database: the ways to name a file, and the address of another database is none" {
+        foreach {dsn path} {
+            database/a.sqlite database/a.sqlite    /srv/a.sqlite /srv/a.sqlite    :memory: :memory:    C:/a.sqlite C:/a.sqlite    "my shop.sqlite" "my shop.sqlite"
+            sqlite:a.sqlite a.sqlite    SQLite:a.sqlite a.sqlite    sqlite:/srv/a.sqlite /srv/a.sqlite    sqlite://a.sqlite a.sqlite    sqlite:///srv/a.sqlite /srv/a.sqlite
+            sqlite::memory: :memory:    sqlite://:memory: :memory:    file:a.sqlite a.sqlite    file:/srv/a.sqlite /srv/a.sqlite    file:///srv/a.sqlite /srv/a.sqlite    FILE://localhost/srv/a.sqlite /srv/a.sqlite
+        } { assert_eq [::lyn::db::path_of $dsn] $path $dsn }
+        foreach {dsn why} {
+            postgres://app:pin-4711@db.example/shop "SQLite only"    mysql:host=db;password=pin-4711 "SQLite only"    libsql://db.example "SQLite only"
+            file:a.sqlite?mode=ro parameters    file:my%20shop.sqlite encoded    sqlite: "names no file"    sqlite:// "names no file"    "" "names no file"
+        } {
+            assert_eq [catch {::lyn::db::connect_later $dsn other} said] 1 $dsn
+            assert_contains $said $why $dsn
+            assert_not_contains $said pin-4711 $dsn
+        }
+        assert_true {"other" ni [::lyn::db::connection_names]}
+        # An app says so when it starts, and makes no file of that name
+        set dir [make_project {ui/pages/index.lynt "proc Home {} { return (<p>x</p>) }"} {{"database": "postgres://app:pin-4711@db.example/shop"}}]
+        ::lyn::db::reset
+        assert_eq [catch {::lyn::app::new [dict create project [::lyn::project::new $dir]]} said] 1
+        assert_contains $said "SQLite only"
+        assert_not_contains $said pin-4711
+        assert_eq [glob -nocomplain -tails -directory $dir -- *postgres*] ""
+        file delete -force $dir
+        clean_slate
     }
 
     test_case "Addresses: every way to write one, and which are private" {
