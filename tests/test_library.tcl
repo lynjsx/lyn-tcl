@@ -201,6 +201,8 @@ namespace eval ::lyntest {
         assert_eq [dict get [lindex [::lyn::db::query {SELECT name, note IS NULL AS none FROM teas WHERE price = ?} [list [::lyn::json::jdouble 7.5]]] 0] name] 007
         assert_eq [llength [::lyn::db::query {SELECT 1 FROM teas WHERE note IS ?} [list [::lyn::json::jnull]]]] 1
         _same [dict get [lindex [::lyn::db::query {SELECT name FROM teas WHERE id = 2}] 0] name] "caf\u00e9 [_emoji] 'x' \"y\"; --"
+        # Values by their number: a ? after ?2 is the third one, and what stands in a text, a name or a comment isn't any
+        assert_eq [::lyn::db::query {SELECT ?2 AS b, ?1 AS a, ? AS c, '?1' AS "?2", ?2 AS d -- ?9} {x y z}] {{b y a x c z ?2 ?1 d y}}
 
         set q [::lyn::db::qb teas]
         set names [list apply {{q} { set out [list]; foreach r [::lyn::db::qb_get $q] { lappend out [dict get $r id] }; return $out }}]
@@ -394,6 +396,13 @@ namespace eval ::lyntest {
         assert_eq [list [dict get $table rootLayout] [dict get $table notFound] [dict get [lindex [dict get $table pages] 0] pattern]] {Frame Lost /teas/{id}}
         ::lyn::routing::clear table
         assert_eq [list [dict get $table rootLayout] [dict get $table notFound] [dict get $table pages] [::lyn::routing::url_for $table Tea]] {{} {} {} {}}
+    }
+
+    test_case "Parameters: a default in the head of a proc is a value of its type, or null" {
+        foreach {type text json} {int 5 5 int "" null int 1.5 null float 2 2 float x null bool true true bool "" null string 007 {"007"} array "" [] object "" \x7b\x7d
+            array {["a", 1]} {["a",1]} object {{"a": [1]}} {{"a":[1]}} array oops null array 5 null} {
+            assert_eq [::lyn::json::encode [::lyn::rpc::typed_default $type $text]] [subst -nocommands -novariables $json] "$type '$text'"
+        }
     }
 
     test_case "Endpoints: what a body, a method and a type may be, in the endpoint's own answers" {

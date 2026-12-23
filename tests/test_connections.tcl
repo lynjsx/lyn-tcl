@@ -59,6 +59,18 @@ namespace eval ::lyntest {
         assert_eq [dict get [_studio $t db/query [_json_body sql [_js "CREATE TABLE extra (a)"] allowWrite [::lyn::json::jbool 1] connection [_js ::x:]]] type] statement
         assert_eq "[::lyn::db::tables ::x:] [_all_of default]" "extra $before"
 
+        # Names that are options, or elements of an array, to Tcl, and two that are one name for a command
+        set names [list -create "a(b)" "\$x \[exit\]" a::b a:::b]
+        foreach name $names {
+            ::lyn::db::connect sqlite::memory: $name
+            ::lyn::db::execute {CREATE TABLE mine (name TEXT)} {} $name
+            ::lyn::db::execute {INSERT INTO mine VALUES (?)} [list $name] $name
+        }
+        foreach name $names {
+            assert_eq [dict get [lindex [dict get [_studio $t db/rows?table=mine&connection=[::lyn::html::url_encode $name]] items] 0] name] $name
+            assert_eq [dict get [_studio $t db/query [_json_body sql [_js "SELECT name FROM mine"] connection [_js $name]]] rows] [list [list name $name]]
+        }
+
         # A migration that makes the queue's table, on one connection after the other
         put_file $dir database/migrations/003_jobs.sql "-- UP\nCREATE TABLE IF NOT EXISTS jobs_log (id INTEGER PRIMARY KEY);\nINSERT INTO jobs_log DEFAULT VALUES;\n-- DOWN\nDROP TABLE jobs_log;\n"
         foreach conn [list $odd_name default] {
@@ -94,6 +106,9 @@ namespace eval ::lyntest {
         assert_eq "[dict get [_studio $t db/tables] connected] [dict get [_studio $t db/tables?connection=other] connected]" "0 1"
         # Without a database that is said first, whatever else is missing
         foreach {action body} {db/query {{}} queue/work {{"maxJobs":"x"}} queue/retry {{}} queue/forget {{}} migrations/run {{}} migrations/rollback {{}} db/rows ""} { assert_eq [_studio_no $t 400 $action $body] "Database is not connected" $action }
+        # The default one comes first, whenever it was made
+        ::lyn::db::connect sqlite::memory:
+        assert_eq [_studio $t db/connections] {default default connections {{name default driver sqlite} {name other driver sqlite}}}
         _studio_end $dir
     }
 
@@ -128,10 +143,19 @@ namespace eval ::lyntest {
     }
 
     test_case "The database can't be read: nobody comes into the Admin Console, and who was in is asked to wait" {
-        lassign [_studio_app] app t dir
+        lassign [_studio_app {ui/pages/me.lynt {
+namespace eval app::pages {
+    proc Me {} {
+        set who nobody
+        if {[::lyn::auth::check]} { set who [dict get [::lyn::auth::user] name] }
+        return (<b>{$who}</b>)
+    }
+}
+}}] app t dir
         set headers {X-Lyn-Admin 1 Sec-Fetch-Site same-origin Origin http://127.0.0.1:8080 Content-Type application/json}
         ::lyn::testing::request $t POST /_lyn/admin/api/dev-login $headers {{"id":"1"}}
         assert_eq [dict get [::lyn::testing::request $t GET /_lyn/admin/api/schema $headers] status] 200
+        assert_contains [body_text [::lyn::testing::get $t /me]] <b>Ann</b> "on the app's pages too"
         ::lyn::db::query {PRAGMA wal_checkpoint(TRUNCATE)}
         ::lyn::db::reset
         file rename $dir/database/app.sqlite $dir/database/good
@@ -151,8 +175,10 @@ namespace eval ::lyntest {
                 assert_not_contains [body_text $res] "ann@x.io" $page
             }
         }
+        assert_contains [body_text [::lyn::testing::get $t /me]] <b>nobody</b> "nor on the app's pages: whether the account is still there can't be said"
         file rename -force $dir/database/good $dir/database/app.sqlite
         assert_eq [dict get [::lyn::testing::request $t GET /_lyn/admin/api/schema $headers] status] 200 "still signed in"
+        assert_contains [body_text [::lyn::testing::get $t /me]] <b>Ann</b>
         _studio_end $dir
     }
 
@@ -170,9 +196,14 @@ namespace eval ::lyntest {
         ::lyn::queue::register down ::lyntest::_down
         ::lyn::queue::dispatch down [dict create password hunter2-x to a@x.io]
         ::lyn::queue::work
+        # (this one waits for its second try)
+        ::lyn::queue::update_progress [::lyn::queue::dispatch later {}] running 10 "asks redis://app:S3cr/et@1@cache"
+        ::lyn::db::execute {UPDATE _lyn_jobs SET last_error = 'no redis://app:S3cr/et@1@cache'}
         set q [_studio $t queue]
         foreach secret {S3cr hunter2-x} { assert_not_contains $q $secret }
         assert_contains [dict get [lindex [dict get $q failed] 0] error_message] "cache:6379"
+        assert_eq [dict get [lindex [dict get $q jobs] 0] lastError] "no redis://$::lyn::mask::text@cache"
+        assert_eq [dict get [lindex [dict get $q progress] 0] message] "asks redis://$::lyn::mask::text@cache"
         _studio_end $dir
     }
 
@@ -184,6 +215,7 @@ namespace eval ::lyntest {
         set c [_studio $t cache]
         assert_eq "[dict get $c store] [dict get $c entries]" "redis "
         assert_true {[dict get $c error] ne ""}
+        assert_not_contains [dict get $c error] S3cr
         foreach {action body} {cache/forget {{"key":"a"}} cache/flush {{}}} { assert_not_contains [_studio_no $t 500 $action $body] S3cr }
         _studio $t overview
         ::lyn::cache::reset

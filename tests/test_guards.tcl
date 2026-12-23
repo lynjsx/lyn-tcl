@@ -350,12 +350,12 @@ proc Home {} {
             http://2130706433/ http://0x7f.1/ http://0x7f000001/ http://127.1/ http://0177.0.0.1/ http://localhost./ http://localhost/
             http://api.localhost/ http://intranet/ http://printer.local/ http://10.0.0.8/ http://100.64.0.1/ http://0.0.0.0/ http://169.254.169.254/
             http://[::1]/ http://[::]/ http://[::ffff:127.0.0.1]/ http://[::ffff:7f00:1]/ http://[fd00::1]/ http://[fe80::1]/ http://[64:ff9b::7f00:1]/
-            http://[2002:7f00:1::]/ http://192.168.1.1:8080/x
+            http://[2002:7f00:1::]/ http://192.168.1.1:8080/x http://localhost?x http://localhost#x http://localhost.:80?x http://127.0.0.1#@example.com http://127.0.0.1?.example.com
         } { assert_throws [list ::lyn::outbound::validate_url $url] "private" }
-        foreach url [list http://user@127.0.0.1/ http://example.com@127.0.0.1/ http://1.2.3.4.5/ http://999.1.1.1/ http://300/a\\b http://exa%6dple.com/ http://a:99999/ ftp://example.com/ "http://example.com/a b" http:///x "http://\[::1/"] {
+        foreach url [list http://user@127.0.0.1/ http://example.com@127.0.0.1/ http://a@b@localhost http://example.com:80@localhost/ http://1.2.3.4.5/ http://999.1.1.1/ http://300/a\\b http://exa%6dple.com/ http://a:99999/ ftp://example.com/ "http://example.com/a b" http:///x "http://\[::1/"] {
             assert_throws [list ::lyn::outbound::validate_url $url]
         }
-        foreach url {http://example.com/ https://example.com:8443/a?b=c@d http://8.8.8.8/ http://134744072/ http://[2606:4700::1111]/ http://xn--bcher-kva.example/} {
+        foreach url {http://example.com/ https://example.com:8443/a?b=c@d http://8.8.8.8/ http://134744072/ http://fda.example/ http://10.example/ http://127.0.0.1.example/ http://0x7f.example?a@b http://[2606:4700::1111]/ http://xn--bcher-kva.example/} {
             assert_eq [::lyn::outbound::validate_url $url] 1 $url
         }
     }

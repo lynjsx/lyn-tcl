@@ -206,7 +206,9 @@ namespace eval app::api {
             }
             # Where the app says that it may go elsewhere: still in one line
             assert_contains [_answer_of [_send_to $url /go?away=1&next=https://other.example/%C4%AF]] "\r\nLocation: https://other.example/%C4%AF\r\n"
-            assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} [_answer_of [_send_to $url /go?away=1&next=https://other.example/%0d%0aSet-Cookie:a=b]]]}
+            set answer [_answer_of [_send_to $url /go?away=1&next=https://other.example/%0d%0aSet-Cookie:a=b]]
+            assert_contains $answer "HTTP/1.1 400"
+            assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} $answer]}
             assert_contains [_answer_of [_send_to $url /header]] "X-Name: [::lyn::util::utf8 "na\u00efve \u65e5\u012f"]\r\n"
 
             # What a browser reads in a <textarea>: the first line break isn't part of it, so there is one more

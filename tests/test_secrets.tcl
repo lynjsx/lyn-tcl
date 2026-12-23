@@ -114,9 +114,11 @@ namespace eval ::lyntest {
             assert_eq [_placeholders $sql $marks] [string trim [string repeat "? " $marks]] $sql
         }
         assert_eq [_placeholders {SELECT 1 WHERE a = ?300000000} 1] ? "no list of so many is made"
+        foreach {number want} {99999 99999 100000 0} { assert_eq [llength [::lyn::sqlvalues::columns "SELECT 1 WHERE a = ?$number"]] $want }
         foreach sql [list "SELECT 1 # it's\n WHERE a = ?" {SELECT 1 WHERE $x$ = $y$ AND a = ?} {UPDATE t SET b = "x, a = ?} {UPDATE t SET `b = 1, a = ?}] { assert_eq [_placeholders $sql 1] ? $sql }
         assert_eq [_placeholders {INSERT INTO t (a, secret) VALUES (? END], ?)} 2] "a secret"
         assert_eq [_placeholders "UPDATE t SET a = '[string repeat x 200000]', secret = ?" 1] ? "too long to be read"
+        foreach {brackets want} {500 a 501 ?} { assert_eq [_placeholders "SELECT 1 WHERE [string repeat ( $brackets]a = ?[string repeat ) $brackets]" 1] $want "$brackets in one another" }
     }
 
     test_case "Statements: none takes long to read, whatever it is" {
@@ -163,6 +165,22 @@ namespace eval ::lyntest {
         assert_eq [_values {INSERT INTO t (secret, a) VALUES (?, 'it} [list $s]] $m "a statement that can't be read"
         assert_eq [_values {SELECT * FROM t WHERE COALESCE(token, '') = ? AND b = ?} [list $s shown]] [list $m shown]
         assert_eq [_values {SELECT * FROM t WHERE a = ?} [list "for redis://app:$s@cache"]] [list "for redis://$::lyn::mask::text@cache"] "an address in a value"
+        # The value of a secret setting in one, and a long one
+        ::lyn::env::set_var SHOP_TOKEN "sesame, open"
+        assert_eq [_values {SELECT * FROM t WHERE a = ? AND b = ?} [list "say sesame, open" [string repeat x 3000]]] [list "say $::lyn::mask::text" "[string repeat x 1024]\u2026"]
+        clean_slate
+        # In a column whose name says nothing: a password's hash, and what was a secret elsewhere in this request, also a number
+        foreach hash {{$2y$10$abcdefghijklmnopqrstuv} {$argon2id$v=19$m=1} {$lyn_pbkdf2_sha256$1$a$b}} { assert_eq [_values {UPDATE t SET a = ?} [list $hash]] [list $m] $hash }
+        ::lyn::redact::begin
+        ::lyn::redact::remember [::lyn::json::parse "\[\"$s\", 48392017\]"]
+        assert_eq [::lyn::json::unwrap [::lyn::redact::bindings {UPDATE t SET a = ?, b = ?, c = ?} [list $s [::lyn::json::jint 48392017] [::lyn::json::jint 48392018]]]] [list $m $m 48392018]
+        # Should the reader ever name fewer places than there are values
+        rename ::lyn::sqlvalues::columns ::lyntest::_columns
+        proc ::lyn::sqlvalues::columns {args} { return {{{} a}} }
+        set got [_values {UPDATE t SET a = ? WHERE secret = ?} [list shown $s]]
+        rename ::lyn::sqlvalues::columns ""
+        rename ::lyntest::_columns ::lyn::sqlvalues::columns
+        assert_eq $got [list shown $m]
         # A long statement is kept in part, and says so; a secret in it is taken out before that
         set note "\u2026 (cut at 100,000 characters)"
         set smile [_emoji]

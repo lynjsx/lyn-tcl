@@ -213,6 +213,7 @@ catch {
         set copy [file join $dir lyn]
         set hits [file join $dir hits]
         file mkdir $copy $hits
+        if {[dict get $opt keep] eq ""} { exec /bin/sh $root/tests/tidy.sh [pid] $dir </dev/null >/dev/null 2>/dev/null & }
         foreach f [glob -directory $root *] { if {[file tail $f] ne "node_modules"} { file copy $f $copy } }
         foreach f [glob -nocomplain -types {f hidden} -directory $root *] { if {[file tail $f] ni {.git}} { file copy $f $copy } }
         if {[file isdirectory $root/node_modules]} { file link -symbolic $copy/node_modules $root/node_modules }

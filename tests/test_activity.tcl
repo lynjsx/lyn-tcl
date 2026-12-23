@@ -24,12 +24,13 @@ namespace eval ::lyntest {
         assert_true {$lock ne ""} "it is free"
         assert_true {[::lyn::filelock::is_taken $path]}
         assert_eq [::lyn::filelock::take $path] ""
+        # (a process that is killed can't clear up)
+        assert_eq [glob -tails -directory $dir *] [list "a 'lock'.lock"] "one file, and none beside it"
         ::lyn::filelock::free $lock
         ::lyn::filelock::free $lock
         ::lyn::filelock::free ""
         assert_true {![::lyn::filelock::is_taken $path]}
         assert_true {![::lyn::filelock::is_taken $dir/nothing.lock]}
-        assert_eq [glob -tails -directory $dir *] [list "a 'lock'.lock"] "one file, and none beside it"
         assert_eq [file attributes $path -permissions] 00600
         assert_throws { ::lyn::filelock::take $dir/no/such/folder.lock }
         put_file $dir other.txt [string repeat "something else\n" 100]
@@ -88,6 +89,22 @@ namespace eval ::lyntest {
         foreach h [dict get $mail headers] { lappend names [string tolower [dict get $h name]] }
         assert_true {"mime-version" in $names && "from" ni $names && "subject" ni $names} $names
         assert_eq [lsearch -not -inline -regexp [_modes $dir] {^(\. 700|\./mail 700|\./(on|mail/\S+)\.json 600)$}] "" [_modes $dir]
+        set log [open [file dirname $dir]/mail.log rb]
+        assert_true {[string first [::lyn::util::utf8 "Subject: Your order\u00e9 $smile\n"] [read $log]] >= 0} "the log has the same characters"
+        close $log
+        # A line of a header that goes on in the next one isn't another header
+        _sent to {"Ann <ann@x.io>" "Team: Tea <tea@x.io>"} html <p>
+        set more [list]
+        foreach h [dict get [lindex [_kept $dir] 0] headers] { lappend more [string tolower [dict get $h name]] }
+        assert_eq $more $names
+        # Text that is an option, a command or an element of an array to Tcl is text
+        foreach odd [list -nonewline "a(b)" "\$x \[exit\]" "\x7b" "-code error"] {
+            _sent subject $odd text $odd html $odd
+            set mail [lindex [_kept $dir] 0]
+            assert_eq [list [dict get $mail subject] [dict get $mail text] [dict get $mail html] [dict get $mail status]] [list $odd $odd $odd logged]
+        }
+        ::lyn::activity::clear_mails $dir
+        _sent
         # A server that says no: kept with why, without the password, and the app is told as before
         ::lyn::env::set_var SMTP_PASSWORD 127.0.0.1
         ::lyn::mailer::use_smtp 127.0.0.1 1
@@ -186,6 +203,9 @@ namespace eval ::lyntest {
         ::lyn::activity::reset
         ::lyn::activity::start [file dirname $dir]
         assert_eq [::lyn::activity::keeping] ""
+        ::lyn::activity::start $dir/none
+        ::lyn::activity::renew $dir/none/studio
+        assert_true {![file exists $dir/none]} "not even a folder"
         ::lyn::env::reset
         ::lyn::activity::keep [file dirname $dir]
         # A folder from another machine, one that says nothing, or something else
@@ -221,6 +241,29 @@ namespace eval ::lyntest {
         _kept_end $dir
     }
 
+    test_case "Keeping: from the start of a server with Studio, and for a day from when somebody last looked at Studio" {
+        foreach studio {0 1} {
+            clean_slate
+            ::lyn::activity::reset
+            set dir [make_project {ui/pages/index.lynt "proc Home {} { return (<p>home</p>) }"}]
+            set app [::lyn::app::new [dict create project [::lyn::project::new $dir] studioEnabled $studio]]
+            ::lyn::server::stop [::lyn::app::serve $app 127.0.0.1 0 0]
+            set on $dir/.lyn-cache/studio/on.json
+            assert_eq "[file exists $on] [expr {[::lyn::activity::keeping] ne ""}]" "$studio $studio"
+            if {!$studio} { file delete -force $dir }
+        }
+        set t [::lyn::testing::tester_new $app]
+        set hour "{\"machine\":\"[info hostname]\",\"until\":[expr {[clock seconds] + 3600}]}"
+        put_file $dir .lyn-cache/studio/on.json $hour
+        ::lyn::testing::get $t /
+        assert_eq [dict get [ask $app GET /_lyn/studio/api/overview $::lyntest::from_studio "" 203.0.113.7] status] 403
+        assert_eq [get_file $on] $hour "neither a page of the app nor somebody who may not see Studio"
+        _studio $t overview
+        assert_true {abs([dict get [::lyn::json::unwrap [::lyn::json::parse [get_file $on]]] until] - [clock seconds] - 86400) < 60}
+        ::lyn::activity::reset
+        file delete -force $dir
+    }
+
     test_case "Mail: old ones go, half-written files too, and what can't be read is passed over" {
         set dir [_keeping]
         ::lyn::mailer::use_log [file dirname $dir]/mail.log
@@ -235,6 +278,11 @@ namespace eval ::lyntest {
         set mails [_kept $dir]
         assert_eq "[llength $mails] [dict get [lindex $mails 0] id].json" "1 $name"
         assert_true {![file exists $dir/mail/$old] && ![file exists $dir/mail/then.tmp] && [file exists $dir/mail/now.tmp]}
+        # A file that couldn't be written to its end: nothing stays of it, and what was there does
+        put_file $dir/mail whole.txt whole
+        assert_eq [catch {::lyn::activity::_write $dir mail/whole.txt [::lyn::json::jarr "\x7b"]} why] 1 $why
+        assert_eq "[glob -tails -directory $dir/mail *.tmp] [get_file $dir/mail/whole.txt]" "now.tmp whole"
+        file delete $dir/mail/whole.txt
         # A link in its place isn't followed out of the folder when it goes
         put_file [file dirname $dir] precious.txt kept
         file delete $dir/mail/$name
@@ -246,6 +294,10 @@ namespace eval ::lyntest {
         # The folder itself is a link to somebody's: not used
         file rename $dir [file dirname $dir]/moved
         file link -symbolic $dir [file dirname $dir]/moved
+        assert_eq [::lyn::activity::keeping] ""
+        file delete $dir
+        # (macOS gives a link permissions of its own)
+        exec /bin/sh -c {umask 077; ln -s "$1" "$2"} sh [file dirname $dir]/moved $dir
         assert_eq [::lyn::activity::keeping] ""
         file delete $dir
         file rename [file dirname $dir]/moved $dir
@@ -287,6 +339,21 @@ namespace eval ::lyntest {
         foreach r [::lyn::schedule::run_due] { lappend said "[dict get $r name] [dict get $r status]" }
         assert_eq $said {{odd failed} {fails failed} {leaves ran} {works ran} {silent failed} {returns ran}}
         assert_eq [::lyn::db::query {SELECT word FROM marks}] {{word done}} "what was left open isn't written, what came after is"
+        # A transaction of whoever runs the tasks stays open, that of a task on another connection doesn't
+        ::lyn::db::connect sqlite::memory: other
+        ::lyn::db::execute {CREATE TABLE marks (word TEXT)} {} other
+        set all $::lyn::schedule::tasks
+        ::lyn::schedule::reset
+        ::lyn::schedule::call elsewhere "* * * * *" {::lyn::db::execute BEGIN {} other; ::lyn::db::execute {INSERT INTO marks VALUES ('left open')} {} other}
+        ::lyn::db::transaction {
+            ::lyn::db::execute {INSERT INTO marks (word) VALUES ('mine')}
+            ::lyn::schedule::run_due
+            assert_eq [::lyn::db::open_transactions] default
+        }
+        assert_eq "[::lyn::db::query {SELECT word FROM marks}] [::lyn::db::query {SELECT word FROM marks} {} other]" "{word done} {word mine} "
+        ::lyn::schedule::reset
+        set ::lyn::schedule::tasks $all
+        ::lyn::schedule::run_due
         # What Studio shows of it. The run that couldn't start isn't one
         foreach t [::lyn::json::jval [::lyn::taskruns::listing $dir]] {
             set t [::lyn::json::unwrap $t]
@@ -322,18 +389,46 @@ namespace eval ::lyntest {
         ::lyn::schedule::run_now [lindex [::lyn::schedule::list_tasks] 0] [lindex $keys 0]
         assert_eq [dict get [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0] lastRun status] ran
         assert_eq [glob -nocomplain $dir/runs/*] ""
-        foreach text [list "" "\x7b" "\[\]" "{\"[lindex $keys 0]\":{\"at\":\"x\",\"status\":\"ran\",\"durationMs\":1,\"error\":null}}" "{\"[lindex $keys 0]\":7}"] {
+        # Why a process ended is said of the run that somebody waited for, not of one before it
+        set run [::lyn::activity::run_started [lindex $keys 0]]
+        ::lyn::filelock::free [dict get $run lock]
+        foreach {since want} [list [expr {[clock microseconds] + 1000000}] $::lyn::activity::died 0 "exit code 3"] {
+            ::lyn::activity::run_died $dir [lindex $keys 0] $since "exit code 3" $keys
+            assert_eq [dict get [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0] lastRun error] $want
+        }
+        assert_eq [glob -nocomplain $dir/runs/*] ""
+        # A list that isn't one, and a run that isn't as this version writes it
+        set good {{"at":"0000000000000001-0","status":"ran","durationMs":1,"error":null}}
+        set texts [list "" "\x7b" "\[\]" "{\"[lindex $keys 0]\":7}"]
+        foreach {part other} {0000000000000001-0 x {"ran"} {"gone"} {"ran"} null :1, {:"1",} {"error":null} {"error":7}} {
+            lappend texts "{\"[lindex $keys 0]\":[string map [list $part $other] $good]}"
+        }
+        foreach text $texts {
             put_file $dir schedule.json $text
             assert_eq [dict get [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0] lastRun] "" $text
         }
+        put_file $dir schedule.json "{\"[lindex $keys 0]\":$good}"
+        assert_eq [dict get [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0] lastRun status] ran
         put_file $dir/runs odd-name.run ""
         ::lyn::taskruns::listing $dir
-        # Somebody holds the list: the task isn't held up for long
+        # Two runs of one task at once: the last one is the one that began last, whichever ends last
+        set first [::lyn::activity::run_started [lindex $keys 0]]
+        set second [::lyn::activity::run_started [lindex $keys 0]]
+        ::lyn::activity::run_ended $second ran 2 "" $keys
+        ::lyn::activity::run_ended $first failed 3 "too late" $keys
+        # (which stays known while the task runs again)
+        set run [::lyn::activity::run_started [lindex $keys 0]]
+        set shown [lindex [::lyn::json::unwrap [::lyn::taskruns::listing $dir]] 0]
+        assert_eq "[dict get $shown running] [dict get $shown lastRun durationMs]" "1 2.0"
+        ::lyn::activity::run_ended $run ran 4 "" $keys
+        # Somebody holds the list: the task isn't held up for long, and nobody writes to it meanwhile
         set lock [::lyn::filelock::take $dir/schedule.lock]
+        set was [get_file $dir/schedule.json]
         set from [clock milliseconds]
         ::lyn::schedule::run_due 1
         ::lyn::filelock::free $lock
         assert_true {[clock milliseconds] - $from < 3000}
+        assert_eq [get_file $dir/schedule.json] $was
         assert_eq [::lyn::activity::run_ended {} ran 1 "" {}] ""
         _kept_end $dir
     }
@@ -347,7 +442,7 @@ namespace eval app {
     proc boot {appId rootDir} {
         variable dir $rootDir
         foreach {name words} {
-            notes {} prints {} throws {} silent {} exits {} killed {} leaves {} slow {} twin first twin second long {} clears {} "od d; [\"\u65e5" {}
+            notes {} prints {} throws {} silent {} exits {} killed {} leaves {} slow {} twin first twin second long {} clears {} "od d; [\"\u65e5" {} "-force a(b)" {} reads {}
         } { ::lyn::schedule::call $name "0 1 1 1 *" [list ::app::run $name $words] }
     }
     proc note {text} { variable dir; set fh [open $dir/notes.txt a]; puts $fh $text; close $fh }
@@ -361,6 +456,7 @@ namespace eval app {
             exits { exit 3 }
             killed { exec kill -9 [pid]; after 5000 }
             leaves { note "left [exec /bin/sleep 25 >/dev/null 2>/dev/null </dev/null &]"; exit 4 }
+            reads { note "read '[gets stdin]'" }
             slow { after 5000; note "slow is done" }
             clears { file delete [string range [lindex $::argv end] [string length --result=] end] }
             long { return [string repeat x 100000] }
@@ -392,7 +488,7 @@ namespace eval app {
 
     test_case "Run now: in a process of its own, with what came of it" {
         lassign [_tasks_app] app t dir
-        assert_eq [llength [dict get [_studio $t schedules] tasks]] 13
+        assert_eq [llength [dict get [_studio $t schedules] tasks]] 15
         set r [_run_now $t 0:notes]
         assert_eq "[dict get $r ok] [dict get $r status] [dict get $r error]" "1 ran "
         assert_true {[dict get $r durationMs] >= 0}
@@ -408,9 +504,23 @@ namespace eval app {
         }
         # A program that it started goes on: it can run again
         foreach _ {1 2} { assert_eq [dict get [_run_now $t 6:leaves] error] "The task ended its process (exit code 4)" }
+        # (it doesn't have what the server waits at)
+        set result [::lyn::util::private_temp_file run]
+        set pipe [::lyn::taskruns::_start $dir 6:leaves $result]
+        set said ""
+        assert_true {[_until { append said [read $pipe]; eof $pipe }]} "the end is seen though the program goes on"
+        close $pipe
+        file delete $result
+        assert_eq $said "4\n"
         foreach {_ pid} [regexp -all -inline {left (\d+)} [get_file $dir/notes.txt]] { catch {exec kill $pid} }
+        # What somebody types where the server runs isn't for the task
+        put_file $dir ask.tcl "source [list [file join [::lyn::root_dir] lib lyn lyn.tcl]]
+            set ::lyn::taskruns::wait_ms 30000
+            puts \[::lyn::json::encode \[::lyn::taskruns::run \[::lyn::project::new [list $dir]\] 14:reads\]\]"
+        assert_contains [exec [info nameofexecutable] $dir/ask.tcl << "typed\n"] {"status":"ran"}
+        assert_contains [get_file $dir/notes.txt] "read ''"
         # Two of one name, and one whose name is anything
-        foreach {id said} [list 8:twin twinfirst 9:twin twinsecond "12:od d; \[\"\u65e5" "od d; \[\"\u65e5"] {
+        foreach {id said} [list 8:twin twinfirst 9:twin twinsecond "12:od d; \[\"\u65e5" "od d; \[\"\u65e5" "13:-force a(b)" "-force a(b)"] {
             assert_eq [dict get [_run_now $t $id] status] ran $id
             assert_true {[string match "*$said by*" [string map {[ . ] .} [get_file $dir/notes.txt]]] || [string first "$said by" [get_file $dir/notes.txt]] >= 0} $id
         }
@@ -437,6 +547,14 @@ namespace eval app {
         assert_eq "[dict get $again ok] [dict get $again status] [dict get $again error]" "0 skipped Not run: it is still running"
         # Another one at the same time
         assert_eq [dict get [_run_now $t 0:notes] status] ran
+        # Who has the answer can click again: the lock is given back before it
+        set result [::lyn::util::private_temp_file run]
+        assert_eq [::lyn::taskruns::run_here $dir/.lyn-cache [::lyn::crypto::hex_encode 0:notes] $result {}] ran
+        assert_eq [string range [get_file $result] 0 3] "ran "
+        set taken [list]
+        foreach f [glob $dir/.lyn-cache/studio/runs/*.lock] { lappend taken [::lyn::filelock::is_taken $f] }
+        assert_eq [lsort $taken] {0 1} "only that of the slow one"
+        file delete $result
         assert_true {[_until { expr {![dict get [_task $t 7:slow] running] && [dict get [_task $t 7:slow] lastRun] ne ""} }]} "it ends"
         assert_eq [dict get [_task $t 7:slow] lastRun status] ran
         assert_eq [regexp -all {slow is done} [get_file $dir/notes.txt]] 1
@@ -448,7 +566,7 @@ namespace eval app {
     test_case "Run now: an app that doesn't start, a task that only this server has, and no project" {
         lassign [_tasks_app] app t dir
         ::lyn::schedule::call here "* * * * *" ::lyntest::_yes
-        assert_contains [dict get [_run_now $t 13:here] error] "doesn't know this task"
+        assert_contains [dict get [_run_now $t 15:here] error] "doesn't know this task"
         put_file $dir app/boot.tcl "namespace eval app { proc boot {appId rootDir} { error {no redis://app:S3cr/et@1@cache} } }"
         set r [_run_now $t 0:notes]
         assert_eq "[dict get $r status] [dict get $r error]" "failed The app didn't start: no redis://$::lyn::mask::text@cache"
@@ -459,11 +577,11 @@ namespace eval app {
         assert_contains [dict get [_run_now $t 0:notes] error] "didn't run"
         # No place for its answer
         rename ::lyn::util::private_temp_file ::lyntest::kept_temp_file
-        proc ::lyn::util::private_temp_file {args} { error "No writable folder for temporary files: set TMPDIR" }
+        proc ::lyn::util::private_temp_file {args} { error "No writable folder for app:S3cr/et@1@cache: set TMPDIR" }
         set r [_run_now $t 0:notes]
         rename ::lyn::util::private_temp_file ""
         rename ::lyntest::kept_temp_file ::lyn::util::private_temp_file
-        assert_eq "[dict get $r status] [dict get $r error]" "failed The task didn't run: No writable folder for temporary files: set TMPDIR"
+        assert_eq "[dict get $r status] [dict get $r error]" "failed The task didn't run: No writable folder for $::lyn::mask::text@cache: set TMPDIR"
         _studio_end $dir
         set app [::lyn::app::new [dict create studioEnabled 1]]
         assert_contains [dict get [_run_now [::lyn::testing::tester_new $app] 0:notes] error] "no project folder"
@@ -553,6 +671,7 @@ namespace eval app {
             assert_eq [dict get $l channels] {{name teas pattern 0 subscribers {}} {name tea:{id} pattern 1 subscribers {}} {name news.* pattern 1 subscribers {}}}
             foreach {channel payload registered want} [list \
                 teas {{"n": 9007199254740993}} 1 {{"n":9007199254740993}} tea:7 "\"</script>\"" 1 "\"</script>\"" teas "\"a\\u0000b\"" 1 "\"a\\u0000b\"" nobody "\[1,2.5,true\]" 0 "\[1,2.5,true\]" \
+                -all "\"-code error\"" 0 "\"-code error\"" "a(b)" "\{\"a(b)\":\"\$x \[exit\]\"\}" 0 "\{\"a(b)\":\"\$x \[exit\]\"\}" "\$x \[exit\]" 1 0 1 \
                 teas "" 1 null teas " \n " 1 null " teas " "null" 1 null teas "{}" 1 "{}" teas "\[\]" 1 "\[\]" teas "\"\"" 1 "\"\"" teas "\"\\ud83c\\udf75\"" 1 ""] {
                 assert_eq [dict get [_studio $t live/send [_json_body channel [_js $channel] payload [_js $payload]]] registered] $registered "$channel $payload"
                 set e [lindex [dict get [_studio $t live] events] 0]
@@ -572,6 +691,9 @@ namespace eval app {
             _studio_no $t 422 live/send [_json_body channel [_js teas] payload [_js "$max "]]
             _studio $t live/send [_json_body channel [_js teas] payload [_js "\"[string repeat \u00e9 5000]\""]]
             assert_true {[string length [::lyn::util::utf8 [dict get [lindex [dict get [_studio $t live] events] 0] payload]]] <= 8195}
+            # The limit counts bytes: two for each of these
+            _studio $t live/send [_json_body channel [_js teas] payload [_js "\"[string repeat \u00e9 32767]\""]]
+            _studio_no $t 422 live/send [_json_body channel [_js teas] payload [_js "\"[string repeat \u00e9 32768]\""]]
             for {set i 1} {$i <= 60} {incr i} { ::lyn::live::publish "many$i" tick [::lyn::json::jint $i] }
             set l [_studio $t live]
             assert_eq "[llength [dict get $l events]] [dict get [lindex [dict get $l events] 0] payload] [dict get [lindex [dict get $l events] end] payload]" "50 60 11"
@@ -581,5 +703,16 @@ namespace eval app {
             _studio_end $dir
             ::lyn::live::reset
         }
+        # A database in memory is this process's own
+        lassign [_studio_app] app t dir
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::live::publish teas ready
+        set l [_studio $t live]
+        assert_eq "[dict get $l transport] [dict get $l scope] [llength [dict get $l events]]" "database process 1"
+        # An event without a payload, as another program may write it
+        ::lyn::db::execute {UPDATE _lyn_live_events SET payload = ''}
+        assert_eq [dict get [lindex [dict get [_studio $t live] events] 0] payload] null
+        _studio_end $dir
+        ::lyn::live::reset
     }
 }

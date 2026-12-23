@@ -349,16 +349,33 @@ namespace eval ::lyntest {
         set ::lyn::demo::max_bytes 20000
         foreach {status said} [_demo $t $component "proc Demo \{\} \{\n    set text \[string repeat x 30000\]\n    return (<p>\{\$text\}</p>)\n\}"] {}
         assert_true {$status == 500 && [regexp {more than 20000 bytes} $said]} "[string range $said 0 200]"
+        foreach {status said} [_demo $t $component "proc Demo \{\} \{ error \[string repeat x 30000\]; return (<p/>) \}"] {}
+        assert_eq "$status $said" "500 The demo was stopped: it printed more than 20000 bytes" "also when it fails with that much"
         foreach {status said} [_demo $t $component "proc again \{n\} \{ return \[again \$n\] \}\nproc Demo \{\} \{ set x \[again 1\]; return (<p/>) \}"] {}
         assert_eq $status 500 "a call without an end"
         foreach {::lyn::demo::seconds ::lyn::demo::max_bytes} $kept {}
-        # (it is full long before the time is over)
+        # (it is full long before the time is over. Where the system has a limit, that is what ends it, and not a look at the process)
         set ::lyn::demo::memory_kb 300000
+        rename ::lyn::demo::_memory_kb ::lyntest::_kept_memory
+        proc ::lyn::demo::_memory_kb {pid} "return \[expr {[llength [::lyn::demo::_memory_limit]] ? 0 : \[::lyntest::_kept_memory \$pid\]}\]"
         set began [clock milliseconds]
         foreach {status said} [_demo $t $component "proc Demo \{\} \{ while 1 \{ lappend all \[string repeat x 20000000\] \}; return (<p/>) \}"] {}
         set ::lyn::demo::memory_kb 1048576
-        assert_true {$status == 500 && [regexp {used more than 292 MB of memory|unable to (?:re)?alloc|its process ended|not enough memory} $said]} $said
+        assert_true {$status == 500 && [regexp [expr {$::tcl_platform(os) eq "Darwin" ? "^The demo was stopped: it used more than 292 MB of memory$" : "unable to (?:re)?alloc|its process ended|not enough memory"}] $said]} $said
         assert_true {[clock milliseconds] - $began < 9000} "stopped by its size, not by its time"
+        if {$::tcl_platform(os) eq "Darwin"} {
+            # An older macOS, without a limit of its own: the server looks at the process
+            set kept $::lyn::demo::taskpolicy
+            set ::lyn::demo::taskpolicy /nowhere/taskpolicy
+            foreach {kb want} [list 1048577 "500 {The demo was stopped: it used more than 1024 MB of memory}" 1048576 200] {
+                proc ::lyn::demo::_memory_kb {pid} "return \[expr {\[::lyntest::_kept_memory \$pid\] > 1000 ? $kb : 0}\]"
+                set got [_demo $t $component "proc Demo \{\} \{ return (<p/>) \}"]
+                assert_eq [expr {[lindex $got 0] == 200 ? 200 : $got}] $want $kb
+            }
+            set ::lyn::demo::taskpolicy $kept
+        }
+        rename ::lyn::demo::_memory_kb ""
+        rename ::lyntest::_kept_memory ::lyn::demo::_memory_kb
         assert_eq [_left_over] ""
         _hub_end
         _studio_end $dir
@@ -390,6 +407,7 @@ namespace eval ::lyntest {
                 "read" {close [open %out%/secret.txt]} "list" {glob -directory %out% *} "read passwd" {close [open /etc/passwd]} "read app" {close [open %root%/README.md]}
                 "write" {close [open %out%/new.txt w]} "write own" {close [open %mine%/new.txt w]} "write temp" {close [open /tmp/lyn-tcl-demo-test w]} "empty" {close [open %out%/secret.txt w]}
                 "delete" {file delete %out%/secret.txt; if {[file exists %out%/secret.txt]} { error "still there" }} "delete own" {file delete %mine%/script.tcl; if {[file exists %mine%/script.tcl]} { error "still there" }}
+                "close own" {file attributes %mine% -permissions 0500}
                 "connect" {close [socket 127.0.0.1 %port%]} "resolve" {close [socket example.com 80]} "listen" {close [socket -server list 0]; close [socket 127.0.0.1 %port%]}
                 "program" {exec %out%/run.sh} "kill" {exec /bin/kill -0 %pid%}
             } { puts "$name: [expr {[catch $script why] ? "no" : "yes"}]" }
@@ -401,12 +419,60 @@ namespace eval ::lyntest {
         foreach line [split $said \n] {
             assert_eq $line [expr {[string match "read own:*" $line] ? "read own: yes" : "[lindex [split $line :] 0]: no"}] $said
         }
-        assert_eq [llength [split $said \n]] 16 $said
+        assert_eq [llength [split $said \n]] 17 $said
         assert_eq [get_file $out/secret.txt] sesame
         assert_true {![file exists $out/new.txt] && ![file exists $mine/new.txt] && [file exists $mine/script.tcl]}
         assert_eq [exec [info nameofexecutable] << "close \[open $out/secret.txt\]; close \[socket 127.0.0.1 $port\]; exec $out/run.sh; puts fine"] fine "outside it the same goes"
         close $listener
         file delete -force $mine $out
+    }
+
+    # The process of a demo, without the server that watches it: what it answers. (The shell ends one that never does)
+    proc _child {dir seconds max_bytes demo} {
+        put_file $dir demo.lynt "proc Demo \{\} \{ $demo \}"
+        return [exec /bin/sh -c {ulimit -t 20 && exec "$@"} sh /usr/bin/env SHOP_TOKEN=S3cr/et@1 [info nameofexecutable] [file join [::lyn::root_dir] lib lyn demo_child.tcl] $dir $seconds $max_bytes]
+    }
+
+    test_case "Demos: their process has limits of its own, and doesn't hand on what is in its environment" {
+        set dir [make_temp_dir child]
+        put_file $dir component.lynt "proc C \{\} \{ return (<i/>) \}"
+        put_file $dir title.txt "C"
+        assert_contains [_child $dir 1 5000000 "while 1 \{\}; return (<p/>)"] "lyn-demo no\nit took longer than 1 seconds"
+        assert_contains [string range [_child $dir 10 3000 "set x \[string repeat x 4000\]; return (<p>\{\$x\}</p>)"] 0 200] "lyn-demo no\nit made more than 3000 bytes"
+        foreach ask {{::lyn::env::get SHOP_TOKEN nothing} {expr {[info exists ::env(SHOP_TOKEN)] ? "there" : "nothing"}}} {
+            assert_contains [_child $dir 10 5000000 "set x \[$ask\]; return (<p>GOT \{\$x\}</p>)"] "GOT nothing<" $ask
+        }
+        # Nobody else can change its files before it reads them
+        rename ::lyn::demo::_run ::lyntest::_kept_run
+        proc ::lyn::demo::_run {kind dir} { set out [list]; foreach f [list $dir $dir/demo.lynt] { lappend out [string range [file attributes $f -permissions] end-2 end] }; return $out }
+        catch {::lyn::demo::render "" "" ""} said
+        rename ::lyn::demo::_run ""
+        rename ::lyntest::_kept_run ::lyn::demo::_run
+        assert_true {$said eq "700 600" || [string match "Demos don't run here*" $said]} $said
+        file delete -force $dir
+    }
+
+    test_case "Demos: their process is given nothing of the server's environment, and is ended also when it only waits" {
+        # (a program in the sandbox's place: it can say what it was given)
+        set dir [make_temp_dir standin]
+        set kept [list $::lyn::demo::seconds $::lyn::demo::memory_kb]
+        set ::lyn::demo::memory_kb unlimited
+        set ::env(SHOP_TOKEN) S3cr/et@1
+        put_file $dir bwrap "#!/bin/sh\necho 'lyn-demo ok'\n/usr/bin/env\n"
+        file attributes $dir/bwrap -permissions 0755
+        set given [list]
+        foreach line [split [::lyn::demo::_run $dir/bwrap $dir] \n] { if {[regexp {^(\w+)=(.*)$} $line -> name value]} { lappend given $name $value } }
+        unset ::env(SHOP_TOKEN)
+        # (the shell adds the last four)
+        foreach name [dict keys $given] { assert_true {$name in [concat {HOME TMPDIR PATH} $::lyn::demo::environment {PWD OLDPWD SHLVL _}]} $name }
+        assert_eq "[dict get $given HOME] [dict get $given TMPDIR]" "$dir $dir"
+        put_file $dir bwrap "#!/bin/sh\nexec /bin/sleep 30\n"
+        set ::lyn::demo::seconds 1
+        set began [clock milliseconds]
+        assert_throws { ::lyn::demo::_run $dir/bwrap $dir } "it took longer than 1 seconds"
+        assert_true {[clock milliseconds] - $began < 20000}
+        foreach {::lyn::demo::seconds ::lyn::demo::memory_kb} $kept {}
+        file delete -force $dir
     }
 
     test_case "Demos: without a sandbox none runs, and Studio says why" {
@@ -416,6 +482,10 @@ namespace eval ::lyntest {
         set kept [list $::lyn::demo::sandbox_exec $::lyn::demo::bwrap $::tcl_platform(os)]
         set ::lyn::demo::sandbox_exec /nowhere/sandbox-exec
         set ::lyn::demo::bwrap /nowhere/bwrap
+        set ::tcl_platform(os) Linux
+        set ::lyn::demo::sandbox_exec [info nameofexecutable]
+        assert_throws { ::lyn::demo::_kind } "bubblewrap"
+        set ::lyn::demo::sandbox_exec /nowhere/sandbox-exec
         set got [list]
         foreach os {Darwin Linux "Windows NT"} {
             set ::tcl_platform(os) $os
@@ -448,6 +518,8 @@ namespace eval ::lyntest {
         assert_eq [llength [regexp -all -inline {\(allow } $mac]] 5 "nothing more than this: $mac"
         assert_contains $mac "(subpath \"$dir\")"
         assert_true {![regexp {network|process-fork|mach|signal|file-write\*} $mac]} $mac
+        set exe [info nameofexecutable]
+        assert_contains $mac "(allow process-exec (literal \"[join [lsort -unique [list /usr/sbin/taskpolicy $exe [::lyn::server::_realpath $exe]]] "\") (literal \""]\"))" "no other program"
         assert_eq [::lyn::demo::_quoted {a"b\c}] {"a\"b\\c"}
         set linux [::lyn::demo::_confined /usr/bin/bwrap $dir]
         foreach word {--unshare-all --die-with-parent --new-session --remount-ro} { assert_true {$word in $linux} "$word: $linux" }

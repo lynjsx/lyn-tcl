@@ -171,6 +171,10 @@ namespace eval ::lyntest {
         put_file $dir ui/pages/wrong.lynt "proc Wrong \{\} \{ return (<div> \}\n"
         set d [_studio $t diagnostics]
         assert_eq "[dict get [lindex [dict get $d problems] 0] file]" ui/pages/wrong.lynt
+        set checked [list]
+        foreach f [dict get $d checked] { lappend checked [dict get $f file] }
+        assert_eq "[lindex $checked 0] [lrange $checked 1 end]" "ui/pages/wrong.lynt [lsort [lrange $checked 1 end]]" "the one with mistakes first, then by name"
+        assert_true {[llength $checked] > 5}
         _studio $t graph
         assert_eq [dict get [_studio $t overview] pagesCount] 3 "a file with a mistake leaves the app as it was"
         foreach {connection table} {reports sales "" users} { assert_true {$table in [_names [dict get [_studio $t db/tables?connection=$connection] tables]]} $table }
@@ -347,8 +351,8 @@ namespace eval ::lyntest {
         foreach n {nope "" users%00 USERS users;} { assert_eq [_studio_no $t 404 db/rows?table=$n] "Unknown table" }
         _studio_no $t 404 db/rows
         # One table whose module isn't there leaves the others readable
-        set there {CREATE TABLE ghost (x, padding_padding_padding_pa)}
-        set gone {CREATE VIRTUAL TABLE ghost USING no_such_module(x)}
+        set there {CREATE TABLE ghost (x, padding_padding_padding_padding_p)}
+        set gone {CREATE VIRTUAL TABLE ghost USING "app:S3cr/et@1@cache"(x)}
         assert_eq [string length $there] [string length $gone]
         ::lyn::db::execute $there
         set file [string range [::lyn::db::dsn] [string length sqlite:] end]
@@ -362,8 +366,8 @@ namespace eval ::lyntest {
         ::lyn::db::connect sqlite:$file
         foreach e [dict get [_studio $t db/tables] tables] { dict set byName [dict get $e name] $e }
         assert_eq "[dict get $byName ghost rows] [dict get $byName ghost columns] [dict get $byName many rows]" "  230"
-        assert_contains [dict get $byName ghost error] no_such_module
-        assert_contains [_studio_no $t 500 db/rows?table=ghost] no_such_module
+        assert_eq [dict get $byName ghost error] "no such module: $::lyn::mask::text@cache"
+        assert_eq [_studio_no $t 500 db/rows?table=ghost] "no such module: $::lyn::mask::text@cache"
         assert_eq [shape::unseen db/tables] "" "with what the test of the shapes left"
         _studio_end $dir
     }
@@ -404,6 +408,7 @@ namespace eval ::lyntest {
         assert_true {![string match *hunter2* $q]} "a password in a payload"
         set ids [list]
         foreach f [dict get $q failed] { lappend ids [dict get $f id] }
+        assert_eq $ids [lsort -integer -decreasing $ids] "the newest first, also of one second"
         foreach wrong {1.5 1e1 true {[7]} {{"id":7}}} { assert_eq [lindex [_studio_send $t queue/retry "{\"id\":$wrong}"] 0] 422 $wrong }
         # An id is a text or a whole number, and one that isn't there isn't there, whatever it looks like
         foreach missing {{"abc"} {"7x"} {" 1"} {"1 OR 1=1"} -1 {"01"} {"0x1"} {"1e0"} {"true"}} { assert_contains [_studio_no $t 404 queue/retry "{\"id\":$missing}"] "no failed job" }
@@ -487,11 +492,11 @@ namespace eval ::lyntest {
 
     test_case "Studio, cache: keys of any kind, and no values" {
         lassign [_studio_app] app t dir
-        set odd [list "a b" "\u540d" "it's \"q\"" "</script>" "line\nbreak"]
+        set odd [list "a b" "\u540d" "it's \"q\"" "</script>" "line\nbreak" -nocase "a(b)" "\$x \[exit\]" "\x7b"]
         foreach k $odd { ::lyn::cache::put $k value-of-one 60 }
         ::lyn::cache::put short-lived x 1
         set c [_studio $t cache]
-        assert_eq "[dict get $c store] [dict get $c listed] [llength [dict get $c entries]]" "memory 1 6"
+        assert_eq "[dict get $c store] [dict get $c listed] [llength [dict get $c entries]]" "memory 1 10"
         assert_not_contains $c value-of-one
         foreach k $odd { _studio $t cache/forget [_json_body key [_js $k]] }
         assert_eq [llength [dict get [_studio $t cache] entries]] 1

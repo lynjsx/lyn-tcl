@@ -4,10 +4,12 @@
 set _tests_dir [file dirname [file normalize [info script]]]
 source [file join $_tests_dir .. lib lyn lyn.tcl]
 
-# Temporary files of a run go into a folder of its own, which is removed at the end: other runs at the same time don't see them
+# Temporary files of a run go into a folder of its own: other runs at the same time don't see them. It is removed at the end, by
+# tidy.sh when the run was stopped before
 set _tests_tmp [file join [::lyn::util::temp_dir] "lyn-tcl-tests-[pid]-[clock clicks]"]
 file mkdir $_tests_tmp
 set ::env(TMPDIR) $_tests_tmp
+exec /bin/sh [file join $_tests_dir tidy.sh] [pid] $_tests_tmp </dev/null >/dev/null 2>/dev/null &
 
 namespace eval ::lyntest {
     variable passed 0
@@ -237,7 +239,8 @@ foreach s $_suites {
     set sp [file join $_tests_dir $s]
     if {[file isfile $sp]} {
         puts "\n=== Suite: $s ==="
-        source $sp
+        # (one that can't be read to its end is a failure, and the others still run)
+        if {[catch {source $sp} err opts]} { ::lyntest::test_case "$s" [list return -code error -errorinfo [dict get $opts -errorinfo] $err] }
     }
 }
 

@@ -358,6 +358,50 @@ namespace eval app::pages {
         _studio_end $dir
     }
 
+    proc _no_accounts {limit} { error "redis://app:S3cr/et@1@cache:6379 is down" }
+
+    test_case "Console: what goes wrong is shown without the passwords in it" {
+        foreach {app t dir} [_admin_app {ui/api/cache.lynt {
+namespace eval app::cache {
+    variable down "redis://app:S3cr/et@1@cache:6379 is down"
+    # @Admin(title: "Down")
+    proc is_down {} { variable down; error $down }
+    # @Admin(title: "Busy")
+    proc is_busy {} { variable down; ::lyn::throw_http 409 $down }
+    # @Admin(title: "Wrong")
+    proc is_wrong {} { variable down; return -code error -errorcode [list LYN_VALIDATION [list url [list "$down, twice"]]] $down }
+    # @Route("GET", "/api/down/{n}")
+    # @Admin(title: "Address")
+    proc at {n:int} {
+        variable down
+        switch -- $n {
+            1 { error $down }
+            2 { is_wrong }
+            3 { ::lyn::throw_http 409 $down }
+        }
+        return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr $down]] 503]
+    }
+}
+}}] {}
+        set shown "redis://$::lyn::mask::text@cache:6379 is down"
+        foreach {id args status} {
+            admin_rpc:is_down {{}} 500  admin_rpc:is_busy {{}} 409  admin_rpc:is_wrong {{}} 422
+            endpoint:GET:/api/down/{n} {{"n":1}} 500  endpoint:GET:/api/down/{n} {{"n":2}} 422  endpoint:GET:/api/down/{n} {{"n":3}} 409  endpoint:GET:/api/down/{n} {{"n":4}} 503
+        } {
+            foreach {got answer} [_invoke $t $id $args] break
+            assert_eq "$got [::lyn::json::jget_str $answer error]" "$status $shown" "$id $args"
+            if {$status == 422} { assert_eq [::lyn::json::unwrap [::lyn::json::jget $answer errors]] [list url [list "$shown, twice"]] "$id: of the field" }
+        }
+        # The app's own list of accounts can't be read. Whoever wants to sign in still has the form
+        ::lyn::auth::configure -accountsLoader ::lyntest::_no_accounts
+        assert_eq [_admin_no $t 500 rbac/inspect?userId=1] $shown
+        set page [::lyn::testing::get [::lyn::testing::tester_new $app] /_lyn/admin/login]
+        assert_eq [dict get $page status] 200
+        foreach secret {S3cr cache:6379} { assert_not_contains [body_text $page] $secret }
+        assert_contains [body_text $page] {"devAccounts":[]}
+        _studio_end $dir
+    }
+
     test_case "Console: what a panel is given and gives back keeps every character" {
         foreach {app t dir} [_admin_app] {}
         foreach v [list "日本 [_emoji] \"quoted\" \\ 'it' </script> <!--" "two\nlines\r\n\ttab" "a\u0000b" "\u2028\u2029" 007 1e3 " spaces " true "\{" "\$x \[exit\]"] {
@@ -824,6 +868,21 @@ namespace eval app::pages {
         assert_eq [dict get [_admin $t rbac/groups {{"id":9999999999999}} DELETE] deleted] 0
         assert_eq "[_admin_no $t 400 rbac/roles "" DELETE] [_admin_no $t 400 rbac/groups "{}" DELETE]" "Role id is required User group id is required"
         assert_eq [llength [dict get [_admin $t rbac] groups]] 0
+
+        # SQLite takes "7.0" for 7 where it compares it with a number
+        set id [dict get [::lyn::permissions::create_role Kept] id]
+        set gid [dict get [::lyn::permissions::create_group Kept "" "" [list $id] 2] id]
+        foreach odd {%s.0 %se0 "%s " +%s 0%s} {
+            set n [format $odd $id]
+            assert_eq "[::lyn::permissions::delete_role $n] [::lyn::permissions::delete_group [format $odd $gid]] [::lyn::permissions::role $n] [::lyn::permissions::group [format $odd $gid]]" "0 0  " $odd
+        }
+        assert_eq "[dict get [::lyn::permissions::role $id] name] [dict get [::lyn::permissions::group $gid] roleIds]" "Kept $id"
+        # An id that no role has gives nobody the role that gets it later
+        set next [expr {$id + 1}]
+        assert_throws { ::lyn::permissions::assign_role_to_user 1 $next } "Role #$next not found."
+        assert_throws { ::lyn::permissions::assign_role_to_user 1 [::lyn::permissions::role $id] } "given by its id"
+        assert_eq [dict get [::lyn::permissions::create_role Next "" "" {everything.*}] id] $next
+        assert_eq [dict get [_admin $t "rbac/inspect?userId=1&check=everything.now"] check allowed] 0
         _studio_end $dir
     }
 
@@ -863,6 +922,7 @@ namespace eval app::pages {
         # A group keeps members that aren't among those
         set g [dict get [_admin $t rbac/groups {{"name":"Big","memberIds":[9007199254740993,"259","00259"," 260 ",""]}}] group]
         assert_eq [dict get $g memberIds] {9007199254740993 259 00259 260}
+        foreach only {007 1e3 0x10} { assert_eq [dict get [_admin $t rbac/groups [_json_body name [_js Only$only] memberIds [::lyn::json::jarr [list [_js $only]]]]] group memberIds] $only }
         assert_eq [dict get [_admin $t rbac/inspect?userId=9007199254740993] user id] 9007199254740993
         _studio_end $dir
 
