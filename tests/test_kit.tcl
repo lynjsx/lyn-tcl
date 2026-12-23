@@ -402,11 +402,11 @@ namespace eval ::lyntest {
         put_file $out secret.txt sesame
         set listener [socket -server list -myaddr 127.0.0.1 0]
         set port [lindex [fconfigure $listener -sockname] 2]
-        # (bubblewrap doesn't even show a file outside. Deleting one that isn't there is no error in Tcl, so it has to be seen first)
+        # (bubblewrap doesn't even show what is outside. To delete a file that isn't there is no error in Tcl, so it has to be seen first)
         set tries [string map [list %out% $out %mine% $mine %port% $port %root% [::lyn::root_dir]] {
             foreach {name script} {
                 "read own" {close [open %mine%/script.tcl]}
-                "read" {close [open %out%/secret.txt]} "list" {glob -directory %out% *} "read passwd" {close [open /etc/passwd]} "read app" {close [open %root%/README.md]}
+                "read" {close [open %out%/secret.txt]} "list" {if {![llength [glob -nocomplain -directory %out% *]]} { error "nothing there" }} "read passwd" {close [open /etc/passwd]} "read app" {close [open %root%/README.md]}
                 "write" {close [open %out%/new.txt w]} "write own" {close [open %mine%/new.txt w]} "write temp" {close [open /tmp/lyn-tcl-demo-test w]} "empty" {close [open %out%/secret.txt w]}
                 "delete" {file attributes %out%/secret.txt; file delete %out%/secret.txt; if {[file exists %out%/secret.txt]} { error "still there" }} "delete own" {file delete %mine%/script.tcl; if {[file exists %mine%/script.tcl]} { error "still there" }}
                 "close own" {file attributes %mine% -permissions 0500}
