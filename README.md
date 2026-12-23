@@ -4,7 +4,7 @@ Write a web app in Tcl: pages, the parts that react in the browser, and server f
 HTML. Event handlers run in the browser, and a handler that calls a server function makes the HTTP request for you. Lyn Tcl needs Tcl 8.5
 or 8.6 with the `sqlite3` package.
 
-Version 0.2.2 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.2.3 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Tcl belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.

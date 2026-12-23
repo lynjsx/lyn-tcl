@@ -208,6 +208,16 @@ namespace eval ::lyntest {
         set fSvg [::lyn::upload::new file fake.png image/png "<svg onload=\"alert(1)\"></svg>"]
         assert_throws {::lyn::upload::validate $fSvg -allowedMimes {image/*}} "svg"
 
+        # A name of 400,000 characters costs no time (it took minutes when it was cut one character at a time)
+        set started [clock milliseconds]
+        foreach long [list [string repeat a 400000] [string repeat . 400000]a [string repeat / 400000]a a[string repeat " " 400000]b] {
+            set body "--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"$long\"\r\n\r\nx\r\n--XX--\r\n"
+            lassign [::lyn::http::parse_multipart $body XX] fields files
+            assert_true [expr {[string length [dict get $files f name]] <= 200}]
+        }
+        assert_true [expr {[clock milliseconds] - $started < 5000}]
+        assert_eq [::lyn::upload::safe_name [string repeat \u20ac 300]] [string repeat \u20ac 66]
+
         ::lyn::storage::reset
         ::lyn::storage::register_s3 media my-bucket us-east-1 AKIAIOSFODNN7EXAMPLE wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
         set s3url [::lyn::storage::temporary_url "docs/report.pdf" 600 media]
