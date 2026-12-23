@@ -169,8 +169,12 @@ The console's page for signing in takes ten tries a minute from an address (a `/
 account from addresses that haven't signed in to it before. An account that is deleted, or gets another role or password, is out at its next
 request.
 
-While the database can't be read, nobody gets in, also not you at this computer: the console answers 500 and says why. Who was signed in still is
-when it works again.
+While the accounts can't be read, because the database file is damaged for example, they let nobody in, also not you at this computer: the
+page answers 403, its API and signing in 503, with one sentence that says so. The log has the database's own message. Who was signed in still is
+when it works again. Only an app whose database has no table of accounts, or no file yet, counts as one without accounts.
+
+Those who don't need the accounts still get in, and find 0 roles, groups and permissions meanwhile: with a `guard`, an
+`authenticate` or `requireLogin 0` of yours, or the account of the next section.
 
 ### An account from the environment
 

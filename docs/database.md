@@ -43,6 +43,22 @@ Values always go through `?`, never into the text.
 
 `[::lyn::json::jnull]` as a value is `NULL`. A `NULL` in a row reads as an empty text.
 
+## Which file
+
+| `DB_DSN`, `"database"` in `lyn.json`, `::lyn::db::connect` | |
+| --- | --- |
+| `database/app.sqlite`, `sqlite:database/app.sqlite`, `sqlite://database/app.sqlite`, `file:database/app.sqlite` | A path. In the first two places it counts from the app's folder |
+| `/srv/data/app.sqlite`, `sqlite:/srv/data/app.sqlite`, `sqlite:///srv/data/app.sqlite`, `file:///srv/data/app.sqlite` | A whole path |
+| `sqlite::memory:` | None: gone when the process ends |
+
+The address of another database, such as `postgres://…`, is an error when the app starts. So are parameters (`file:app.sqlite?mode=ro`).
+
+When the file is replaced while the app runs, as when you put back a copy, the next request opens the new one. When it is removed, every query is
+an error until there is one again. A copy of a running app's file needs its `-wal` file, too, or is made with SQLite's `VACUUM INTO`.
+
+When SQLite ends a transaction by itself, because the disk is full for example, every later statement in the same `::lyn::db::transaction` is an
+error: nothing of it is kept.
+
 ## More than one database
 
 ```tcl

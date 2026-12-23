@@ -11,7 +11,7 @@
 | Database | Tables and their rows, SQL, migrations, and the jobs: waiting and failed ones, run, try again, remove |
 | UI & Generator | [Components to add](#the-ui-kit-and-the-online-explorer), a generator of pages for a table, bundles to pass on |
 | Activity | [What the app does when nobody looks](#activity): live channels and events, schedules, sent mail |
-| Profiler | The last 100 requests: status, time, SQL statements, errors |
+| Profiler | The last 80 requests: status, time, SQL statements, errors |
 | Diagnostics | What `lynt check` says |
 
 - **SQL** runs one statement that only reads, in a connection that can't write. Tick **Allow write queries** for others. It shows the first
@@ -143,7 +143,7 @@ curl http://127.0.0.1:8080/_lyn/studio/api/routes
 curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' -X POST -d '{"all":true}' http://127.0.0.1:8080/_lyn/studio/api/queue/retry
 ```
 
-Every Lyn port answers in the same shapes: [the whole contract](studio-api.md#2-studio). `GET …/api/info` lists what this port has. There are no
+Every Lyn port answers in the same shapes: [the whole contract](studio-api.md#2-studio). `GET …/api/overview` lists what this port has, as `features`. There are no
 workflows and no traces in Lyn Tcl, so their tabs are missing and their actions answer 404.
 
 ## The console of your app

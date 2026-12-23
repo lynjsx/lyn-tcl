@@ -18,8 +18,10 @@
 | Text in markup | Escaped. There is no attribute for raw HTML, and `javascript:` addresses are refused. `Page::head` is the exception: it takes HTML as it is |
 | Server functions | Only those that a handler calls answer. They take `POST` with JSON and `X-Lyn-Rpc: 1` from the same site, with at most 1 MB and 64 levels. Types of arguments are checked |
 | Other sites | `POST`, `PUT`, `PATCH` and `DELETE` are refused when a page of another site sent them |
-| Guards | One that is misspelled, or stands where nobody asks it, is a compile error. A middleware that isn't registered refuses |
+| Guards | One that is misspelled, also only in small letters, or stands where nobody asks it, is a compile error. A middleware that isn't registered refuses |
 | Sessions | Random id, `HttpOnly`, `SameSite=Lax`, `Secure` in production and over HTTPS; a new id at each sign-in |
+| Forms | At most 1 MB, a form with files 50 MB. What is larger is refused before it is read |
+| Settings | An `.env` that is there and can't be read stops the app: it may be the one that says `APP_ENV=production` |
 | Passwords | PBKDF2 with SHA-256, 600,000 rounds, compared in constant time. The hash never leaves with `::lyn::auth::user` |
 | SQL | Values go separately from the text; names of tables and columns are checked |
 | Files | Paths can't leave `public` or a disk's folder. Files that start with a dot aren't served |

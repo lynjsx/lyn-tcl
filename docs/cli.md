@@ -83,5 +83,7 @@ lynt check --format=json       # for other tools
 tclsh tests/shop_test.tcl      # your tests: see the guide on testing
 ```
 
-`lynt` ends with a code other than 0 when something is wrong. `LYN_TRACE=1` prints where an error came from. `lynt test` runs the tests of
+`lynt` ends with a code other than 0 when it can't do what you asked, `lynt check` also when it found an error, and `lynt queue:retry 12` when no
+failed job has that number. `schedule:run` and `queue:work` end with 0 also when a task or a job failed: they say which on the terminal, and
+[the list of failed jobs](queue-and-schedule.md) keeps the jobs. `LYN_TRACE=1` prints where an error came from. `lynt test` runs the tests of
 Lyn itself.

@@ -91,7 +91,7 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | Connections at the same time | 1000 |
 | A request's head, and each pause in its body | 30 seconds |
 | A server function call | 1 MB, 100 in a batch |
-| Other JSON | 1 MB |
+| A form, and any other body of an endpoint | 1 MB |
 | A form with files | 50 MB, 64 parts |
 
 ## Logs

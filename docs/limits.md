@@ -36,6 +36,7 @@ What version 0.2.3 doesn't do, or does differently than you may expect.
 - Failed jobs aren't tried again by themselves. `lynt queue:work` and `lynt schedule:run` stop when they are done: cron has to start them.
 - Scheduled times are UTC.
 - Mail has no attachments and no copies (cc, bcc).
+- SQLite is the only database.
 - There are no workflows and no traces, so Studio doesn't have their tabs.
 - Links to files on a local disk need [an endpoint of yours](uploads-and-storage.md#an-upload).
 - The connection to Redis isn't encrypted.
@@ -45,7 +46,7 @@ What version 0.2.3 doesn't do, or does differently than you may expect.
 - Changes in `.tcl` files need a restart of `lynt serve`.
 - `lynt new` has one kind of app.
 - Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 and 9 can.
-- The language server shows errors and completes a few names; it has no definitions or hover texts. There is no VS Code extension yet.
+- The language server shows errors and completes a few names; it has no definitions or hover texts. The [VS Code extension](editors.md#vs-code) doesn't know `.ltcl` files yet.
 
 ## Not tested
 

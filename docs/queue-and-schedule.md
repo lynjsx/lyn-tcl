@@ -80,6 +80,7 @@ lynt queue:work            # runs the jobs that wait, then stops
 
 - Jobs need the database. The web server doesn't run them: let cron or a systemd timer start `lynt queue:work` once a minute.
 - A job that stops with an error goes to the list of failed jobs, and isn't tried again by itself: `lynt queue:failed`, `lynt queue:retry 12`.
+- So does one whose payload isn't JSON, as when another program wrote it. It can't be tried again.
 - A job that says nothing for a minute counts as lost, and another worker may run it again. Report progress in long ones, and write jobs so
   that running twice does no harm. The first worker can't report on it or end it any more: its next `update_progress` is an error.
 - After three workers that stopped halfway, the job counts as failed.
@@ -98,10 +99,12 @@ lynt schedule:list
 * * * * * lynt schedule:run /srv/shop && lynt queue:work /srv/shop     # in a crontab
 ```
 
-Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17` and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The
+Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17`, `5/15` (from 5 on, every 15) and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The
 times are UTC. A task whose time can't be read doesn't run: the log, `schedule:list` and Studio say why, and the others run. `schedule:run`
 runs what is due in this minute, so it has to be called every minute; what was missed isn't made up for.
 
+- As in cron, a task with a day and a weekday runs on both: `0 9 1 * 1` on the first and on Mondays. A field that starts with `*` doesn't count,
+  so `0 9 */2 * 1` runs on Mondays that have an odd date.
 - Names such as `MON` aren't read. A time that never comes, such as 31 February, has no next run.
 - `schedule:run` prints which tasks ran and which failed, with the reason. One that fails doesn't stop the others of that minute, and a
   database transaction that it leaves open is undone: the log says so.

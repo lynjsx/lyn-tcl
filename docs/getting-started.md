@@ -33,6 +33,7 @@ lynt serve hello
 # Lyn-Tcl serving /home/me/hello
 #   URL:    http://127.0.0.1:8080/
 #   Studio: http://127.0.0.1:8080/_lyn/studio
+#   Admin:  http://127.0.0.1:8080/_lyn/admin
 ```
 
 ## The first page
@@ -187,7 +188,12 @@ A key that is left out has its default. A wrong value is named on the terminal, 
 ## Environment variables
 
 `.env` in the app's folder is loaded first. A variable that the process already has wins over the file. Read one with
-`::lyn::env::get SHOP_NAME "Tea shop"`.
+`::lyn::env::get SHOP_NAME "Tea shop"`. The file is text in UTF-8, one `NAME=value` in a line:
+
+- `#` starts a comment at the beginning of a line, after a space, and after a closing quote. `COLOR=#fff` is a value.
+- Between double or single quotes everything counts as it is, also ` #`. In double quotes `\n`, `\t`, `\"` and `\\` are a line break, a tab, a quote and
+  a backslash.
+- A file that is there and can't be read (a folder, a link to nothing, UTF-16) stops the app with a message.
 
 ```text
 APP_ENV=development
@@ -200,7 +206,7 @@ DB_DSN=sqlite:database/app.sqlite
 | `APP_ENV` | `production` turns on [production mode](building-and-deploying.md#what-production-mode-changes) |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. At least 32 bytes: `openssl rand -hex 32` |
 | `APP_NAME` | The name of the app: the pages of `lynt new` show it |
-| `DB_DSN` | The [database](database.md): `sqlite:` and a path, counted from the app's folder. Goes before `database` in `lyn.json` |
+| `DB_DSN` | The [database](database.md#which-file): `sqlite:` and a path, counted from the app's folder. Goes before `database` in `lyn.json` |
 | `LYN_STUDIO_HOSTS` | More host names that [Studio](studio.md#who-gets-in) answers to, with commas |
 | `LYN_ADMIN_USER`, `LYN_ADMIN_EMAIL`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH` | An account for the [Admin Console](admin.md#an-account-from-the-environment) alone |
 | `LYN_ADMIN_HOSTS` | Host names that the [Admin Console](admin.md#which-names-it-answers-to) answers to, with commas |

@@ -307,7 +307,8 @@ Guards and other comments above a proc:
 | `# @Service("billing")` | Runs in [another process](microservices.md) |
 | `# @Admin(…)` | A panel of the [admin console](admin.md) |
 
-One that is misspelled, or stands where it does nothing, is an error.
+One that is misspelled, or stands where it does nothing, is an error: `# @Atuh`, `# @auth` and `# @ratelimit(20, 60)` as well. Words of a
+documentation comment, such as `# @param`, `# @return` or an e-mail address, are none.
 
 ## Drag and drop
 

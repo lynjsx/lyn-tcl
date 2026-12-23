@@ -34,7 +34,11 @@ language-servers = ["lynt"]
 
 ## VS Code
 
-This version has no extension of its own. An extension that starts any language server can start `lynt lsp` for `*.lynt` and `*.ltcl`.
+The [Lyn extension](https://github.com/lynjsx/lyn-editors) colours `.lynt` files, shows errors as you type and completes names. Download the
+`.vsix` file of its [latest release](https://github.com/lynjsx/lyn-editors/releases?q=vscode-v&expanded=true) and run **Extensions: Install from
+VSIX**. It starts `lynt lsp`, so `lynt` has to be on your `PATH`.
+
+It doesn't know `.ltcl` files yet: add `"files.associations": {"*.ltcl": "lynt"}` to your settings for the colours.
 
 ## Is it running?
 

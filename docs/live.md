@@ -100,5 +100,5 @@ The function that fetches the data has to ask for itself who may read it: the ch
   `COMMIT`.
 - While the events can't be read, because the database is locked for example, pages are shown with the values they have. The log says so.
 - `::lyn::live::publish notes added $value` sends an event with a name and a `::lyn::json::` value, for a program that reads
-  `/_lyn/live?channels=notes` itself. With `&since=` and the `cursor` of the last answer it gets what came after that. When events in
+  `/_lyn/live?channels=notes` itself. With `&since=` and the `cursor` of the last answer it gets what came after that. With `&stream=1` an `EventSource` reads it, and goes on after the last event that it had. When events in
   between are gone, each channel has a `change` without a value first.

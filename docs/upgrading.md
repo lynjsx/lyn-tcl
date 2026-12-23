@@ -1,8 +1,8 @@
 # Upgrading
 
-## After 0.2.2
+## After 0.2.3
 
-An app from before starts as it is. `lyn.json` and the folders are now [the same in every Lyn port](project-structure.md); where yours has an
+An app from before starts as it is, unless it has one of the mistakes that are [errors now](#what-is-an-error-now). `lyn.json` and the folders are now [the same in every Lyn port](project-structure.md); where yours has an
 old name, `lynt` says once what the new one is.
 
 | Before | Now |
@@ -49,12 +49,41 @@ All of the left side goes on working. [Upgrading an existing project](project-st
   transaction of another database waits until that is written.
 - **Roles and groups**: `::lyn::permissions` refuses the id of a role or group that doesn't exist.
 - **Numbers that are text** stay as they are: a text such as `007` or `1e5` in a cache, an attribute or an id was changed to a number before.
+- **Forms**: one without files may have 1 MB, at every address. A larger one gets 413 before it is read; up to 50 MB were read and taken apart
+  before the endpoint refused it. Forms with files keep their 50 MB. The names of fields and files are read as UTF-8, and a file name that
+  is too long is cut before its extension.
+- **Pages** answer `GET`, `HEAD` and `POST`. Other methods got the page as well; now they get 405.
+- **`.env`**: a comment is left out behind a value in quotes, too (`APP_ENV="production" # live`), and behind a tab. Before, quotes and comment
+  were part of such a value, so this `APP_ENV` wasn't `production`.
+- **Database file**: when it is replaced while the app runs, the next request opens the new one. When it is removed, queries are errors until it
+  is back. Before, the app went on writing into the old file, which nobody saw any more.
+- **A transaction that SQLite ended by itself**, when the disk was full for example: later statements in the same `::lyn::db::transaction` are
+  errors. Before, they were written although the transaction failed.
+- **Schedules like cron**: `5/15` is from 5 on, every 15 (it was 5 alone), and a day field that begins with `*`, such as `*/2`, and a weekday have
+  to fit both (one was enough).
+- **`lynt queue:retry 12`** ends with 1 when no failed job has that number. A job whose payload can't be read fails; it stopped
+  `lynt queue:work` each time.
 - **Tcl 9** works too. Markup [counts an emoji as two characters](browser-stdlib.md#in-markup) on every Tcl, as the browser does. With Tcl 8.5
   the server counted four.
 
+### What is an error now
+
+- **A misspelled attribute in small letters**, such as `# @auth` or `# @ratelimit(5, 60)`. Before, it was a comment, and the proc had no guard.
+  `lynt check` names each one.
+- **An `.env` that is there and is no text file**: a folder, a link to nothing, or one in UTF-16. Before, the app started without its settings,
+  in development mode.
+- **The address of another database** in `DB_DSN` or `"database"`, such as `postgres://…`. Before, it was the name of a new, empty SQLite file.
+  `sqlite://` and `file:` are read now, and `SQLite:` in any letters.
+- **`lynt queue:work --max-jobs=abc`**: it needs a whole number.
+
 ### The Admin Console
 
-It has new pages, the same as in every Lyn port. What your app declares with `# @Admin` and `::lyn::admin::register` stays. Different is:
+It has new pages, the same as in every Lyn port. What your app declares with `# @Admin`, `::lyn::admin::register` and
+`::lyn::admin::register_endpoint` stays. Different is:
+
+- **It is there while you develop.** `lynt serve` has it at `/_lyn/admin` for every app; before, that address was 404 without `--admin`. In
+  production it still takes `--admin` or `enable_admin`.
+- **While the accounts can't be read**, because the database file is damaged for example, [nobody gets in by an account](admin.md#who-gets-in).
 
 - **Signing in.** While you develop, an app with a table of accounts asks for a sign-in, with one click for administrators. In production, without
   an `ability`, accounts with the role `admin`, `super`, `superadmin`, `super_admin` or `owner` get in, and those with the permission `*`; the gate
@@ -72,8 +101,8 @@ It has new pages, the same as in every Lyn port. What your app declares with `# 
 
 ### Studio
 
-- It has new pages and a new API, [described here](studio-api.md). The addresses `/_lyn/studio/api/…` of 0.2.2 that aren't in it are gone.
-- As in 0.2.2, it refuses what came through a tunnel or a proxy that says so. Did you ever open the development server through a tunnel? Then
+- It has new pages and a new API, [described here](studio-api.md). The addresses `/_lyn/studio/api/…` of 0.2.3 that aren't in it are gone.
+- As in 0.2.3, it refuses what came through a tunnel or a proxy that says so. Did you ever open the development server through a tunnel? Then
   [read what can't be told apart](studio.md#who-gets-in).
 - The value of a secret in `.env` comes only when you ask for it.
 - **Activity** is new. For it, Lyn keeps the last mails and the last run of each task for a day while you develop, in `.lyn-cache/studio`:
