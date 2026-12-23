@@ -40,7 +40,7 @@ jobs:
       - name: All tests (compiler, server, consoles, services, the code in the guides)
         run: bin/lynt test
       - name: What the tests run of lib/ and bin/ (no less than it was)
-        run: tclsh tests/coverage.tcl --min=98
+        run: tclsh tests/coverage.tcl --min=98.4
       - name: The example apps compile
         run: |
           for example in site kanban roster coop; do

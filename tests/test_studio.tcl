@@ -499,7 +499,7 @@ namespace eval ::lyntest {
         set form {Content-Type application/x-www-form-urlencoded}
         foreach inner [list /reset?token=$secret&page=2 /reset?a=1&api_key=$secret http://ann:$secret@db.example/ /in#access_token=$secret] {
             set given $inner
-            for {set i 0} {$i < 4} {incr i} {
+            for {set i 0} {$i < 6} {incr i} {
                 ::lyn::testing::get $t /login?next=$given&x=1 [list Referer http://127.0.0.1/login?next=$given X-Original-URL $given]
                 ::lyn::testing::request $t POST /nowhere $form a=1&next=$given&b=2
                 ::lyn::testing::request $t POST /nowhere {Content-Type application/json} "{\"next\":\"$given\",\"deep\":\[{\"to\":\"see $given now\"}\]}"

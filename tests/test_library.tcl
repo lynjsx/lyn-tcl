@@ -1102,6 +1102,9 @@ proc inner {} { return secret }
             "Content-Length: many\r\n" 3000000 "400 Bad Request"] {
             assert_contains [_send_all $port "POST /x HTTP/1.1\r\n$head\r\n" $bytes] "HTTP/1.1 $want" $head
         }
+        # More parts than a form may have
+        set parts [string repeat "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n" 65]--b--\r\n
+        assert_contains [_send_all $port "POST /x HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: [string length $parts]\r\n\r\n$parts" 0] "HTTP/1.1 413 Payload Too Large"
         # The answer doesn't wait for the body
         assert_contains [_send_all $port "POST /x HTTP/1.1\r\n${form}Content-Length: 1048577\r\n\r\n" 0] "HTTP/1.1 413 Payload Too Large"
         # Not for ever: a while, and a number of bytes
