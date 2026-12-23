@@ -1002,19 +1002,26 @@ proc inner {} { return secret }
         assert_eq [::lyn::http::get_header [{*}$ask channels=news {} POST] Allow] GET
         foreach store {memory database} {
             if {$store eq "database"} { ::lyn::db::connect sqlite::memory: }
-            assert_eq [::lyn::live::current_cursor] 0 $store
-            assert_contains [dict get [{*}$ask channels=news&stream=1] body] ": cursor 0"
-            ::lyn::live::publish news change [::lyn::json::obj n [::lyn::json::jint 1]]
+            set from [::lyn::live::current_cursor]
+            assert_contains [dict get [{*}$ask channels=news&stream=1] body] ": cursor $from\n"
+            assert_eq [dict get [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=$from] body]] events] {} $store
+            set first [::lyn::live::publish news change [::lyn::json::obj n [::lyn::json::jint 1]]]
             ::lyn::live::publish other
-            ::lyn::live::publish news note "caf\u00e9"
-            assert_eq [::lyn::live::current_cursor] 3 $store
-            set got [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=1] body]]
-            assert_eq [list [dict get $got cursor] [llength [dict get $got events]] [dict get [lindex [dict get $got events] 0] event]] {3 1 note} $store
+            set last [::lyn::live::publish news note "caf\u00e9"]
+            assert_true {$from < $first && $first < $last - 1} "$store: $from $first $last"
+            assert_eq [::lyn::live::current_cursor] $last $store
+            set got [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=$first] body]]
+            assert_eq [list [dict get $got cursor] [llength [dict get $got events]] [dict get [lindex [dict get $got events] 0] event]] [list $last 1 note] $store
+            # What isn't a whole number asks from the start on: everything that is kept
+            foreach odd {-1 0x1 1e3 "" nan %20 1.5 99999999999999999999} {
+                assert_eq [llength [dict get [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=$odd] body]] events]] 2 "$store: since=$odd"
+            }
+            assert_eq [llength [dict get [::lyn::json::parse_plain [dict get [{*}$ask channels=news&since=00$first] body]] events]] 1 "$store: a number with zeros before it"
             set stream [{*}$ask channels=news {Accept text/event-stream}]
             assert_eq [::lyn::http::get_header $stream Content-Type] "text/event-stream; charset=utf-8"
             assert_eq [regexp -all {(?n)^id: [0-9]+\ndata: \{.*\}$} [dict get $stream body]] 2 $store
-            set tag [::lyn::http::get_header [{*}$ask channels=news&since=3] ETag]
-            assert_eq [dict get [{*}$ask channels=news&since=3 [list If-None-Match $tag]] status] 304 $store
+            set tag [::lyn::http::get_header [{*}$ask channels=news&since=$last] ETag]
+            assert_eq [dict get [{*}$ask channels=news&since=$last [list If-None-Match $tag]] status] 304 $store
             assert_eq [dict get [{*}$ask channels=news&since=0 [list If-None-Match $tag]] status] 200 "$store: there is something new"
         }
         ::lyn::db::reset

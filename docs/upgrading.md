@@ -28,12 +28,14 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Mail**: jobs of `::lyn::mailer::queue` are sent by `lynt queue:work` as well. Before, another process than the server didn't know them.
 - **Schedules**: a database transaction that a task leaves open is undone before the next task runs. A task that ends with `return` counts as
   run, no longer as failed.
+- **Live values**: numbers of events never start over. Before, pages that were open stood still after a restart when the app had no database
+  or one in memory, or when its file was replaced. [Pages that missed something](live.md#good-to-know) are told so once.
 - **Roles and groups**: `::lyn::permissions` refuses the id of a role or group that doesn't exist.
 - **Numbers that are text** stay as they are: a text such as `007` or `1e5` in a cache, an attribute or an id was changed to a number before.
-
-### The Admin Console
 - **Tcl 9** works too. Markup [counts an emoji as two characters](browser-stdlib.md#in-markup) on every Tcl, as the browser does. With Tcl 8.5
   the server counted four.
+
+### The Admin Console
 
 It has new pages, the same as in every Lyn port. What your app declares with `# @Admin` and `::lyn::admin::register` stays. Different is:
 

@@ -181,15 +181,16 @@ proc Home {} {
     }
 
     # Opens pages of a running app in the fake browser and presses things: {uri steps …}. The server's answers are
-    # real ones. signIn {name args}: a function to call first. Gives for each page {uri status source seen {{label title html}…} errors}.
-    proc drive {url pages {headers {}} {signIn {}}} {
+    # real ones. signIn {name args}: a function to call first. source: the text of a page that is open already.
+    # Gives for each page {uri status source seen {{label title html}…} asked errors}.
+    proc drive {url pages {headers {}} {signIn {}} {source ""}} {
         set list [list]
         foreach {uri steps} $pages {
             set typed [list]
             foreach s $steps {
                 lappend typed [expr {![string match =* $s] && [llength $s] == 2 ? [::lyn::json::jarr [list [::lyn::json::jstr [lindex $s 0]] [::lyn::json::jstr [lindex $s 1]]]] : [::lyn::json::jstr $s]}]
             }
-            lappend list [::lyn::json::obj uri [::lyn::json::jstr $uri] steps [::lyn::json::jarr $typed] headers [::lyn::json::from_dict $headers]]
+            lappend list [::lyn::json::obj uri [::lyn::json::jstr $uri] steps [::lyn::json::jarr $typed] headers [::lyn::json::from_dict $headers] source [::lyn::json::jstr $source]]
         }
         set root [::lyn::root_dir]
         set spec [::lyn::json::encode [::lyn::json::obj origin [::lyn::json::jstr $url] runtime [::lyn::json::jstr $root/runtime/dist/lyn.js] pages [::lyn::json::jarr $list] \

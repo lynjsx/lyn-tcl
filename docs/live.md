@@ -93,6 +93,9 @@ The function that fetches the data has to ask for itself who may read it: the ch
 - Pages ask the server for news: every 1.5 seconds while things change, and down to every 10 seconds when they don't. There is no open
   connection.
 - With a database, events are stored there, so `lynt queue:work` in another process can publish too. Events older than a day are removed.
+- A page may stay open while the app restarts: it goes on with what is published next. When events are gone that a page hasn't seen, because
+  it slept for more than a day or the database was replaced, it asks once for all its live values again.
 - Publish after the change is written: `::lyn::db::after_commit { ::lyn::live::publish notes }` inside a transaction.
 - `::lyn::live::publish notes added $value` sends an event with a name and a `::lyn::json::` value, for a program that reads
-  `/_lyn/live?channels=notes` itself.
+  `/_lyn/live?channels=notes` itself. With `&since=` and the `cursor` of the last answer it gets what came after that. When events in
+  between are gone, each channel has a `change` without a value first.

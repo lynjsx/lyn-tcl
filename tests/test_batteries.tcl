@@ -217,13 +217,149 @@ namespace eval ::lyntest {
         assert_contains [dict get [lindex [::lyn::db::query {SELECT * FROM _lyn_failed_jobs}] 0] error_message] "3 workers stopped"
     }
 
+    # What a page gets when it asks for the events after `since`, as {cursor {{channel event payload} …}}
+    proc _live_after {since {channels news}} {
+        set res [::lyn::live::handle [::lyn::http::request_new GET "/_lyn/live?channels=$channels&since=$since" {Host a.example Accept application/json}]]
+        assert_eq [dict get $res status] 200
+        set got [::lyn::json::parse_plain [dict get $res body]]
+        set list [list]
+        foreach e [dict get $got events] { lappend list [list [dict get $e channel] [dict get $e event] [dict get $e payload]] }
+        return [list [dict get $got cursor] $list]
+    }
+
+    # A hub as after a start of the process, with two channels
+    proc _live_start {{dsn ""}} {
+        ::lyn::db::reset
+        ::lyn::live::reset
+        if {$dsn ne ""} { ::lyn::db::connect $dsn }
+        foreach name {news other} { ::lyn::live::channel $name {apply {{user params} { return 1 }}} }
+    }
+
+    # The command that runs a script with the library in a process of its own
+    proc _live_process {dir script} {
+        set f [open $dir/process.tcl w]
+        puts $f "source {[file join [::lyn::root_dir] lib lyn lyn.tcl]}\n$script"
+        close $f
+        return [list exec [info nameofexecutable] $dir/process.tcl]
+    }
+
     test_case "Live: events older than a day leave the database by themselves" {
         clean_slate
-        ::lyn::db::connect sqlite::memory:
-        ::lyn::live::publish news
+        _live_start sqlite::memory:
+        set asleep [::lyn::live::publish news]
+        set old [::lyn::live::publish other]
         ::lyn::db::execute {UPDATE _lyn_live_events SET created_at = created_at - 90000}
-        for {set i 2} {$i <= 200} {incr i} { ::lyn::live::publish news }
-        assert_eq [lindex [::lyn::db::query {SELECT MIN(id) AS a, COUNT(*) AS n FROM _lyn_live_events}] 0] {a 2 n 199}
+        # Every 200th number looks for them
+        for {set i 1} {$i <= 200} {incr i} { ::lyn::live::publish news }
+        assert_eq [lindex [::lyn::db::query {SELECT MIN(id) AS a, COUNT(*) AS n FROM _lyn_live_events}] 0] [list a [expr {$old + 1}] n 200]
+        # A page that saw them all misses nothing; one that slept hears once that its channels changed
+        assert_eq [_live_after $old other] [list [expr {$old + 200}] {}]
+        assert_eq [_live_after $asleep other] [list [expr {$old + 200}] {{other change {}}}]
+        assert_eq [_live_after [expr {$old + 200}] other] [list [expr {$old + 200}] {}]
+        assert_eq [lindex [_live_after 0 other] 1] {} "one that asks for the first time"
+        _live_start
+    }
+
+    test_case "Live: numbers never start over, so a page that was open before a restart hears of what comes next" {
+        clean_slate
+        set dir [make_temp_dir live]
+        # Without a database; with one whose old events are gone; with one in memory; with a file that is replaced
+        foreach {dsn before} [list "" {} sqlite:$dir/a.sqlite {::lyn::db::execute {DELETE FROM _lyn_live_events}} sqlite::memory: {} sqlite:$dir/b.sqlite {}] {
+            _live_start $dsn
+            for {set i 0} {$i < 5} {incr i} { ::lyn::live::publish news }
+            set old [::lyn::live::current_cursor]
+            assert_eq [_live_after $old] [list $old {}] $dsn
+            ::lyn::db::reset
+            file delete $dir/b.sqlite
+            after 20
+            _live_start $dsn
+            eval $before
+            assert_true {[::lyn::live::publish news said [::lyn::json::jint 7]] > $old} $dsn
+            lassign [_live_after $old] cursor events
+            assert_eq [lindex $events end] {news said 7} "$dsn: it arrives"
+            assert_true {$cursor > $old} "$dsn: and the page goes on from there"
+            assert_eq [_live_after $cursor] [list $cursor {}] $dsn
+        }
+        # A table that an older version made goes on counting
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite:$dir/c.sqlite
+        ::lyn::db::execute {CREATE TABLE _lyn_live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL)}
+        ::lyn::db::execute {INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) VALUES (40, 'news', 'change', '', ?)} [list [clock seconds]]
+        assert_eq [::lyn::live::current_cursor] 40
+        assert_eq [::lyn::live::publish news] 41
+        # A page's question doesn't wait for a program that is writing
+        sqlite3 ::_live_writer $dir/c.sqlite
+        ::_live_writer eval {BEGIN IMMEDIATE; INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES ('news', 'change', '', 1)}
+        set t0 [clock milliseconds]
+        assert_eq [_live_after 40] {41 {{news change {}}}}
+        assert_eq [::lyn::live::current_cursor] 41
+        assert_true {[clock milliseconds] - $t0 < 2000} "[expr {[clock milliseconds] - $t0}] ms"
+        ::_live_writer eval ROLLBACK
+        ::_live_writer close
+        # Another process makes the table at the same moment as this one, and is first: one counter for both
+        _live_start sqlite:$dir/d.sqlite
+        ::lyn::db::query {SELECT 1}
+        set ::_live_other [_live_process $dir "::lyn::db::connect sqlite:$dir/d.sqlite\nputs \[::lyn::live::publish news\]"]
+        proc ::_live_first {args} {
+            trace remove execution ::lyn::db::transaction enter ::_live_first
+            set ::_live_number [eval $::_live_other]
+        }
+        trace add execution ::lyn::db::transaction enter ::_live_first
+        after 20
+        assert_eq [::lyn::live::publish news] [expr {$::_live_number + 1}]
+        assert_eq [::lyn::db::query {SELECT COUNT(*) AS n FROM sqlite_sequence WHERE name = '_lyn_live_events'}] {{n 1}}
+        rename ::_live_first ""
+        unset ::_live_number ::_live_other
+        _live_start
+    }
+
+    test_case "Live, in memory: a page from before the start, or older than the oldest event, hears once that all its channels changed" {
+        clean_slate
+        _live_start
+        ::lyn::live::publish news
+        set old [::lyn::live::current_cursor]
+        _live_start
+        # Nothing was published since: what the page missed isn't known, and it is told so once
+        lassign [_live_after $old news,other] cursor events
+        assert_eq $events {{news change {}} {other change {}}}
+        assert_eq $cursor [::lyn::live::current_cursor]
+        assert_eq [_live_after $cursor news,other] [list $cursor {}]
+        # A page of this process isn't told that, and neither is a program that asks for the first time
+        set first [::lyn::live::publish news a]
+        assert_eq [_live_after $cursor news,other] [list $first {{news a {}}}]
+        assert_eq [_live_after 0 news,other] [list $first {{news a {}}}]
+        # A number is at least the clock's, and higher than the last one when the clock stands still
+        after 20
+        set now [clock milliseconds]
+        set first [::lyn::live::publish news b]
+        assert_true {$first >= $now && $first < $now + 2000} "$first at $now"
+        # In a stream the numbers go up, too
+        set stream [dict get [::lyn::live::handle [::lyn::http::request_new GET "/_lyn/live?channels=news,other&stream=1&since=$old" {Host a.example}]] body]
+        set ids [list]; foreach {-> id} [regexp -all -inline {(?n)^id: ([0-9]+)$} $stream] { lappend ids $id }
+        assert_eq [llength $ids] 4
+        assert_eq $ids [lsort -integer $ids]
+        assert_true {[lindex $ids 0] > $old && [lindex $ids end] == $first} $ids
+        # A new process, before anything was published in it
+        after 20
+        set answer [eval [_live_process [make_temp_dir live] "
+            ::lyn::live::channel news {apply {{user params} { return 1 }}}
+            puts \[::lyn::live::current_cursor\]
+            puts \[dict get \[::lyn::live::handle \[::lyn::http::request_new GET /_lyn/live?channels=news&since=$first {Host a.example}\]\] body\]"]]
+        foreach {start body} [split $answer \n] break
+        assert_true {$start > $first} "$start after $first"
+        assert_eq $body "{\"cursor\":$start,\"events\":\[{\"id\":$start,\"channel\":\"news\",\"event\":\"change\",\"payload\":null}\]}"
+
+        # The newest 2,000 are kept. Whoever saw all that went away misses nothing
+        for {set i 3} {$i <= 2000} {incr i} { ::lyn::live::publish other }
+        assert_eq [llength [lindex [_live_after $cursor news,other] 1]] 2000
+        ::lyn::live::publish other c
+        assert_eq [llength [lindex [_live_after 0 news,other] 1]] 2000
+        set last [::lyn::live::publish other d]
+        assert_eq [lindex [_live_after $first] 1] {}
+        assert_eq [lindex [_live_after $cursor] 1] {{news change {}}} "its events are gone, but not what they say"
+        assert_eq [llength [lindex [_live_after 0 news,other] 1]] 2000
+        assert_eq [_live_after $last] [list $last {}]
+        _live_start
     }
 
     test_case "Auth: an option that doesn't exist is an error" {

@@ -1122,26 +1122,43 @@ namespace eval ::lyn::schedule {
 # ==============================================================================
 namespace eval ::lyn::live {
     variable rules [list]
-    variable mem_events [list]
-    variable mem_seq 0
     variable max_channels 32
+    # An open page asks for what came after the last number it saw, also after a restart, so numbers never start over. Without
+    # a database each is at least the clock's milliseconds, and the newest 2,000 events are kept here.
+    # mem_gone: events up to this number are no longer here
+    variable mem_events [list]
+    variable mem_seq [clock milliseconds]
+    variable mem_gone $mem_seq
+
+    proc _next_id {} {
+        variable mem_seq
+        return [set mem_seq [expr {max($mem_seq + 1, [clock milliseconds])}]]
+    }
 
     proc reset {} {
         variable rules [list]
         variable mem_events [list]
-        variable mem_seq 0
+        variable mem_gone [_next_id]
     }
 
+    # AUTOINCREMENT gives no number twice. A new table goes on from the clock: the database before it may have been one in
+    # memory, or a file that was replaced, and pages that saw its events are still open
     proc _ensure_table {} {
         if {![::lyn::db::is_connected]} { return }
-        ::lyn::db::execute {
-            CREATE TABLE IF NOT EXISTS _lyn_live_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                channel TEXT NOT NULL,
-                event TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            )
+        if {[llength [::lyn::db::query {SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = '_lyn_live_events'}]]} { return }
+        ::lyn::db::transaction {
+            ::lyn::db::execute {
+                CREATE TABLE IF NOT EXISTS _lyn_live_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+            }
+            ::lyn::db::execute {
+                INSERT INTO sqlite_sequence (name, seq) SELECT '_lyn_live_events', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')
+            } [list [clock milliseconds]]
         }
     }
 
@@ -1227,7 +1244,7 @@ namespace eval ::lyn::live {
     }
 
     proc publish {channel {event "change"} {payload ""}} {
-        variable mem_events; variable mem_seq
+        variable mem_events; variable mem_gone
         set now [clock seconds]
         set pJson [if {$payload ne ""} {if {[::lyn::json::is_jval $payload]} {::lyn::json::encode $payload} else {set payload}}]
         if {[::lyn::db::is_connected]} {
@@ -1237,10 +1254,13 @@ namespace eval ::lyn::live {
             if {$id % 200 == 0} { prune 86400 }
             return $id
         }
-        incr mem_seq
-        lappend mem_events [dict create id $mem_seq channel $channel event $event payload $pJson created_at $now]
-        if {[llength $mem_events] > 2000} { set mem_events [lrange $mem_events end-1999 end] }
-        return $mem_seq
+        set id [_next_id]
+        lappend mem_events [dict create id $id channel $channel event $event payload $pJson created_at $now]
+        if {[llength $mem_events] > 2000} {
+            set mem_gone [dict get [lindex $mem_events 0] id]
+            set mem_events [lrange $mem_events 1 end]
+        }
+        return $id
     }
 
     proc prune {{olderThanSeconds 3600}} {
@@ -1250,8 +1270,15 @@ namespace eval ::lyn::live {
         return [::lyn::db::execute {DELETE FROM _lyn_live_events WHERE created_at < ?} [list $cutoff]]
     }
 
+    # An event as pages get it
+    proc _event {row} {
+        set payload [dict get $row payload]
+        if {$payload eq "" || [catch {::lyn::json::parse $payload} value]} { set value [::lyn::json::jnull] }
+        return [::lyn::json::obj id [::lyn::json::jint [dict get $row id]] channel [::lyn::json::jstr [dict get $row channel]] event [::lyn::json::jstr [dict get $row event]] payload $value]
+    }
+
     proc handle {req} {
-        variable max_channels; variable mem_events; variable mem_seq
+        variable max_channels; variable mem_events; variable mem_seq; variable mem_gone
         if {[dict get $req method] ne "GET"} {
             return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Method not allowed"]] 405 [list [list "Allow" "GET"]]]
         }
@@ -1271,31 +1298,31 @@ namespace eval ::lyn::live {
                 return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Forbidden channel '$ch'"]] 403]
             }
         }
-        set since [expr {[dict exists $q since] && [string is wideinteger -strict [dict get $q since]] ? [dict get $q since] : 0}]
-        set cursor 0
-        set events [list]
+        set since [::lyn::util::whole [if {[dict exists $q since]} {dict get $q since}]]
+        if {$since eq ""} { set since 0 }
+        # gone: events up to this number are no longer kept
         if {[::lyn::db::is_connected]} {
             _ensure_table
             set phs [join [lrepeat [llength $channels] "?"] ","]
-            set curRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(id), 0) AS m FROM _lyn_live_events}] 0]
-            set cursor [dict get $curRow m]
+            set ends [lindex [::lyn::db::query {SELECT COALESCE((SELECT MAX(id) FROM _lyn_live_events), 0) AS last, COALESCE((SELECT MIN(id) FROM _lyn_live_events), 1) - 1 AS gone}] 0]
+            set cursor [dict get $ends last]
+            set gone [dict get $ends gone]
             set rows [::lyn::db::query "SELECT * FROM _lyn_live_events WHERE id > ? AND id <= ? AND channel IN ($phs) ORDER BY id ASC LIMIT 100" [concat [list $since $cursor] $channels]]
             # when there are more than 100, the next request goes on from here
             if {[llength $rows] == 100} { set cursor [dict get [lindex $rows end] id] }
-            foreach r $rows {
-                set rawP [dict get $r payload]
-                set pVal [expr {$rawP ne "" && ![catch {::lyn::json::parse $rawP} pv] ? $pv : [::lyn::json::jnull]}]
-                lappend events [::lyn::json::obj id [::lyn::json::jint [dict get $r id]] channel [::lyn::json::jstr [dict get $r channel]] event [::lyn::json::jstr [dict get $r event]] payload $pVal]
-            }
         } else {
             set cursor $mem_seq
-            foreach ev $mem_events {
-                if {[dict get $ev id] > $since && [dict get $ev channel] in $channels} {
-                    lappend events [::lyn::json::obj id [::lyn::json::jint [dict get $ev id]] channel [::lyn::json::jstr [dict get $ev channel]] event [::lyn::json::jstr [dict get $ev event]] \
-                        payload [expr {[dict get $ev payload] ne "" && ![catch {::lyn::json::parse [dict get $ev payload]} pv] ? $pv : [::lyn::json::jnull]}]]
-                }
-            }
+            set gone $mem_gone
+            set rows [list]
+            foreach ev $mem_events { if {[dict get $ev id] > $since && [dict get $ev channel] in $channels} { lappend rows $ev } }
         }
+        set events [list]
+        # A page that slept while events went away, or is from before this process or its database: what it missed isn't known
+        # any more, so each of its channels may have changed. With the new cursor it hears that once
+        if {$since > 0 && $since < $gone} {
+            foreach ch $channels { lappend events [_event [dict create id $gone channel $ch event change payload ""]] }
+        }
+        foreach row $rows { lappend events [_event $row] }
         set isSse [expr {([dict exists $q stream] && [dict get $q stream] eq "1") || [string first "text/event-stream" [string tolower [::lyn::http::header $req accept ""]]] >= 0}]
         if {$isSse} {
             set sse "retry: 1500\n"

@@ -337,12 +337,12 @@ namespace eval app::api {
             ::lyn::live::reset
             if {$dsn ne ""} { ::lyn::db::connect $dsn }
             ::lyn::live::channel "room:{id}" {apply {{user params} { expr {[dict get $params id] eq "7"} }}}
-            ::lyn::live::publish room:7 said [::lyn::json::obj text [::lyn::json::jstr hello]]
+            set at [::lyn::live::publish room:7 said [::lyn::json::obj text [::lyn::json::jstr hello]]]
             assert_contains [dict get [::lyn::testing::get $t /_lyn/live?channels=room:7] body] {"event":"said","payload":{"text":"hello"}}
             assert_eq [dict get [::lyn::testing::get $t /_lyn/live?channels=room:8] status] 403
             # More events than one answer holds: the next one goes on where this one ended
             for {set i 0} {$i < 130} {incr i} { ::lyn::live::publish room:7 said $i }
-            set got 0; set at 1
+            set got 0
             for {set i 0} {$i < 3} {incr i} {
                 set answer [::lyn::json::parse [dict get [::lyn::testing::get $t "/_lyn/live?channels=room:7&since=$at"] body]]
                 incr got [llength [::lyn::json::unwrap [::lyn::json::jget $answer events]]]
@@ -351,6 +351,49 @@ namespace eval app::api {
             assert_eq $got 130
         }
         ::lyn::db::reset
+    }
+
+    test_case "Live: a page that stays open while the server restarts shows what happens next" {
+        clean_slate
+        set dir [make_project {app/boot.tcl {
+namespace eval app {
+    proc boot {appId rootDir} {
+        set ::app::file $rootDir/count.txt
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::live::channel count {apply {{user params} { return 1 }}}
+    }
+}
+} ui/pages/index.lynt {
+# @Server
+proc how_many {} {
+    if {![file exists $::app::file]} { return [jint 0] }
+    set f [open $::app::file]; set n [gets $f]; close $f
+    return [jint $n]
+}
+# @Server
+proc add {} {
+    set n [expr {[::lyn::json::unwrap [how_many]] + 1}]
+    set f [open $::app::file w]; puts $f $n; close $f
+    ::lyn::live::publish count
+    return $n
+}
+proc Home {} {
+    set n [live count [how_many] how_many]
+    return (<p><b id="label">{$n}</b> <button id="add" onClick={() => add()}>add</button></p>)
+}
+}} {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            drive $url {/ {#add #add #add #add #add}}
+            set open [dict get [lindex [drive $url {/ {}}] 0] source]
+        }
+        with_server $dir {
+            drive $url {/ {#add}}
+            set page [lindex [drive $url {/ {@live @live}} {} {} $open] 0]
+        }
+        assert_eq [dict get $page errors] {}
+        set labels [list]; foreach s [dict get $page seen] { lappend labels [dict get $s label] }
+        assert_eq $labels {5 6 6}
+        assert_eq [llength [lsearch -all -exact [dict get $page asked] /_lyn/rpc]] 1 "the page asks again once: [dict get $page asked]"
     }
 
     test_case "Endpoints: one with the parameter req takes forms and files, from the same site only" {
