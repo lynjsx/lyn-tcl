@@ -60,7 +60,7 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Failed jobs**: pages that ask `::lyn::queue::job_progress` or listen on `job:<id>` read [`The job failed`](queue-and-schedule.md#what-pages-learn-of-a-failed-job);
   `error` had the error's own words before, and `message` was `Failed`. An error of `::lyn::throw_http` reaches them as it is. The log names each
   job that fails, with the reason.
-- **`lynt make:crud`** for a table that exists leaves out columns that hold secrets, such as `password_hash`, and names them in a comment of the page.
+- **`lynt make:crud`** for a table that exists leaves out columns that hold secrets or rights, such as `password_hash` and `role`, and names them in a comment of the page.
   Pages that 0.2.3 made have such columns in the list, in the form and in what the browser gets: look for them.
 - **Database file**: when it is replaced while the app runs, the next request opens the new one. When it is removed, queries are errors until it
   is back. Before, the app went on writing into the old file, which nobody saw any more. `lynt queue:work` waits up to 30 seconds for it.

@@ -153,6 +153,33 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    test_case "Quick sign-in: an administrator behind any number of customers" {
+        foreach {app t dir} [_studio_app] {}
+        set reset [list ::lyn::auth::configure -accountsLoader ""]
+        ::lyn::app::enable_admin $app
+        ::lyn::db::execute {DROP TABLE IF EXISTS users}
+        ::lyn::db::execute {CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT, role TEXT)}
+        ::lyn::db::execute {INSERT INTO users (name, email, role) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200)
+            SELECT 'C' || i, 'c' || i || '@x.io', CASE i % 3 WHEN 0 THEN NULL ELSE 'customer' END FROM n}
+        ::lyn::db::execute {INSERT INTO users VALUES (1201, 'Boss', 'boss@x.io', 'hush-hash', ' Admin ')}
+        set page [dict get [_visit $app GET /_lyn/admin/login {Host localhost}] body]
+        assert_contains $page boss@x.io
+        foreach not {c1@x.io c1200@x.io hush-hash} { assert_not_contains $page $not }
+        foreach {id status} {1201 200 1200 403} {
+            variable jar ""
+            assert_eq [dict get [_visit $app POST /_lyn/admin/api/dev-login {Host localhost} [format {{"id":%d}} $id]] status] $status $id
+        }
+        assert_eq [llength [::lyn::auth::accounts_with_role {customer} 7]] 7
+        assert_eq [::lyn::auth::accounts_with_role {owner}] ""
+        # The app's own list of accounts, too; a table without roles has nobody
+        ::lyn::auth::configure -accountsLoader {apply {{limit} { set out [lrepeat 300 {id 5 role customer}]; lappend out {id 9 role Owner password_hash hush} {id 10}; return $out }}}
+        assert_eq [::lyn::auth::accounts_with_role {owner admin}] {{id 9 role Owner}}
+        {*}$reset
+        ::lyn::db::execute {ALTER TABLE users DROP COLUMN role}
+        assert_eq [::lyn::auth::accounts_with_role {admin}] ""
+        _studio_end $dir
+    }
+
     test_case "Quick sign-in: off as soon as anything else says who may come in" {
         variable tunnels; variable at_home; variable jar
         lassign [_studio_app] app t dir

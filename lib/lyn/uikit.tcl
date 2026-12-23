@@ -283,13 +283,14 @@ namespace eval ::lyn::uikit {
             if {"id" ni $names} { ::lyn::throw_http 422 "The table '$table' has no id column, which a CRUD page finds its rows by" }
             foreach f $fields { if {[dict get $f name] ni $names} { ::lyn::throw_http 422 "The table '$table' has no column '[dict get $f name]'" } }
         }
-        # Columns with a password or a token are left out, unless somebody asked for them by name: {name needed} of each
+        # Columns with a password or a token, or with somebody's rights, are left out, unless somebody asked for them by name:
+        # {name needed} of each
         set secret [list]
         if {![llength $fields]} {
             foreach c $columns {
                 set n [dict get $c name]
                 if {[dict get $c pk] || ![_usable $n] || $n in {id created_at updated_at deleted_at}} { continue }
-                if {[::lyn::redact::is_sensitive $n]} { lappend secret $n [expr {[dict get $c notnull] && [dict get $c dflt_value] eq ""}]; continue }
+                if {[_left_out $n]} { lappend secret $n [expr {[dict get $c notnull] && [dict get $c dflt_value] eq ""}]; continue }
                 lappend fields [_field $n [_type_of_column [dict get $c type]] [expr {[dict get $c notnull] && [dict get $c dflt_value] eq ""}]]
             }
         }
@@ -299,6 +300,12 @@ namespace eval ::lyn::uikit {
     }
 
     # The page's text
+    # By its name a column holds a secret, or decides who may do what (a form for everybody mustn't change that)
+    proc _left_out {name} {
+        if {[::lyn::redact::is_sensitive $name]} { return 1 }
+        return [regexp -nocase {(?:^|_)(?:salt|otp)(?:_|$)|^roles?$|^is_?(?:admin|staff|superuser)$|^admin$|permissions?$} $name]
+    }
+
     proc generate_crud {plan ns {virtual 0} {auth 0}} {
         set columns [list]; set rules [list]
         set names [list]; set ints id; set doubles [list]; set bools [list]
@@ -318,7 +325,7 @@ namespace eval ::lyn::uikit {
         set guard [expr {$auth ? "    # @Auth\n" : ""}]
         set open [expr {$auth ? "" : "# Everyone can open this page and call its functions: put # @Auth above each to ask for a sign-in.\n"}]
         if {[dict size [dict get $plan secret]]} {
-            append open "# Left out, because they hold secrets: [join [dict keys [dict get $plan secret]] {, }].\n"
+            append open "# Left out, because they hold secrets or rights: [join [dict keys [dict get $plan secret]] {, }].\n"
             set needed [dict keys [dict filter [dict get $plan secret] value 1]]
             if {[llength $needed]} { append open "# A new row can't be saved without [join $needed { and }] (NOT NULL): give it a value in save_[snake [dict get $plan singular]].\n" }
         }

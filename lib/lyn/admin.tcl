@@ -781,10 +781,9 @@ namespace eval ::lyn::admin {
     proc _quick_accounts {adm req} {
         variable administrator_roles
         if {![_is_quick $adm $req]} { return [list] }
-        set all [::lyn::auth::impersonatable_accounts 50]
         set out [list]
-        foreach a [lrange $all 0 49] {
-            if {[string tolower [::lyn::util::trim [_get $a role]]] in $administrator_roles && [_get $a id] ne "" && [is_administrator $a]} { lappend out $a }
+        foreach a [::lyn::auth::accounts_with_role $administrator_roles 50] {
+            if {[_get $a id] ne "" && [is_administrator $a]} { lappend out $a }
         }
         return $out
     }

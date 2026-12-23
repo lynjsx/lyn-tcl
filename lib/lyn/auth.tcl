@@ -606,6 +606,29 @@ namespace eval ::lyn::auth {
         return $out
     }
 
+    # The accounts with one of these roles (in small letters; an account may have it in any case), however many others there are
+    proc accounts_with_role {roles {limit 50}} {
+        variable accounts_loader; variable table_name
+        if {$accounts_loader ne ""} {
+            set all [impersonatable_accounts 1000000]
+        } else {
+            if {![::lyn::db::is_connected] || $table_name ni [::lyn::db::tables]} { return [list] }
+            set names [list]
+            foreach c [::lyn::db::columns $table_name] { lappend names [dict get $c name] }
+            if {"role" ni $names} { return [list] }
+            set marks [join [lrepeat [llength $roles] ?] ", "]
+            set all [list]
+            foreach r [::lyn::db::query "SELECT * FROM [::lyn::db::quote_any $table_name] WHERE LOWER(TRIM(role)) IN ($marks) LIMIT ?" [list {*}$roles $limit]] {
+                lappend all [strip_password $r]
+            }
+        }
+        set out [list]
+        foreach a $all {
+            if {[llength $out] < $limit && [dict exists $a role] && [string tolower [::lyn::util::trim [dict get $a role]]] in $roles} { lappend out $a }
+        }
+        return $out
+    }
+
     # --- HS256 Signed JWT Tokens + Revocation (H-03, H-16, H-17) ---
 
     proc _resolve_secret {{override ""}} {

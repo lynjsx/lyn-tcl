@@ -600,7 +600,7 @@ namespace eval ::lyntest {
         set made [_studio $t ui/crud {{"model":"Member"}}]
         assert_eq [dict get $made table] members
         set text [get_file $dir/[dict get $made path]]
-        assert_contains $text "# Left out, because they hold secrets: password_hash, remember_token, apiKey.\n"
+        assert_contains $text "# Left out, because they hold secrets or rights: password_hash, remember_token, apiKey.\n"
         assert_contains $text "# A new row can't be saved without password_hash (NOT NULL): give it a value in save_member.\n"
         assert_eq [dict get [lindex [_call $t list_members] 1] items] {{id 1 name Ann}}
         # Nor by a search, by the order, or in the page itself
@@ -618,6 +618,22 @@ namespace eval ::lyntest {
         assert_contains [body_text [::lyn::testing::get $t /members]] hash-of-ann
         assert_contains [_studio_no $t 422 ui/crud {{"model":"vault"}}] "no column that a page can show by itself"
         assert_eq [glob -nocomplain $dir/ui/pages/vault*] ""
+        _studio_end $dir
+    }
+
+    test_case "Generated page: a form for everybody doesn't change who may do what" {
+        foreach {app t dir} [_studio_app] {}
+        ::lyn::db::execute {CREATE TABLE staff (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, roles TEXT, is_admin INTEGER, "isStaff" INTEGER, is_superuser INTEGER, admin INTEGER, permissions TEXT,
+            salt TEXT, otp TEXT, otp_seed TEXT, rolename TEXT, saltwater TEXT, admin_note TEXT)}
+        ::lyn::db::execute {INSERT INTO staff (id, name, role, is_admin, salt) VALUES (1, 'Ann', 'member', 0, 'hush')}
+        set text [get_file $dir/[dict get [_studio $t ui/crud {{"model":"staff"}}] path]]
+        assert_contains $text "# Left out, because they hold secrets or rights: role, roles, is_admin, isStaff, is_superuser, admin, permissions, salt, otp, otp_seed.\n"
+        assert_contains $text "# A new row can't be saved without role (NOT NULL)"
+        set list [lindex [regexp -inline {proc (list_\w+)} $text] 1]
+        set save [lindex [regexp -inline {proc (save_\w+)} $text] 1]
+        assert_eq [dict keys [lindex [dict get [lindex [_call $t $list] 1] items] 0]] {id name rolename saltwater admin_note}
+        assert_eq [lindex [_call $t $save [::lyn::json::parse {{"id": 1, "name": "Anna", "role": "admin", "is_admin": 1, "salt": "mine"}}]] 0] 200
+        assert_eq [::lyn::db::query {SELECT name, role, is_admin, salt FROM staff}] {{name Anna role member is_admin 0 salt hush}}
         _studio_end $dir
     }
 
