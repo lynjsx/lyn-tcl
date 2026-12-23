@@ -20,6 +20,8 @@ namespace eval ::lyn::upload {
         set s [regsub -all {[\x00-\x1f\x7f]} $s ""]
         set s [string trimleft $s ". \t"]
         set s [::lyn::util::trim $s]
+        # No more than 200 characters fit in 200 bytes: cut there first, so that a long name costs no time
+        set s [string range $s 0 199]
         while {[string length [::lyn::util::utf8 $s]] > 200} {
             set s [string range $s 0 end-1]
         }
