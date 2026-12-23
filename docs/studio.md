@@ -14,7 +14,7 @@
 | Profiler | The last 80 requests: status, time, SQL statements, errors |
 | Diagnostics | What `lynt check` says |
 
-- **SQL** runs one statement that only reads, in a connection that can't write. Tick **Allow write queries** for others. It shows the first
+- **SQL** runs one statement that only reads, in a connection that can't write. Tick **Allow write queries** for others; a transaction that they begin and don't end is rolled back. It shows the first
   200 rows.
 - **Several databases**: with more than one [connection](database.md#more-than-one-database) a menu chooses the one that tables, SQL and
   migrations work on. Rows are counted only in the default one. A file that can't be opened says why, and the others go on working.

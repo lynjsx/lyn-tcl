@@ -427,6 +427,19 @@ namespace eval app::pages {
         _studio_end $dir
     }
 
+    test_case "Studio, SQL runner: a transaction that isn't ended is rolled back, and the answer says so" {
+        lassign [_studio_app] app t dir
+        ::lyn::db::execute {CREATE TABLE n (id INTEGER)}
+        foreach sql {BEGIN "BEGIN IMMEDIATE; INSERT INTO n VALUES (7)" "SAVEPOINT s; INSERT INTO n VALUES (7)"} {
+            assert_contains [_studio_no $t 422 db/query [_json_body sql [_js $sql] allowWrite [::lyn::json::jbool 1]]] "rolled back" $sql
+        }
+        foreach sql {"BEGIN; INSERT INTO n VALUES (7); ROLLBACK" "BEGIN; INSERT INTO n VALUES (1); COMMIT"} {
+            assert_eq [dict get [_studio $t db/query [_json_body sql [_js $sql] allowWrite [::lyn::json::jbool 1]]] type] statement $sql
+        }
+        assert_eq [::lyn::db::query {SELECT id FROM n}] {{id 1}}
+        _studio_end $dir
+    }
+
     test_case "Studio, queue: ids come back as they were sent, and the same retry twice is one" {
         lassign [_studio_app] app t dir
         foreach _ {1 2 3} { ::lyn::queue::dispatch broken {} }

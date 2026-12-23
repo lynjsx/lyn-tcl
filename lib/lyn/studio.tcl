@@ -467,6 +467,10 @@ namespace eval ::lyn::studio {
         }
         # `:name`, `$x` and `@x` would be variables of this procedure
         set changed [::lyn::sqlguard::limited $conn {::lyn::db::execute_text $sql $conn}]
+        # (it fails when none is open)
+        if {![catch {[::lyn::db::_cmd $conn] eval ROLLBACK}]} {
+            ::lyn::throw_http 422 "This began a transaction and didn't end it, so what it did since then was rolled back"
+        }
         return [_json [::lyn::json::obj type [::lyn::json::jstr statement] affected [::lyn::json::jint $changed] durationMs [_ms $from]]]
     }
     proc _ms {from} { return [::lyn::json::jdouble [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]] }
