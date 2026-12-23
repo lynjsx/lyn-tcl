@@ -26,10 +26,11 @@ namespace eval ::lyn::portinfo {
         return [dict merge [::lyn::http::response_html [string map $map [_bytes ui $file]] $status] [dict create bytes 1]]
     }
 
-    proc framework {} {
+    proc framework {{proj ""}} {
         variable components_repo
+        set extension [expr {$proj eq "" ? [lindex $::lyn::sources::extensions 0] : [dict get $proj config extension]}]
         return [::lyn::json::obj name [::lyn::json::jstr "Lyn Tcl"] id [::lyn::json::jstr lyn-tcl] lang [::lyn::json::jstr tcl] \
-            version [::lyn::json::jstr $::lyn::version] fileExt [::lyn::json::jstr .lynt] runtime [::lyn::json::jstr Tcl] \
+            version [::lyn::json::jstr $::lyn::version] fileExt [::lyn::json::jstr .$extension] runtime [::lyn::json::jstr Tcl] \
             runtimeVersion [::lyn::json::jstr [info patchlevel]] componentsRepo [::lyn::json::jstr $components_repo] \
             keywords [::lyn::json::jarr [list [::lyn::json::jstr tcl] [::lyn::json::jstr lynt] [::lyn::json::jstr proc] [::lyn::json::jstr namespace]]]]
     }

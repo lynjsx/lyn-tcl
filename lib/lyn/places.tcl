@@ -1,4 +1,4 @@
-# lib/lyn/places.tcl — Which statement of a .lynt file an error comes from, read from Tcl's own trace of it.
+# lib/lyn/places.tcl — Which statement of a source file an error comes from, read from Tcl's own trace of it.
 #
 # A trace goes from the inside out: the start of the statement that failed, then the body it stands in with its line there
 # ((procedure "save" line 3)), then the statement that called this one, and so on. In between there can be blocks, such as the one
@@ -14,9 +14,9 @@ namespace eval ::lyn::places {
     # A trace that begins with its place, see ::lyn::compiler::_rethrow
     proc mark {trace place} { return "$place: $trace" }
     # (errors of the compiler and in markup begin with their place anyway, with the column)
-    proc marked {trace} { return [expr {[regexp {^([^\n]+?\.lynt:[0-9]+):(?:[0-9]+:)? } $trace -> place] ? $place : ""}] }
+    proc marked {trace} { return [expr {[regexp "^(\[^\\n\]+?$::lyn::sources::pattern:\[0-9\]+):(?:\[0-9\]+:)? " $trace -> place] ? $place : ""}] }
 
-    # "file:line" of an error, "" if it comes from no .lynt file
+    # "file:line" of an error, "" if it comes from no source file
     proc of {trace} {
         set place [marked $trace]
         return [expr {$place eq "" ? [find $trace] : $place}]
@@ -28,13 +28,13 @@ namespace eval ::lyn::places {
         return [expr {$place eq "" || [string first $place $text] >= 0 ? $text : "$text$before$place$after"}]
     }
 
-    # "file:line" of the innermost statement in a .lynt file, "" if none is in this trace. The Tcl lines of a component run without a
+    # "file:line" of the innermost statement in a source file, "" if none is in this trace. The Tcl lines of a component run without a
     # name: own is what `apply` got, and {file, line where they start, the lines}
     proc find {trace {own ""}} {
         variable bodies
         set statement ""
         set block ""     ;# {line statement} inside a block whose body is still to come
-        set around ""    ;# the statement that ran the block, in case no .lynt file has the block itself
+        set around ""    ;# the statement that ran the block, in case no source file has the block itself
         set lines [split $trace \n]
         for {set i 0} {$i < [llength $lines]} {incr i} {
             set line [lindex $lines $i]

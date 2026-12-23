@@ -9,7 +9,7 @@ Neovim 0.11 or newer:
 
 ```lua
 -- ~/.config/nvim/init.lua
-vim.filetype.add({ extension = { lynt = 'lynt' } })
+vim.filetype.add({ extension = { lynt = 'lynt', ltcl = 'lynt' } })
 vim.lsp.config('lynt', { cmd = { 'lynt', 'lsp' }, filetypes = { 'lynt' }, root_markers = { 'lyn.json' } })
 vim.lsp.enable('lynt')
 ```
@@ -27,14 +27,14 @@ args = ["lsp"]
 [[language]]
 name = "lynt"
 scope = "source.lynt"
-file-types = ["lynt"]
+file-types = ["lynt", "ltcl"]
 roots = ["lyn.json"]
 language-servers = ["lynt"]
 ```
 
 ## VS Code
 
-This version has no extension of its own. An extension that starts any language server can start `lynt lsp` for `*.lynt`.
+This version has no extension of its own. An extension that starts any language server can start `lynt lsp` for `*.lynt` and `*.ltcl`.
 
 ## Is it running?
 

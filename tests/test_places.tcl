@@ -296,7 +296,7 @@ proc api_say {} {
             "x\n    while executing\n\"one 1\"\n    (procedure \"saved\" line 2)" "" \
             "x\n    while executing\n\"a\"\n    (lambda term \"{} \{\n never closed" "" \
             "x\n    while executing\n\"in\"\n    (\"uplevel\" body line 2)$nl\"up\"\n    (procedure \"::t\" line 1)$nl\"two 2\"\n    (procedure \"save\" line 3)" /a.lynt:5 \
-            "/x.lynt:7: said" /x.lynt:7 "/x.lynt:7:12: said" /x.lynt:7 "see /x.lynt" "" "" ""] {
+            "/x.lynt:7: said" /x.lynt:7 "/x.lynt:7:12: said" /x.lynt:7 "/x.ltcl:7: said" /x.ltcl:7 "see /x.lynt" "" "" ""] {
             assert_eq [::lyn::places::of $trace] $place $trace
         }
         assert_eq [::lyn::places::told "said" "/x.lynt:7: said"] "said (/x.lynt:7)"

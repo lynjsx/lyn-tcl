@@ -14,9 +14,9 @@ namespace eval ::lyn::scaffold {
     }
 
     # lyn.json with every key, so that each is easy to find and change
-    proc config_text {name} {
+    proc config_text {name {extension lynt}} {
         set j [list]
-        foreach {k v} {pages ui/pages components ui/components public public cache .lyn-cache navigation spa bootstrap app/boot.tcl database database/app.sqlite migrations database/migrations} {
+        foreach {k v} [list pages ui/pages components ui/components extension $extension public public cache .lyn-cache navigation spa bootstrap app/boot.tcl database database/app.sqlite migrations database/migrations] {
             lappend j $k [::lyn::json::jstr $v]
         }
         set text [::lyn::json::encode [::lyn::json::obj name [::lyn::json::jstr $name] sources [::lyn::json::obj ui [::lyn::json::jstr app]] {*}$j port [::lyn::json::jint 8080]] 0 1]
@@ -84,7 +84,8 @@ namespace eval ::lyn::scaffold {
     }
 
     # A new app in a folder that isn't there, or that is empty. Returns the files, as paths in it
-    proc create {dir {name ""}} {
+    proc create {dir {name ""} {extension lynt}} {
+        ::lyn::sources::checked $extension
         variable kept; variable folders; variable ignored
         if {[file exists $dir] && ![file isdirectory $dir]} { ::lyn::throw_http 409 "'$dir' is a file, not a folder." }
         foreach f [glob -nocomplain -tails -directory $dir * .*] {
@@ -92,9 +93,12 @@ namespace eval ::lyn::scaffold {
         }
         set root [file normalize $dir]
         if {$name eq ""} { set name [app_name $root] }
-        set files [list lyn.json [config_text $name] .gitignore "[join $ignored \n]\n"]
+        set files [list lyn.json [config_text $name $extension] .gitignore "[join $ignored \n]\n"]
         # (without the margin that the texts have here)
-        foreach {path text} [_files] { lappend files $path "[string trim [string map [list "\n                " "\n"] $text]]\n" }
+        foreach {path text} [_files] {
+            if {[::lyn::sources::is $path]} { set path [file rootname $path].$extension }
+            lappend files $path "[string trim [string map [list "\n                " "\n"] $text]]\n"
+        }
         foreach folder $folders {
             if {![llength [lsearch -all -glob [dict keys $files] $folder/*]]} { lappend files $folder/.gitkeep "" }
         }

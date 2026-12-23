@@ -112,7 +112,7 @@ namespace eval notes::components {
 git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
 
-lynt new hello
+lynt new hello            # with --ext=ltcl, its files end in .ltcl instead of .lynt
 lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio, the Admin Console at /_lyn/admin
 ```
 

@@ -226,7 +226,7 @@ namespace eval ::lyntest {
 
         # Nothing stays of one that doesn't fit
         set before [get_file $dir/lyn-ui.lock.json]
-        foreach {file status text} {Bad.lynt 422 "doesn't compile here" Broken.lynt 422 "doesn't compile here" Evil.lyn-ui.json 422 "isn't a component name" x.tcl 422 "Only .lynt or .lyn-ui.json" gone/G.lynt 404 "Could not fetch"} {
+        foreach {file status text} {Bad.lynt 422 "doesn't compile here" Broken.lynt 422 "doesn't compile here" Evil.lyn-ui.json 422 "isn't a component name" x.tcl 422 "Only .lynt, .ltcl or .lyn-ui.json" gone/G.lynt 404 "Could not fetch"} {
             assert_contains [_studio_no $t $status ui/remote/install [_json_body file [_js $file]]] $text $file
         }
         assert_contains [_studio_no $t 422 ui/remote/install {{"file":"x/Good.lynt","commit":"main"}}] "full commit id"

@@ -5,13 +5,14 @@
 ```bash
 lynt new hello                       # a new app, in the layout of every Lyn port
 lynt new shop --name="Tea & Co"      # with a name of its own
+lynt new shop --ext=ltcl             # with source files that end in .ltcl instead of .lynt
 lynt serve hello                     # http://127.0.0.1:8080, or "port" in lyn.json. lynt dev is the same command
 lynt serve hello --port=3000
 lynt serve hello --admin             # with the admin console in production, too
 lynt serve hello --host=0.0.0.0      # reachable from other computers
 lynt serve hello --host=my-mac.local # Studio and the console answer to that name, too
 lynt serve hello --no-hot            # without hot reloading
-lynt check hello                     # compiles every .lynt file, reports what is wrong, also in lyn.json
+lynt check hello                     # compiles every .lynt and .ltcl file, reports what is wrong, also in lyn.json
 lynt list hello --json               # pages, endpoints, server functions
 lynt version
 lynt help
@@ -34,7 +35,9 @@ lynt make:crud Member --virtual # draws only the rows in view, for long lists
 lynt make:migration add_tags # database/migrations/<time>_add_tags.sql
 ```
 
-A file that is there already is never overwritten: the command stops, unless you add `--force`. For a table that exists, `make:crud` takes its
+The files end in what [`"extension"`](project-structure.md#file-extensions) in `lyn.json` says, `lynt` or `ltcl`.
+
+A file that is there already, with either of the two, is never overwritten: the command stops, unless you add `--force`. For a table that exists, `make:crud` takes its
 columns.
 
 ## Components of the UI kit

@@ -820,7 +820,7 @@ namespace eval ::lyn::admin {
         return [_ok title [::lyn::json::jstr [title_of $adm]] prefix [::lyn::json::jstr [dict get $adm prefix]] rpcPath [::lyn::json::jstr [dict get [::lyn::app::get [dict get $adm appId]] rpcPath]] \
             studioUrl [::lyn::json::jmaybe [_studio_url $adm]] mode [::lyn::json::jstr [expr {[_loopback $adm] ? "dev-loopback" : "guarded"}]] \
             loggedIn [::lyn::json::jbool [expr {$u ne ""}]] loginAvailable [::lyn::json::jbool [expr {[_backend $adm] ne ""}]] user [expr {$u eq "" ? [::lyn::json::jnull] : [_shown $u]}] \
-            framework [::lyn::portinfo::framework] features [::lyn::portinfo::admin_features_json] text [::lyn::portinfo::text_json [::lyn::portinfo::admin_text]] \
+            framework [::lyn::portinfo::framework [dict get [::lyn::app::get [dict get $adm appId]] project]] features [::lyn::portinfo::admin_features_json] text [::lyn::portinfo::text_json [::lyn::portinfo::admin_text]] \
             rbacSummary [_counts [list permissions [llength [_permissions $adm]] roles [llength [::lyn::permissions::all_roles]] groups [llength [::lyn::permissions::all_groups]]]] \
             counts [::lyn::json::obj total [::lyn::json::jint [llength $items]] groups [::lyn::json::jint [llength $groups]] endpoints [::lyn::json::jint [dict get $kinds endpoint]] \
                 rpcs [::lyn::json::jint [dict get $kinds rpc]] adminRpcs [::lyn::json::jint [dict get $kinds admin_rpc]] byType [_counts $types]] \

@@ -25,7 +25,7 @@ if {[catch {
     # (it has no environment)
     interp eval $box {array set ::env {}}
     set here [file dirname [file normalize [info script]]]
-    foreach module {core json crypto env http mask middleware db auth permissions validation filelock activity batteries runtime js jsx flow places ssr compiler routing rpc admin} {
+    foreach module {core json crypto env sources http mask middleware db auth permissions validation filelock activity batteries runtime js jsx flow places ssr compiler routing rpc admin} {
         interp invokehidden $box source [file join $here $module.tcl]
     }
     interp eval $box {
@@ -37,7 +37,7 @@ if {[catch {
             foreach {name source} $files { lappend parsed [::lyn::compiler::parse_source $source $name] }
             set table [::lyn::routing::new_table]
             foreach f [::lyn::compiler::link $parsed] { ::lyn::compiler::register_compiled_file $f table }
-            if {[::lyn::component::get Demo] eq ""} { error "demo.lynt has no component called Demo" }
+            if {[::lyn::component::get Demo] eq ""} { error "The demo has no component called Demo" }
             ::lyn::page::begin_request / localhost
             ::lyn::component::begin_request
             set body [::lyn::component::render_component Demo]

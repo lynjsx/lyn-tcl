@@ -129,7 +129,7 @@ namespace eval ::lyn::routing {
     }
 
     proc file_path_to_pattern {relPath} {
-        set noExt [regsub {\.lynt$} $relPath ""]
+        set noExt [expr {[::lyn::sources::is $relPath] ? [file rootname $relPath] : $relPath}]
         set segs [split $noExt "/"]
         if {[llength $segs] > 0 && [string tolower [lindex $segs end]] eq "index"} {
             set segs [lrange $segs 0 end-1]

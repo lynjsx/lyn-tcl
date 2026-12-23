@@ -74,6 +74,7 @@ namespace eval ::lyntest {
     },
     "pages": "ui/pages",
     "components": "ui/components",
+    "extension": "lynt",
     "public": "public",
     "cache": ".lyn-cache",
     "navigation": "spa",
@@ -87,7 +88,7 @@ namespace eval ::lyntest {
         set text [get_file $home/my-shop/.env]
         assert_true {[regexp {^APP_NAME="My Shop"\nAPP_ENV=development\nAPP_KEY=[0-9a-f]{64}\nDB_DSN=sqlite:database/app.sqlite\n$} $text]} "a key of its own, and nothing more"
         assert_eq [string range [file attributes $home/my-shop/.env -permissions] end-2 end] 600 "nobody else reads it"
-        assert_eq [_lynt_ok check $home/my-shop] "OK: 3 .lynt file(s) checked with 0 errors."
+        assert_eq [_lynt_ok check $home/my-shop] "OK: 3 source file(s) checked with 0 errors."
         assert_contains [_lynt_ok list $home/my-shop] "GET / -> Home"
 
         clean_slate
@@ -173,7 +174,7 @@ namespace eval ::lyntest {
     test_case "lyn.json: every key may be left out" {
         foreach text {"{}" {{"name": null, "pages": null, "port": null}} {{"comment": "mine", "scripts": {"x": 1}, "given": 7}}} {
             set cfg [_config [string trim $text \"]]
-            foreach {k v} {name "" sources {ui app} pages ui/pages components ui/components public public cache .lyn-cache navigation spa bootstrap "" boot "" database database/app.sqlite
+            foreach {k v} {name "" sources {ui app} pages ui/pages components ui/components extension lynt public public cache .lyn-cache navigation spa bootstrap "" boot "" database database/app.sqlite
                 migrations database/migrations port 8080 given "" problems "" notices ""} { assert_eq [dict get $cfg $k] $v "$text: $k" }
         }
         set dir [make_temp_dir none]
@@ -312,7 +313,7 @@ namespace eval ::lyntest {
         foreach {code out} [_lynt_program list $dir] break
         assert_eq "$code [regexp -all {must be a port number, 1 to 65535 \(the default is used\)} $out]" "0 1" $out
         file delete -force $dir
-        assert_contains [_lynt_ok check [make_project {}]] "OK: 0 .lynt file(s)"
+        assert_contains [_lynt_ok check [make_project {}]] "OK: 0 source file(s)"
     }
 
     # ------------------------------------------------------------------ odd folders
@@ -323,7 +324,7 @@ namespace eval ::lyntest {
         _lynt_ok new $dir
         file link -symbolic $home/link $dir
         foreach at [list $dir $home/link] {
-            assert_eq [_lynt_ok check $at] "OK: 3 .lynt file(s) checked with 0 errors." $at
+            assert_eq [_lynt_ok check $at] "OK: 3 source file(s) checked with 0 errors." $at
         }
         _lynt_ok make:crud Note $dir --fields=title:string
         _lynt_ok migrate $home/link
@@ -404,7 +405,7 @@ namespace eval ::lyntest {
         assert_eq [lindex [_lynt_program version] 0] 0
         # Without a project
         set dir [make_temp_dir nothing]
-        assert_contains [_lynt_ok check $dir] "0 .lynt file(s)"
+        assert_contains [_lynt_ok check $dir] "0 source file(s)"
         assert_contains [_lynt_ok list $dir] "Pages (0):"
         assert_eq [::lyn::json::parse_plain [_lynt_ok list $dir --json]] {pages {} endpoints {} rpcs {}}
         file delete $dir
@@ -537,7 +538,7 @@ namespace eval ::lyntest {
         assert_contains $text "Created src/pages/order_items.lynt"
         assert_contains $text "The page is /order_items"
         assert_contains [get_file $dir/src/pages/order_items.lynt] "namespace eval shop::pages \{"
-        assert_eq [_lynt_ok check $dir] "OK: 4 .lynt file(s) checked with 0 errors."
+        assert_eq [_lynt_ok check $dir] "OK: 4 source file(s) checked with 0 errors."
         _lynt_ok migrate $dir
         assert_true {[file exists $dir/data/x.sqlite]}
         clean_slate
@@ -626,5 +627,236 @@ DROP TABLE person;
         assert_eq [get_file $home/outside.txt] mine
         assert_eq [_lynt_ok ui:verify $home/b] "Every installed component is as it was."
         file delete -force $home
+    }
+
+    # ------------------------------------------------------------------ .lynt and .ltcl
+
+    # The first lines of what `check` finds in a project
+    proc _found {dir} {
+        set out [list]
+        foreach e [::lyn::project::check [::lyn::project::new $dir]] { lappend out [lindex [split [string map [list $dir/ ""] [dict get $e message]] \n] 0] }
+        return $out
+    }
+    proc _extensions {dir} {
+        set out [list]
+        foreach f [_files_of $dir] { if {[file extension $f] in {.lynt .ltcl}} { lappend out [file extension $f] } }
+        return [lsort -unique $out]
+    }
+
+    test_case "Extensions: which names are source files" {
+        foreach {path name} {ui/pages/index.lynt index ui/pages/index.ltcl index /a.lynt/B.ltcl B Two.lynt.ltcl Two.lynt Kärtchen.ltcl Kärtchen {a b.ltcl} {a b}} {
+            assert_eq [list [::lyn::sources::is $path] [::lyn::sources::name $path]] [list 1 $name] $path
+        }
+        foreach path {Card.tcl Card.lynt.bak Card.ltcl~ Card.ltcl.txt Card.lyn-ui.json Card.LTCL ltcl .ltcl .lynt ui/.ltcl Cardltcl {} x.lynt/ xltcl} { assert_eq [::lyn::sources::is $path] 0 $path }
+    }
+
+    test_case "Extensions: a project of both, with a rename while it runs" {
+        clean_slate
+        lassign [make_app {
+            ui/pages/layout.ltcl {proc Layout {children} { return (<main id="own">{$children}</main>) }}
+            ui/pages/index.lynt {proc Home {} { return (<New text="from lynt" />) }}
+            ui/pages/blog/[slug].ltcl {proc Post {slug} { return (<Old text={$slug} />) }}
+            ui/pages/not_found.ltcl {proc Missing {} { return (<p>nothing here</p>) }}
+            ui/components/New.ltcl {# @Server
+proc twice {n:int} { return [expr {$n * 2}] }
+proc New {text} { set n [state 1]; return (<b onClick={() => $n = twice($n)}>New: {$text} {$n}</b>) }}
+            ui/components/Old.lynt {proc Old {text} { return (<i>Old: {$text}</i>) }}
+            ui/components/notes.ltcl.txt {not a source}
+            ui/api/tea.ltcl {# @Route("GET", "/api/tea")
+proc tea {} { error "no water" }}
+        }] app t dir
+        set rc [catch {
+            assert_eq [_found $dir] {}
+            assert_eq [llength [::lyn::project::discover_source_files [::lyn::project::new $dir]]] 7
+            assert_contains [body_text [::lyn::testing::get $t /]] {<main id="own">}
+            assert_contains [body_text [::lyn::testing::get $t /]] "New: "
+            assert_contains [body_text [::lyn::testing::get $t /blog/hello]] "Old: hello"
+            set missing [::lyn::testing::get $t /nothing]
+            assert_eq [dict get $missing status] 404
+            assert_contains [body_text $missing] "nothing here"
+            assert_eq [dict get [::lyn::testing::rpc $t twice [list [::lyn::json::jint 4]]] body] {{"ok":true,"result":8}}
+
+            # An error has the file's real name
+            ::lyn::app::hot $app
+            set ::lyn::app::log_errors 0
+            set json [::lyn::json::parse_plain [body_text [::lyn::testing::get $t /api/tea {Accept application/json}]]]
+            assert_eq $json [list error "no water" file $dir/ui/api/tea.ltcl line 2]
+
+            # A rename changes no address and leaves nothing of the old file. The page's watcher sees it, and each save
+            set print { set code [::lyn::json::jget_str [::lyn::dev::hmr_fingerprint [dict get [::lyn::app::get $app] hmr]] code] }
+            set before [eval $print]
+            assert_eq [eval $print] $before
+            put_file $dir ui/components/notes.ltcl.txt "still none"
+            assert_eq [eval $print] $before "not a source"
+            file rename $dir/ui/components/Old.lynt $dir/ui/components/Old.ltcl
+            set renamed [eval $print]
+            assert_true {$renamed ne $before}
+            assert_contains [body_text [::lyn::testing::get $t /blog/hi]] "Old: hi"
+            assert_eq [dict get [::lyn::component::get Old] sourceFile] $dir/ui/components/Old.ltcl
+            put_file $dir ui/components/Old.ltcl {proc Old {text} { return (<i>Older than that: {$text}</i>) }}
+            assert_true {[eval $print] ne $renamed} "a save is seen"
+            assert_contains [body_text [::lyn::testing::get $t /blog/hi]] "Older than that: hi"
+            file rename $dir/ui/pages/index.lynt $dir/ui/pages/index.ltcl
+            assert_contains [body_text [::lyn::testing::get $t /]] "New: "
+            file delete $dir/ui/api/tea.ltcl
+            assert_true {[dict exists $::lyn::places::bodies ::lynapp::tea]}
+            assert_eq [dict get [::lyn::testing::get $t /api/tea] status] 404
+            assert_true {![dict exists $::lyn::places::bodies ::lynapp::tea]}
+        } err opts]
+        set ::lyn::app::log_errors 1
+        file delete -force $dir
+        if {$rc} { return -options $opts $err }
+    }
+
+    test_case "Extensions: one component, page, layout or address in two files is an error that names both" {
+        foreach {files said} {
+            {ui/pages/about.lynt {proc About {} { return (<p>1</p>) }} ui/pages/about.ltcl {proc About {} { return (<p>2</p>) }}}
+                {ui/pages/about.lynt:1:1: About exists twice: it is also in ui/pages/about.ltcl:1. Names are found without their namespace, so they have to differ.}
+            {ui/pages/about.lynt {proc About {} { return (<p>1</p>) }} ui/pages/about.ltcl {proc Other {} { return (<p>2</p>) }}}
+                {ui/pages/about.lynt:1:1: The address /about already belongs to Other in ui/pages/about.ltcl}
+            {ui/pages/layout.lynt {proc Layout {children} { return (<p>{$children}</p>) }} ui/pages/layout.ltcl {proc Frame {children} { return (<b>{$children}</b>) }}}
+                {ui/pages/layout.lynt:1:1: One layout is enough for a folder, and Frame in ui/pages/layout.ltcl is it already}
+            {ui/pages/not_found.lynt {proc Gone {} { return (<p>1</p>) }} ui/pages/not_found.ltcl {proc Lost {} { return (<p>2</p>) }}}
+                {ui/pages/not_found.lynt:1:1: One page is enough for what isn't found, and Lost in ui/pages/not_found.ltcl is it already}
+        } {
+            clean_slate
+            set dir [make_project $files]
+            assert_eq [_found $dir] [list $said]
+            file delete -force $dir
+        }
+        clean_slate
+        set dir [make_project {ui/parts/a.ltcl "# @Route(\"/a\")\n# @Route(\"/a\")\nproc A {} { return (<p>1</p>) }"}]
+        assert_eq [_found $dir] {{ui/parts/a.ltcl:3:1: The address /a already belongs to A in ui/parts/a.ltcl}} "one page with an address twice"
+        file delete -force $dir
+        # Two layouts in two folders are fine
+        clean_slate
+        set dir [make_project {ui/pages/layout.lynt {proc Layout {children} { return (<p>{$children}</p>) }} ui/pages/shop/layout.ltcl {proc Frame {children} { return (<b>{$children}</b>) }}}]
+        assert_eq [_found $dir] {}
+        file delete -force $dir
+    }
+
+    test_case "Extensions: \"extension\" in lyn.json" {
+        foreach {text extension} {{{}} lynt {{"extension": "lynt"}} lynt {{"extension": "ltcl"}} ltcl {{"extension": null}} lynt} {
+            set cfg [_config $text]
+            assert_eq [list [dict get $cfg extension] [dict get $cfg problems]] [list $extension {}] $text
+        }
+        foreach wrong {{"tcl"} {".ltcl"} {"LTCL"} 7 true {["lynt"]} {""} {"../lynt"} {"ltcl "}} {
+            set cfg [_config "\{\n\"extension\": $wrong\}"]
+            assert_eq [list [dict get $cfg extension] [dict get $cfg problems]] [list lynt {extension 2 {"extension" must be "lynt" or "ltcl"}}] $wrong
+        }
+        # Studio and the Admin Console say it in their texts
+        clean_slate
+        assert_eq [dict get [::lyn::json::unwrap [::lyn::portinfo::framework]] fileExt] .lynt
+        lassign [make_app {ui/pages/index.lynt {proc Home {} { return (<p>x</p>) }}} {{"extension": "ltcl"}}] app t dir
+        ::lyn::app::enable_studio $app
+        ::lyn::app::enable_admin $app
+        foreach uri {/_lyn/studio/api/overview /_lyn/admin/api/schema} {
+            set body [body_text [::lyn::testing::get $t $uri {X-Lyn-Studio 1 X-Lyn-Admin 1}]]
+            assert_contains $body {"fileExt":".ltcl"} $uri
+        }
+        _studio_end $dir
+    }
+
+    test_case "Extensions: what the generators write, and never a second file beside the first" {
+        set home [make_temp_dir ext]
+        foreach {own other} {ltcl lynt lynt ltcl} {
+            set dir $home/$own
+            put_file $dir lyn.json "\{\"extension\": \"$own\"\}"
+            assert_eq [_lynt_ok make Badge $dir] "Created ui/components/Badge.$own"
+            assert_eq [_lynt_ok ui:add DataTable $dir] "Created ui/components/DataTable.$own"
+            foreach name {Pagination VirtualList} { _lynt_ok ui:add $name $dir }
+            assert_contains [_lynt_ok make:crud Gadget $dir --fields=name:string] "Created ui/pages/gadgets.$own"
+            assert_eq [_extensions $dir] .$own
+            # With the other extension in lyn.json, the files that are there are refused or replaced
+            put_file $dir lyn.json "\{\"extension\": \"$other\"\}"
+            set all [_files_of $dir]
+            assert_contains [_lynt_no make Badge $dir] "ui/components/Badge.$own exists already"
+            assert_contains [_lynt_no ui:add DataTable $dir] "ui/components/DataTable.$own exists already"
+            assert_contains [_lynt_no make:crud Gadget $dir --fields=name:string] "ui/pages/gadgets.$own exists already"
+            assert_eq [_lynt_ok make Badge $dir --force] "Created ui/components/Badge.$own"
+            assert_eq [_lynt_ok ui:add DataTable $dir --force] "Created ui/components/DataTable.$own"
+            assert_contains [_lynt_ok make:crud Gadget $dir --fields=name:string --force] "Created ui/pages/gadgets.$own"
+            assert_eq [_files_of $dir] $all "replaced, not a second file"
+            # Nor is it written beside a link that leads nowhere
+            exec ln -s $home/nowhere $dir/ui/components/Linked.$own
+            assert_contains [_lynt_no make Linked $dir] "is a symbolic link"
+            file delete $dir/ui/components/Linked.$own
+            # A bundle has no extension of its own
+            _lynt_ok ui:export ui/components/Badge.$own $dir --out=$home/$own.json
+            assert_contains [_lynt_no ui:install $home/$own.json $dir] "Badge.$own exists already"
+            file delete $dir/ui/components/Badge.$own
+            assert_eq [_lynt_ok ui:install $home/$own.json $dir] "Created ui/components/Badge.$other"
+            assert_contains [_lynt_ok check $dir] "OK: 5 source file(s)"
+            assert_true {[::lyn::uikit::is_installed [::lyn::project::new $dir] Badge] && [::lyn::uikit::is_installed [::lyn::project::new $dir] DataTable]}
+        }
+        file delete -force $home
+    }
+
+    test_case "Extensions: lynt new --ext" {
+        set home [make_temp_dir ext]
+        foreach wrong {tcl .ltcl ../x 1 LTCL} {
+            assert_eq [_lynt_no new $home/wrong --ext=$wrong] "Unknown extension '$wrong': Lyn's source files end in .lynt or .ltcl"
+            assert_true {![file exists $home/wrong]} "nothing is written"
+        }
+        assert_contains [_lynt_no new $home/wrong --ext] "--ext needs a value"
+        assert_contains [_lynt_no new $home/wrong --ext=] "Unknown extension ''"
+        assert_contains [_lynt_ok new $home/shop --ext=ltcl] "  ui/pages/index.ltcl\n"
+        assert_eq [_extensions $home/shop] .ltcl
+        assert_eq [dict get [::lyn::project::load_config $home/shop] extension] ltcl
+        assert_eq [_lynt_ok check $home/shop] "OK: 3 source file(s) checked with 0 errors."
+        assert_contains [_lynt_ok make Card $home/shop] Card.ltcl
+        _lynt_ok new $home/usual
+        assert_eq [_extensions $home/usual] .lynt
+        file delete -force $home
+    }
+
+    test_case "Extensions: from a repository, the project's own counts" {
+        clean_slate
+        ::lyn::registry::reset
+        ::lyn::outbound::mock [list apply {{method url headers body} {
+            if {[string match */commits/* $url]} { return [dict create status 200 body "\{\"sha\":\"[string repeat a 40]\"\}"] }
+            return [dict create status 200 body "proc Chip \{text\} \{ return (<i>\{\$text\}</i>) \}\n"]
+        }}]
+        set rc [catch {
+            foreach {own file} {ltcl components/Chip.lynt lynt components/Tags/Chip/component/Chip.ltcl} {
+                set dir [make_project {ui/pages/index.lynt {proc Home {} { return (<p>x</p>) }}} "\{\"extension\": \"$own\"\}"]
+                set proj [::lyn::project::new $dir]
+                assert_eq [dict get [::lyn::registry::install $proj $file someone/components main] path] $dir/ui/components/Chip.$own
+                assert_eq [::lyn::registry::verify $proj] {}
+                assert_eq [::lyn::registry::_name $file] Chip
+                foreach wrong {components/Chip.tcl components/../Chip.ltcl Chip.ltcl.tcl .ltcl} { assert_throws { ::lyn::registry::install $proj $wrong someone/components main } "can be installed" }
+                file delete -force $dir
+            }
+        } err opts]
+        ::lyn::outbound::mock ""
+        ::lyn::registry::reset
+        if {$rc} { return -options $opts $err }
+    }
+
+    test_case "Extensions: Studio exports both, and the language server checks both across each other" {
+        clean_slate
+        foreach {app t dir} [_studio_app {ui/pages/index.lynt {proc Home {} { return (<Tag />) }} ui/components/Tag.ltcl {proc Tag {} { return (<i>x</i>) }} ui/notes.txt x}] {}
+        set json {Content-Type application/json X-Lyn-Studio 1}
+        foreach {file status} {ui/components/Tag.ltcl 200 ui/pages/index.lynt 200 ui/notes.txt 404} {
+            set res [::lyn::testing::request $t POST /_lyn/studio/api/ui/export $json "\{\"file\": \"$file\"\}"]
+            assert_eq [dict get $res status] $status "$file: [body_text $res]"
+        }
+        _studio_end $dir
+
+        set dir [make_project {ui/pages/index.lynt {proc Home {} { return (<Tag />) }} ui/components/Tag.ltcl {proc Tag {} { return (<i>x</i>) }}}]
+        proc _opened {path text} {
+            set said [::lyn::lsp::handle_message [dict create method textDocument/didOpen params [dict create textDocument [dict create uri file://$path text $text]]]]
+            set out [list]
+            foreach d [dict get [::lyn::json::unwrap $said] params diagnostics] { lappend out [dict get $d message] }
+            ::lyn::lsp::handle_message {method textDocument/didClose}
+            return $out
+        }
+        assert_eq [_opened $dir/ui/pages/index.lynt {proc Home {} { return (<Tag />) }}] {}
+        assert_contains [_opened $dir/ui/pages/index.lynt {proc Home {} { return (<Tags />) }}] Tags
+        assert_contains [_opened $dir/ui/components/Tag.ltcl {proc Tag {} { return (<i>x</b>) }}] ui/components/Tag.ltcl:1:
+        # (a new one that isn't saved yet)
+        assert_contains [_opened $dir/ui/components/More.ltcl {proc More {} { return (<Nobody />) }}] Nobody
+        assert_contains [_opened $dir/ui/components/Tag.lynt {proc Tag {} { return (<i>x</i>) }}] "exists twice"
+        file delete -force $dir
     }
 }

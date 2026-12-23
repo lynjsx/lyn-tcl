@@ -143,7 +143,7 @@ namespace eval ::lyn::studio {
     proc _project {st} { return [dict get [_app $st] project] }
     proc _need_project {st} {
         set proj [_project $st]
-        if {$proj eq ""} { ::lyn::throw_http 404 "This app has no project of .lynt files" }
+        if {$proj eq ""} { ::lyn::throw_http 404 "This app has no project of source files (.lynt or .ltcl)" }
         return $proj
     }
     # Studio works on when a file has a mistake: Diagnostics shows it, and the rest is as it was before
@@ -203,7 +203,7 @@ namespace eval ::lyn::studio {
             recentRequests [::lyn::json::jint [llength $entries]] recentErrors [::lyn::json::jint $errors] \
             lastCompile [expr {$last eq "" ? [::lyn::json::jnull] : [::lyn::json::from_dict $last {durationMs compiledFiles totalFiles timestamp}]}] \
             refreshMs [::lyn::json::jint $::lyn::project::last_refresh_ms] env [::lyn::json::jarr $env] \
-            framework [::lyn::portinfo::framework] features [::lyn::portinfo::studio_features_json] text [::lyn::portinfo::text_json [::lyn::portinfo::studio_text]]]]
+            framework [::lyn::portinfo::framework $proj] features [::lyn::portinfo::studio_features_json] text [::lyn::portinfo::text_json [::lyn::portinfo::studio_text]]]]
     }
 
     # What guards a page, endpoint or function, as it is written above it: @Auth, @Can("x")…
@@ -795,7 +795,7 @@ namespace eval ::lyn::studio {
             set repo [_repo [_query $req repo]]
             set component [::lyn::registry::preview $file $repo [_branch [_query $req branch]]]
             set page [::lyn::registry::preview $demo $repo [dict get $component commit]]
-            ::lyn::demo::render [dict get $component source] [dict get $page source] "[file rootname [file tail $file]] Demo"
+            ::lyn::demo::render [dict get $component source] [dict get $page source] "[::lyn::sources::name $file] Demo"
         } html]} { return [::lyn::demo::answer 500 [::lyn::mask::message $html]] }
         return [::lyn::demo::answer 200 $html]
     }
@@ -842,10 +842,10 @@ namespace eval ::lyn::studio {
         set file [string trimleft [::lyn::util::trim [::lyn::body::text $b file]] /]
         set about [dict create]
         foreach k {name version author description} { dict set about $k [::lyn::util::trim [::lyn::body::text $b $k]] }
-        if {$file eq "" || ".." in [file split $file]} { ::lyn::throw_http 400 "Valid project .lynt file is required" }
+        if {$file eq "" || ".." in [file split $file]} { ::lyn::throw_http 400 "Valid project source file (.lynt or .ltcl) is required" }
         set proj [_need_project $st]
         set path [file normalize [file join [dict get $proj rootDir] $file]]
-        if {$path ni [::lyn::project::discover_source_files $proj]} { ::lyn::throw_http 404 "Only .lynt files inside configured project sources can be exported" }
+        if {$path ni [::lyn::project::discover_source_files $proj]} { ::lyn::throw_http 404 "Only source files (.lynt or .ltcl) inside configured project sources can be exported" }
         return [_ok bundle [::lyn::uikit::export $proj $path $about]]
     }
 

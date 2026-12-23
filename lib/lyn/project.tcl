@@ -40,6 +40,10 @@ namespace eval ::lyn::project {
                 if {$type eq "bool" && !$v} { return [list ""] }
                 if {$path} { return [list $v] }
             }
+            extension {
+                set what "\"[join $::lyn::sources::extensions {" or "}]\""
+                if {$type eq "string" && $v in $::lyn::sources::extensions} { return [list $v] }
+            }
             public - bootstrap {
                 set what [expr {$key eq "public" ? "a folder" : "the path of a Tcl file"}]
                 if {$path} { return [list $v] }
@@ -69,7 +73,7 @@ namespace eval ::lyn::project {
     # default is used; `notices`: one line for each old key or folder. Without its sources there is no app, and without its
     # bootstrap file it would run without its sign-in and access rules: those two are errors.
     proc load_config {rootDir} {
-        set cfg [dict create name "" sources [dict create ui app] pages ui/pages components ui/components public public cache .lyn-cache \
+        set cfg [dict create name "" sources [dict create ui app] pages ui/pages components ui/components extension [lindex $::lyn::sources::extensions 0] public public cache .lyn-cache \
             navigation spa bootstrap "" boot "" database database/app.sqlite migrations database/migrations port 8080 \
             given [list] problems [list] notices [list]]
         set cfgPath [file join $rootDir lyn.json]
@@ -180,7 +184,7 @@ namespace eval ::lyn::project {
     }
 
     # `seen`: the folders so far as they really are, for a link that leads back up
-    proc _scan_lynt {dir outVar {seen {}}} {
+    proc _scan_sources {dir outVar {seen {}}} {
         upvar 1 $outVar out
         if {![file isdirectory $dir]} { return }
         set real [file dirname [file normalize [file join $dir x]]]
@@ -190,8 +194,8 @@ namespace eval ::lyn::project {
             set tail [file tail $entry]
             if {[string index $tail 0] eq "."} { continue }
             if {[file isdirectory $entry]} {
-                _scan_lynt $entry out $seen
-            } elseif {[string match "*.lynt" $tail]} {
+                _scan_sources $entry out $seen
+            } elseif {[::lyn::sources::is $tail]} {
                 lappend out $entry
             }
         }
@@ -206,7 +210,7 @@ namespace eval ::lyn::project {
         if {[dict get $cfg pages] ne ""} { lappend dirs [dict get $cfg pages] }
         foreach relDir $dirs {
             set found [list]
-            _scan_lynt [file normalize [file join $root $relDir]] found
+            _scan_sources [file normalize [file join $root $relDir]] found
             foreach f $found {
                 if {![dict exists $seen $f]} { dict set seen $f 1; lappend files $f }
             }
@@ -214,7 +218,7 @@ namespace eval ::lyn::project {
         # A new file in an editor, or one that the generators are about to write
         variable unsaved
         dict for {f _} $unsaved {
-            if {[dict exists $seen $f] || ![string match *.lynt $f]} { continue }
+            if {[dict exists $seen $f] || ![::lyn::sources::is $f]} { continue }
             foreach relDir $dirs {
                 if {[string first [file normalize [file join $root $relDir]]/ $f] == 0 && ![dict exists $seen $f]} { dict set seen $f 1; lappend files $f }
             }
@@ -341,7 +345,7 @@ namespace eval ::lyn::project {
                 } elseif {[string trim $line] ne ""} {
                     if {[regexp {^\s*proc\s} $line]} {
                         foreach {at comment} $found {
-                            _add_error errors [dict create file $f line $at] "$comment does nothing in a .tcl file: move the proc to a .lynt file, or give `attributes` when you register it"
+                            _add_error errors [dict create file $f line $at] "$comment does nothing in a .tcl file: move the proc to a .[dict get $proj config extension] file, or give `attributes` when you register it"
                         }
                     }
                     set found [list]
@@ -353,11 +357,17 @@ namespace eval ::lyn::project {
     proc _check_layout {proj compiled errorsVar} {
         upvar 1 $errorsVar errors
         set seen [dict create]
+        set all [dict create]
+        set layouts [dict create]
         set missing ""
         foreach f $compiled {
             set pages 0
             foreach c [dict get $f components] {
                 foreach {kind pattern} [_page_role $proj [dict get $f file] $c] {}
+                # (one that exists twice is here two times, and the compiler has said so)
+                set own "[dict get $c name] in [short_path $proj [dict get $c file]]"
+                if {[dict exists $all $own]} { continue }
+                dict set all $own 1
                 set paths [list]
                 foreach r [dict get $c attrs routes] { if {![dict get $r isEndpoint]} { lappend paths [::lyn::routing::normalize_pattern [dict get $r path]] } }
                 # Guards are asked when a page is opened, not when a component is drawn inside one
@@ -376,13 +386,16 @@ namespace eval ::lyn::project {
                 }
                 foreach path $paths {
                     if {[dict exists $seen $path]} { _add_error errors $c "The address $path already belongs to [dict get $seen $path]" }
-                    dict set seen $path [dict get $c name]
+                    dict set seen $path $own
                 }
                 if {$kind eq "not_found"} {
                     if {$missing ne ""} { _add_error errors $c "One page is enough for what isn't found, and $missing is it already" }
-                    set missing [dict get $c name]
+                    set missing $own
                 }
                 if {$kind eq "layout"} {
+                    # (layout.lynt beside layout.ltcl)
+                    if {[dict exists $layouts $pattern]} { _add_error errors $c "One layout is enough for a folder, and [dict get $layouts $pattern] is it already" }
+                    dict set layouts $pattern $own
                     set has 0
                     foreach p [dict get $c params] { if {[dict get $p name] eq "children"} { set has 1 } }
                     if {!$has || (![dict get $c childrenPlain] && ![dict get $c childrenInside])} {

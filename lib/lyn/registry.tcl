@@ -4,7 +4,7 @@
 #                               demo/Demo.lynt           a page with it, whose component is called Demo
 #                               docs/README.md  faq/FAQ.md  preview/<image>
 #
-# registry.json at the top of the repository names them; without it, the folders do.
+# Files may end in .ltcl as well. registry.json at the top of the repository names them; without it, the folders do.
 #
 # A branch moves, so what was listed or read may not be what gets installed. Each call finds the commit first and reads all files
 # at that commit. lyn-ui.lock.json in the project records what was installed: repository, commit and the sha256 of each file.
@@ -41,8 +41,8 @@ namespace eval ::lyn::registry {
         foreach part [split $path /] { if {$part in {. .. ""}} { return 0 } }
         return [regexp -nocase $pattern $path]
     }
-    proc is_component {path} { return [_file $path {\.(?:lynt|lyn-ui\.json)$}] }
-    proc is_asset {path} { return [_file $path {\.(?:lynt|lyn-ui\.json|md)$}] }
+    proc is_component {path} { return [_file $path "\[^/\](?:$::lyn::sources::pattern|\\.lyn-ui\\.json)\$"] }
+    proc is_asset {path} { return [_file $path "\[^/\](?:$::lyn::sources::pattern|\\.lyn-ui\\.json|\\.md)\$"] }
     proc is_image {path} { return [_file $path {\.(?:png|jpe?g|webp|gif|avif)$}] }
 
     proc raw_url {repo commit file} {
@@ -136,7 +136,7 @@ namespace eval ::lyn::registry {
         return [::lyn::json::jobj $out]
     }
     proc _kind {file} { return [expr {[string match *.lyn-ui.json $file] ? "bundle" : "lyn"}] }
-    proc _name {file} { return [regsub -nocase {\.(?:lynt|lyn-ui\.json)$} [file tail $file] ""] }
+    proc _name {file} { return [regsub -nocase "(?:$::lyn::sources::pattern|\\.lyn-ui\\.json)\$" [file tail $file] ""] }
 
     # What registry.json says: {components: [{file name …}]}, or that list alone
     proc _from_registry {repo commit v} {
@@ -319,7 +319,7 @@ namespace eval ::lyn::registry {
     # A component into the project, from a branch or, with `commit`, from the commit that was looked at: {path commit sha256}
     proc install {proj file repo branch {force 0} {commit ""}} {
         set file [string trimleft $file /]
-        if {![is_component $file]} { _no "Only .lynt or .lyn-ui.json component files can be installed: '$file'" 422 }
+        if {![is_component $file]} { _no "Only .lynt, .ltcl or .lyn-ui.json component files can be installed: '$file'" 422 }
         if {$commit ne "" && ![is_commit $commit]} { _no "Not a commit: '$commit'" 422 }
         set got [preview $file $repo [if {$commit ne ""} {set commit} else {set branch}]]
         set lock [read_lock $proj]

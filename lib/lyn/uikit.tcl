@@ -80,7 +80,7 @@ namespace eval ::lyn::uikit {
     # Puts a component in the project's folder for components, in the namespace of that folder, if the project still compiles
     # with it. `requires`: the components it says it needs. Returns the path
     proc _put {proj name source force {requires {}}} {
-        set path [::lyn::project::path_of $proj components $name.lynt]
+        set path [::lyn::sources::target $proj components $name]
         set text [in_namespace $source [::lyn::project::namespace_of $proj [file dirname $path]]]
         # First what is certain, before the compiler takes its time
         if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (force overwrites it)" }
@@ -109,7 +109,7 @@ namespace eval ::lyn::uikit {
     }
 
     proc is_installed {proj name} {
-        return [expr {[regexp {^[A-Za-z0-9_]+$} $name] && [file isfile [::lyn::project::path_of $proj components $name.lynt]]}]
+        return [expr {[regexp {^[A-Za-z0-9_]+$} $name] && [file isfile [::lyn::sources::target $proj components $name]]}]
     }
 
     # A component of the kit, in the project. Returns its path
@@ -127,7 +127,7 @@ namespace eval ::lyn::uikit {
         return [string toupper $clean 0 0]
     }
 
-    # A .lynt file of the project as a bundle, a typed object. about: {name version author description}, each may be empty. The
+    # A source file of the project as a bundle, a typed object. about: {name version author description}, each may be empty. The
     # components of other files that it uses are in `requires`
     proc export {proj path {about {}}} {
         set source [::lyn::project::_read $path]
@@ -200,7 +200,7 @@ namespace eval ::lyn::uikit {
 
     proc make_component {proj name {force 0}} {
         _check_name $name
-        set path [::lyn::project::path_of $proj components $name.lynt]
+        set path [::lyn::sources::target $proj components $name]
         return [write_new $path [generate_component $name [::lyn::project::namespace_of $proj [file dirname $path]]] $force]
     }
 
@@ -355,7 +355,7 @@ namespace eval ::lyn::uikit {
         set file [snake $component]
         if {$file in {index layout not_found}} { append file _page; append component Page }
         dict set plan plural $component
-        set path [::lyn::project::path_of $proj pages $file.lynt]
+        set path [::lyn::sources::target $proj pages $file]
         if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (force, or --force, overwrites it)" }
         set text [generate_crud $plan [::lyn::project::namespace_of $proj [file dirname $path]] $virtual $auth]
         set problems [problems_with $proj $path $text]
@@ -369,7 +369,7 @@ namespace eval ::lyn::uikit {
             if {$migration ne ""} { file delete $migration }
             return -options $opts $why
         }
-        return [dict create path $path component $component table $table route [::lyn::routing::file_path_to_pattern $file.lynt] migration $migration]
+        return [dict create path $path component $component table $table route [::lyn::routing::file_path_to_pattern $file] migration $migration]
     }
 
     # A model in app/models, and with `migration` its table. Returns the files

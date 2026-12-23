@@ -16,6 +16,8 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 
 - **`lyn.json`:** a key with a wrong value is named, and its default is used. A wrong `sources` or `bootstrap` stops the app.
 - **Database:** without `DB_DSN` and `"database"`, an app uses `database/app.sqlite`, as before.
+- **A second extension**: files may end in `.ltcl` as well as `.lynt`. Nothing changes for an app that uses `.lynt`, except that a `.ltcl` file in
+  its source folders belongs to the app now. [File extensions](project-structure.md#file-extensions)
 - **`lynt new`** refuses every folder that has files in it, not only one with an app.
 - **`lynt make Price`** writes to `ui/components`, not to `ui`.
 - **Redirects**: characters that aren't ASCII leave as an address has them, `/café` as `/caf%C3%A9`. Before, those outside Latin-1 left as other

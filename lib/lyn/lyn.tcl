@@ -6,6 +6,7 @@ foreach _mod {
     json.tcl
     crypto.tcl
     env.tcl
+    sources.tcl
     http.tcl
     body.tcl
     visitor.tcl

@@ -5,7 +5,7 @@ components. Only a component that stands inside another one with state starts ag
 
 | Change | What happens |
 | --- | --- |
-| `.lynt` files | Compiled again, and open pages are updated in place |
+| `.lynt` and `.ltcl` files | Compiled again, and open pages are updated in place |
 | Stylesheets in `public/` | Only the stylesheets are loaded again |
 | `.tcl` files, `lyn.json`, `.env` | Start `lynt serve` again. Sign-ins are lost, because sessions are in its memory |
 

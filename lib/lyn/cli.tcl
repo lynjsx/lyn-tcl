@@ -2,10 +2,10 @@
 
 namespace eval ::lyn::cli {
     # Options with a value; the others are on or off
-    variable valued {host port format queue max-jobs fields name out version author description task result}
+    variable valued {host ext port format queue max-jobs fields name out version author description task result}
     # What each command takes: {command {most words} {options}}
     variable commands {
-        new {1 {name}} check {1 {format}} build {1 {format}} list {1 {json}} routes {1 {json}}
+        new {1 {name ext}} check {1 {format}} build {1 {format}} list {1 {json}} routes {1 {json}}
         serve {1 {host port admin no-hot}} dev {1 {host port admin no-hot}}
         migrate {1 {}} migrate:rollback {1 {}} migrate:status {1 {}}
         queue:work {1 {queue max-jobs}} queue:status {1 {}} queue:failed {1 {}} queue:retry {2 {}} schedule:list {1 {}} schedule:run {1 {task result}}
@@ -67,11 +67,11 @@ namespace eval ::lyn::cli {
 Usage: lynt <command> [arguments] [options]. The app is the folder you name, or this one.
 
 The app:
-  new <dir> [--name="My shop"]              A new app
+  new <dir> [--name="My shop" --ext=ltcl]   A new app. --ext: its files end in .lynt (the default) or .ltcl
   serve [dir] [--port=8080 --host=127.0.0.1 --admin --no-hot]
                                             Serve it (dev is the same). The port is "port" in lyn.json unless you give one;
                                             --admin turns the Admin Console on in production
-  check [dir] [--format=text|json|github]   Compile every .lynt file and say what is wrong (build is the same)
+  check [dir] [--format=text|json|github]   Compile every .lynt and .ltcl file and say what is wrong (build is the same)
   list [dir] [--json]                       Its pages, endpoints and server functions
 
 Database and background work:
@@ -91,7 +91,7 @@ Making files:
 UI kit:
   ui:list                                   The components of the kit
   ui:add <Name> [dir]                       Copy one into the project
-  ui:export <file.lynt> [dir] [--out=file --name --version --author --description]
+  ui:export <file> [dir] [--out=file --name --version --author --description]
                                             Pack a component to pass on, as a .lyn-ui.json bundle
   ui:install <file.lyn-ui.json> [dir]       Put such a bundle in the project
   ui:verify [dir]                           Whether what Studio installed from GitHub is still as it was
@@ -106,7 +106,7 @@ More:
 
     proc cmd_new {words options} {
         set dir [_name $words "new <dir>"]
-        set files [::lyn::scaffold::create $dir [_option $options name]]
+        set files [::lyn::scaffold::create $dir [_option $options name] [_option $options ext lynt]]
         say "Created a Lyn app in [file normalize $dir]"
         foreach f $files { say "  $f" }
         say "Start it with: lynt serve [expr {[string first " " $dir] >= 0 ? "\"$dir\"" : $dir}]"
@@ -125,7 +125,7 @@ More:
         } elseif {$format eq "github"} {
             foreach e $errors { say "::error file=[dict get $e file],line=[dict get $e line],col=[dict get $e column]::[dict get $e message]" }
         } elseif {![llength $errors]} {
-            say "OK: [llength [::lyn::project::discover_source_files $proj]] .lynt file(s) checked with 0 errors."
+            say "OK: [llength [::lyn::project::discover_source_files $proj]] source file(s) checked with 0 errors."
         } else {
             foreach e $errors { say [dict get $e message] }
         }
@@ -268,7 +268,7 @@ More:
             if {![llength $changed]} { say "Every installed component is as it was." }
             return [expr {[llength $changed] > 0}]
         }
-        set usage [dict get {ui:add "ui:add <Name> [dir]" ui:export "ui:export <file.lynt> [dir] [--out=file]" ui:install "ui:install <file.lyn-ui.json> [dir]"} $command]
+        set usage [dict get {ui:add "ui:add <Name> [dir]" ui:export "ui:export <file> [dir] [--out=file]" ui:install "ui:install <file.lyn-ui.json> [dir]"} $command]
         set what [_name $words $usage]
         set proj [::lyn::project::new [_dir $words 1]]
         set force [_option $options force 0]

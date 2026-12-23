@@ -124,7 +124,7 @@ namespace eval ::lyntest {
             clean_slate
             lassign [_doc_app @FILE@ [_doc_read @FILE@]] dir n files
             if {[dict size $files] == 0} { return }
-            assert_eq [string map [list $dir/ ""] [_doc_lynt_try check $dir]] "OK: $n .lynt file(s) checked with 0 errors."
+            assert_eq [string map [list $dir/ ""] [_doc_lynt_try check $dir]] "OK: $n source file(s) checked with 0 errors."
             if {[file isdirectory [file join $dir database migrations]]} { _doc_lynt migrate $dir }
             foreach path [dict keys $files] {
                 if {![string match tests/*.tcl $path]} { continue }

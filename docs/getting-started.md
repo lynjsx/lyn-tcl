@@ -170,9 +170,10 @@ It is the layout of every Lyn port. [Project structure](project-structure.md) sa
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `name` | none | The app's name, for the title of the [Admin Console](admin.md) |
-| `sources` | `{"ui": "app"}` | Folders with `.lynt` files, and the namespace that generated files get |
+| `sources` | `{"ui": "app"}` | Folders with `.lynt` and `.ltcl` files, and the namespace that generated files get |
 | `pages` | `ui/pages` | Folder whose files are pages; `false` for none |
 | `components` | `ui/components` | Folder for new components: `lynt make`, `lynt ui:add`, Studio |
+| `extension` | `lynt` | What new files end in: `lynt` or `ltcl`. [Both are read](project-structure.md#file-extensions) |
 | `public` | `public` | Folder with static files |
 | `cache` | `.lyn-cache` | Folder for what the tools keep |
 | `navigation` | `spa` | `spa`: links swap the page in place. `mpa`: they load pages normally. See [Navigation](pages.md#navigation) |
@@ -210,7 +211,7 @@ DB_DSN=sqlite:database/app.sqlite
 
 ```bash
 lynt check hello
-# OK: 3 .lynt file(s) checked with 0 errors.
+# OK: 3 source file(s) checked with 0 errors.
 ```
 
 `lynt check` finds mistakes in markup, unknown variables, commands, components and props, guards that guard nothing, and code the browser

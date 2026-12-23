@@ -28,7 +28,20 @@ my-app/
 lyn-tcl also writes `app/models/`, where `lynt make:model` puts models; the bootstrap reads every file in it.
 
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
-`.lynt` file under a source folder belongs to the project.
+`.lynt` and `.ltcl` file under a source folder belongs to the project.
+
+## File extensions
+
+A source file ends in `.lynt` or in `.ltcl`: `Card.lynt` and `Card.ltcl` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same (`ui/pages/about.ltcl` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lynt make`, `lynt make:crud`, `lynt ui:add`, Studio's
+UI kit). `lynt new my-app --ext=ltcl` starts an app with it. A component can't be in two files, so having both
+`Card.lynt` and `Card.ltcl` declare `Card` is an error that names both files; the generators replace or refuse the
+file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
 
 ## lyn.json
 
@@ -38,6 +51,7 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
     "sources": { "ui": "app" },
     "pages": "ui/pages",
     "components": "ui/components",
+    "extension": "lynt",
     "public": "public",
     "cache": ".lyn-cache",
     "navigation": "spa",
@@ -61,6 +75,7 @@ it would run without its sign-in and access rules. Keys Lyn doesn't know are ign
 | `sources` | The source folders and the namespace each one maps to. A list (`["src"]`) gives folders without a namespace of their own. The generators and `ui:add` use it: with `{"ui": "shop"}` a component in `ui/components` is written into `namespace eval shop::components` | `{"ui": "app"}` |
 | `pages` | The pages folder; `false` for none (`# @Route` endpoints still work) | `ui/pages` |
 | `components` | The components folder: where `lynt ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `extension` | What the generators name source files: `"lynt"` or `"ltcl"`. Files of both are always read | `"lynt"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | The cache of the project's tools, such as what the Online Explorer has read | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
@@ -96,7 +111,7 @@ What needs no app can stand outside the procedure. See [Getting Started](getting
 The standard folders are lowercase: `ui/pages`, `ui/components`. A port may keep another case only where its
 language has a hard rule that requires it.
 
-**lyn-tcl has no such rule.** Lyn reads `.lynt` files itself, and Tcl's namespaces are only names: they needn't
+**lyn-tcl has no such rule.** Lyn reads its source files itself, and Tcl's namespaces are only names: they needn't
 follow the folder. The generators write them in lowercase, `namespace eval app::pages` in `ui/pages` and
 `namespace eval app::components` in `ui/components`. Page files are lowercase, because their name is the address
 (`ui/pages/about.lynt` is `/about`); component files keep their component's name (`ui/components/Counter.lynt`).

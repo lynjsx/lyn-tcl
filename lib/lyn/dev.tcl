@@ -37,7 +37,7 @@ namespace eval ::lyn::dev {
         set publicDir [expr {[dict exists $hmr publicDir] ? [dict get $hmr publicDir] : ""}]
         set codeEntries [list]
         set cssEntries [list]
-        _scan_fingerprint $rootDir {lynt tcl js} codeEntries
+        _scan_fingerprint $rootDir [concat $::lyn::sources::extensions {tcl js}] codeEntries
         _scan_fingerprint $publicDir {css} cssEntries
         set codeHash [string range [::lyn::crypto::sha256_hex [join [lsort $codeEntries] "\n"]] 0 15]
         set cssHash [string range [::lyn::crypto::sha256_hex [join [lsort $cssEntries] "\n"]] 0 15]
