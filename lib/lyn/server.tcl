@@ -170,7 +170,7 @@ namespace eval ::lyn::server {
         variable conn_state
         if {![dict exists $conn_state $chan]} { return }
         fileevent $chan readable {}
-        _refuse $chan 408 "Request Timeout"
+        _write_and_close $chan [::lyn::http::response_text "Request Timeout" 408]
     }
 
     proc _set_timer {chan ms cmd} {

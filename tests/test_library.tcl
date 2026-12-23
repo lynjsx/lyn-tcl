@@ -1102,6 +1102,8 @@ proc inner {} { return secret }
             "Content-Length: many\r\n" 3000000 "400 Bad Request"] {
             assert_contains [_send_all $port "POST /x HTTP/1.1\r\n$head\r\n" $bytes] "HTTP/1.1 $want" $head
         }
+        # The answer doesn't wait for the body
+        assert_contains [_send_all $port "POST /x HTTP/1.1\r\n${form}Content-Length: 1048577\r\n\r\n" 0] "HTTP/1.1 413 Payload Too Large"
         # Not for ever: a while, and a number of bytes
         foreach {name few} {linger_ms 50 linger_bytes 100000} {
             set was [set ::lyn::server::$name]

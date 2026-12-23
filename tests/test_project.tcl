@@ -350,6 +350,12 @@ namespace eval ::lyntest {
         assert_eq [lsort $names] {Linked.lynt Part.lynt index.lynt} "each once, though a link leads back"
         set app [::lyn::app::new [dict create project $proj]]
         assert_contains [dict get [::lyn::testing::get [::lyn::testing::tester_new $app] /] body] "<p>shared</p>"
+        # One in the project that only another user may look into, as a database server makes them
+        file mkdir $home/app/data
+        file attributes $home/app/data -permissions 0000
+        set wrong [::lyn::project::check [::lyn::project::new $home/app]]
+        file attributes $home/app/data -permissions 0700
+        assert_eq $wrong ""
         file delete -force $home
     }
 

@@ -120,12 +120,7 @@ namespace eval ::lyn::db {
         dict for {name opened} $files {
             foreach {path was journal} $opened {}
             set now [_which $path]
-            if {$now eq $was} {
-                # (SQLite makes it with the first write)
-                if {[set new [_which $path-wal]] ne $journal} { dict set files $name [list $path $was $new] }
-                continue
-            }
-            if {![dict exists $connections $name] || [dict get $in_tx $name] > 0} { continue }
+            if {$now eq $was || ![dict exists $connections $name] || [dict get $in_tx $name] > 0} { continue }
             connect_later [dict get $conn_dsn $name] $name
             dict unset files $name
             # What the old file's journal still holds would be written into the new one. One that came with the new file stays

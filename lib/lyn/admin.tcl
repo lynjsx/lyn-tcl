@@ -438,7 +438,8 @@ namespace eval ::lyn::admin {
         ::lyn::session::forget _lyn_admin
         return ""
     }
-    proc _is_env {adm} { return [expr {[lindex [_signed_in $adm] 0] eq "env"}] }
+    # (while the accounts can't be read, somebody else's session isn't that of the settings)
+    proc _is_env {adm} { return [_or_down {expr {[lindex [_signed_in $adm] 0] eq "env"}} 0] }
 
     # Who is asking: the console's own sign-in, or else the app's; as the account is now, not as it was when it signed in
     proc _person {adm} {

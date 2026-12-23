@@ -70,11 +70,10 @@ namespace eval ::lyn::taskruns {
         }
         set until [expr {[clock milliseconds] + $wait_ms}]
         set code ""
+        # (its answer is looked at once more after the process has ended: it may have come just before)
         while {[set said [_said $result]] eq "" && $code eq "" && [clock milliseconds] < $until} {
             if {[gets $pipe line] >= 0} { set code $line } elseif {[eof $pipe]} { set code "?" } else { after 20 }
         }
-        # (it may have answered just before it ended)
-        if {$said eq ""} { set said [_said $result] }
         catch {close $pipe}
         file delete $result
         if {$said ne ""} { return [_answer {*}$said] }

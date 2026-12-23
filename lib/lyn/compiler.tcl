@@ -273,27 +273,26 @@ namespace eval ::lyn::compiler {
     proc _attribute_in {comment {above 0}} {
         variable comment_words
         if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*)(.*))$} $comment -> text word rest]} { return "" }
-        if {[string match {[A-Z]*} $word] || [_attribute_like $word 1] ne ""} { return $text }
+        if {[string match {[A-Z]*} $word]} { return $text }
         # @param, @return and the like belong to other tools; @types/node and @shop.example are names
         if {[string tolower $word] in $comment_words || [regexp {^[-./:]\w} $rest]} { return "" }
         if {$above && [regexp {^(?:\(|\s+\(\s*")} $rest]} { return $text }
         return [if {[_attribute_like $word] ne ""} {set text}]
     }
 
-    # The attribute that a word is meant to be: one in another case, or, unless `exact`, one with a letter or two wrong or with
-    # more around it (requireAuth, authenticated)
-    proc _attribute_like {word {exact 0}} {
+    # The attribute that a word is meant to be: one in another case, with a letter or two wrong, or with more around it
+    # (requireAuth, authenticated)
+    proc _attribute_like {word} {
         variable attribute_words
         set word [string tolower $word]
         set best ""; set least 3
         foreach a $attribute_words {
             set name [string tolower $a]
             if {$word eq $name} { return $a }
-            if {$exact} { continue }
             set far [_letters_apart $word $name]
             if {$far < $least && ($far == 1 || [string length $name] > 5)} { set best $a; set least $far }
         }
-        if {$exact || $best ne ""} { return $best }
+        if {$best ne ""} { return $best }
         # (`can` is in too many words)
         foreach a $attribute_words { if {$a ne "Can" && [string first [string tolower $a] $word] >= 0} { return $a } }
         return ""

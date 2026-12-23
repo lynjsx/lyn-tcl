@@ -218,7 +218,17 @@ namespace eval app::api {
         ::lyn::permissions::create_role Desk desk "" {desk.close}
         set all [::lyn::json::unwrap [typed_body [_admin [lindex [list $t [::lyn::app::enable_admin $app {guard ::lyntest::_guard_yes}]] 0] GET schema]]]
         assert_true {[dict get $all rbacSummary roles] > 0 && [dict get $all rbacSummary permissions] > 0} "with the database there are some"
+        ::lyn::app::enable_admin $app
+        ::lyn::db::execute {ALTER TABLE users ADD COLUMN password TEXT}
+        ::lyn::db::execute {UPDATE users SET password = ? WHERE id = 1} [list [::lyn::auth::hash pin-4711]]
+        assert_eq [dict get [_admin $t POST login {{"email":"ann@x.io","password":"pin-4711"}}] status] 200
         _damage $dir
+        # Who had signed in and comes in by a guard now: whether the ability is still theirs can't be said
+        ::lyn::app::enable_admin $app {guard ::lyntest::_guard_yes}
+        set res [_admin $t GET schema]
+        assert_eq [dict get $res status] 200
+        assert_contains [body_text $res] admin_rpc:admin_open
+        assert_not_contains [body_text $res] admin_rpc:admin_close
         foreach {how closes} {{guard ::lyntest::_guard_yes} 0 {requireLogin 0} 1 {authenticate ::lyntest::_knows} 0 password 1} {
             if {$how eq "password"} { ::lyn::env::set_var LYN_ADMIN_PASSWORD "a long password"; set how {} }
             ::lyn::app::enable_admin $app $how
@@ -243,6 +253,10 @@ namespace eval app::api {
             assert_not_contains [body_text $res] "not a database"
         }
         ::lyn::env::unset_var LYN_ADMIN_PASSWORD
+        # An app that always asks for a sign-in: no form for a password that nothing can check
+        ::lyn::app::enable_admin $app {requireLogin 1}
+        set who [::lyn::testing::tester_new $app]
+        assert_eq "[dict get [::lyn::testing::request $who GET /_lyn/admin {}] status] [dict get [_admin $who GET schema] status]" "403 503"
         # A guard that asks the database, one that is broken, and an ability of somebody whom the app itself knows
         ::lyn::auth::configure -sessionUserResolver ::lyntest::_resolver
         foreach {how api page reason} {
