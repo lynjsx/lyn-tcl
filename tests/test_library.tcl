@@ -292,6 +292,15 @@ namespace eval ::lyntest {
         assert_eq [_status {::lyn::db::qb_where $q "id; --" 1}] LYN_SQL_IDENT
         assert_eq [_status {::lyn::db::quote_any "a\0b"}] LYN_SQL_IDENT
         assert_eq [::lyn::db::quote_any {odd "name" [1]}] {"odd ""name"" [1]"}
+        # What a write would leave out is refused: with a limit left out it would change every row that matches
+        foreach part {limit offset} {
+            foreach {write rest} {qb_update {{name Same}} qb_delete {}} {
+                assert_eq [_status {::lyn::db::$write [::lyn::db::qb_$part [::lyn::db::qb_where $q id > 0] 1] {*}$rest}] LYN_SQL_PART
+                assert_throws {::lyn::db::$write [::lyn::db::qb_$part $q 0] {*}$rest} "$write can't follow qb_$part"
+                assert_eq "[::lyn::db::qb_count $q] [::lyn::db::qb_count [::lyn::db::qb_where $q name Same]]" "3 0" "$write after $part changed nothing"
+            }
+        }
+        assert_eq [::lyn::db::qb_update [::lyn::db::qb_order [::lyn::db::qb_where $q id > 1] id] {note new}] 2 "an order alone"
         assert_eq [::lyn::db::qb_delete [::lyn::db::qb_where $q id > 1]] 2
         assert_eq [::lyn::db::qb_count $q] 1
     }

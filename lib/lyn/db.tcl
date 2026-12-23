@@ -652,7 +652,16 @@ namespace eval ::lyn::db {
         return [insert_get_id "INSERT INTO $qt ([join $cols ,]) VALUES ([join $phs ,])" $bs [dict get $q conn]]
     }
 
+    # An UPDATE or DELETE has only the where conditions: a limit or offset left out without a word would change every matching row
+    proc _only_wheres {q name} {
+        foreach part {limit offset} {
+            if {[dict get $q $part] < 0} { continue }
+            return -code error -errorcode {LYN_SQL_PART} "$name can't follow qb_$part, which it would leave out: pick the rows first with qb_get, then $name each by its id"
+        }
+    }
+
     proc qb_update {q updDict} {
+        _only_wheres $q qb_update
         set qt [quote_ident [dict get $q table]]
         set sets [list]; set bs [list]
         dict for {k v} $updDict {
@@ -664,6 +673,7 @@ namespace eval ::lyn::db {
     }
 
     proc qb_delete {q} {
+        _only_wheres $q qb_delete
         set qt [quote_ident [dict get $q table]]
         return [execute "DELETE FROM $qt[_qb_where_sql $q]" [dict get $q bindings] [dict get $q conn]]
     }
