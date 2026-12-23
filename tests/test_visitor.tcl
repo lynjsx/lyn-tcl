@@ -26,6 +26,9 @@ namespace eval ::lyntest {
         "a quote left open in another part" {Host localhost Forwarded "for=127.0.0.1;by=\", for=203.0.113.9"}
         "Forwarded, text after the address" {Host localhost Forwarded "for=127.0.0.1 203.0.113.9"}
         "Forwarded, text after the quotes" {Host localhost Forwarded "for=\"127.0.0.1\"x"}
+        "Forwarded, a name with a space" {Host localhost Forwarded "for=127.0.0.1;x for=203.0.113.9"}
+        "Forwarded, something without a value" {Host localhost Forwarded "for=127.0.0.1;garbage"}
+        "Forwarded, a quote at its end" {Host localhost Forwarded "for=127.0.0.1;proto=http\""}
         "Forwarded, a second for= without a comma" {Host localhost Forwarded "for=127.0.0.1 for=203.0.113.9"}
         "more than an address" {Host localhost X-Forwarded-For "127.0.0.1:80 203.0.113.9"}
         "a port that isn't one" {Host localhost X-Forwarded-For 127.0.0.1:x}
@@ -420,6 +423,25 @@ namespace eval app::pages {
                 {"Host: localhost" "X-A" "X-Forwarded-For: 203.0.113.9"} {"Host : localhost"} {"Host: localhost" "X-Forwarded-For : 203.0.113.9"} {"Host: localhost" ": x"}
             } { assert_eq [lindex [_raw 127.0.0.1 $port [concat [list "GET /_lyn/studio/api/overview HTTP/1.1"] $lines]] 0] 400 $lines }
         } "" --host=0.0.0.0
+        file delete -force $dir
+    }
+
+    test_case "lynt serve --host: the name that you give is yours too, beside those in .env, for Studio and the console" {
+        clean_slate
+        set dir [make_project [list .env "LYN_STUDIO_HOSTS=shop.test\n" ui/pages/index.lynt [string map {* \x7b + \x7d} {
+proc Index *+ *
+    set names "[::lyn::env::get LYN_STUDIO_HOSTS none] and [::lyn::env::get LYN_ADMIN_HOSTS none]"
+    return (<p>*$names+</p>)
++
+}]]]
+        # (LOCALHOST: a name that every computer finds, and that isn't written as the one that is always let in)
+        with_server $dir {
+            set port [lindex [split $url :] end]
+            assert_contains [lindex [_raw 127.0.0.1 $port [list "GET / HTTP/1.1" "Host: LOCALHOST"]] 1] "<p>shop.test,LOCALHOST and LOCALHOST</p>"
+            foreach {host status} {LOCALHOST 200 shop.test 200 evil.test 403} {
+                assert_eq [lindex [_raw 127.0.0.1 $port [list "GET /_lyn/studio/api/overview HTTP/1.1" "Host: $host"]] 0] $status $host
+            }
+        } "" {--no-hot --host=LOCALHOST}
         file delete -force $dir
     }
 }

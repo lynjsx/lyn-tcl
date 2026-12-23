@@ -122,6 +122,140 @@ proc Home {} {
         foreach {code text} {202 Accepted 408 "Request Timeout" 409 Conflict 502 "Bad Gateway" 299 OK 499 Error} { assert_eq [::lyn::http::status_text $code] $text }
     }
 
+    variable server_app {
+        app/boot.tcl {
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::db::connect sqlite:$rootDir/app.sqlite
+        ::lyn::db::execute {CREATE TABLE IF NOT EXISTS seen (who TEXT)}
+        ::lyn::app::use $appId ::app::who
+    }
+    # Who asks is in a header, as from a proxy that signs people in
+    proc who {req next} {
+        set name [::lyn::http::header $req X-Name ""]
+        if {$name ne ""} { ::lyn::auth::set_propagated_user [dict create id 1 name $name] }
+        return [{*}$next $req]
+    }
+    proc me {} { set u [::lyn::auth::user]; return [expr {$u eq "" ? "nobody" : [dict get $u name]}] }
+}
+}
+        ui/pages/index.lynt {
+namespace eval app::pages {
+    proc Home {} {
+        set note [state "\n\nsecond"]
+        set yes [jbool 1]
+        set list [jarr [list [jint 1]]]
+        return (<form><textarea name="a" value={$note}></textarea><textarea name="b" value={$yes}></textarea><textarea name="c" value={"\r\n<b>"}></textarea><textarea name="d" value={"plain"}></textarea><textarea name="e" value={$list}></textarea></form>)
+    }
+}
+}
+        ui/api/all.lynt {
+namespace eval app::api {
+    # @Route("GET", "/go")
+    proc go {next:string {away:bool false}} { return [::lyn::http::response_redirect $next 302 $away] }
+    # @Route("GET", "/header")
+    proc header {} { return [::lyn::http::response 200 [list [list X-Name "na\u00efve \u65e5\u012f"]] fine] }
+    # @Route("GET", "/slow")
+    proc slow {} {
+        set before [::app::me]
+        ::lyn::db::transaction {
+            ::lyn::db::execute {INSERT INTO seen (who) VALUES (?)} [list $before]
+            after 700 {set ::app::done 1}
+            vwait ::app::done
+        }
+        return "$before, then [::app::me]"
+    }
+    # @Route("GET", "/fast")
+    proc fast {} { ::lyn::db::execute {INSERT INTO seen (who) VALUES (?)} [list [::app::me]]; return [::app::me] }
+    # @Route("GET", "/seen")
+    proc seen {} { return [::lyn::json::from_rows [::lyn::db::query {SELECT who FROM seen}]] }
+    # @Route("GET", "/breaks")
+    proc breaks {} { after 100 {set ::app::done 2}; vwait ::app::done; error "it broke" }
+}
+}
+    }
+    # Sends a request and leaves the connection open: its channel
+    proc _send_to {url path {name ""}} {
+        set c [socket 127.0.0.1 [lindex [split $url :] end]]
+        fconfigure $c -translation binary
+        puts -nonewline $c "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n[if {$name ne ""} {format %s "X-Name: $name\r\n"}]\r\n"
+        flush $c
+        return $c
+    }
+    proc _answer_of {chan} { set text [read $chan]; close $chan; return $text }
+    proc _body_of {answer} { return [string range $answer [expr {[string first "\r\n\r\n" $answer] + 4}] end] }
+
+    test_case "The server: a redirect goes where the app may send people, whatever is in the address, and a header ends where it ends" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            # \u012f and \u010a end in the bytes of a slash and of a line's end
+            foreach {next want} {
+                /%C4%AF/other.example /%C4%AF/other.example /%C4%8D%C4%8ASet-Cookie:a=b /%C4%8D%C4%8ASet-Cookie:a=b /caf%C3%A9?a=%C3%BC /caf%C3%A9?a=%C3%BC /%F0%9F%8D%B5 /%F0%9F%8D%B5 /plain?a=1%26b=2 /plain?a=1&b=2
+            } {
+                set answer [_answer_of [_send_to $url /go?next=$next]]
+                assert_contains $answer "HTTP/1.1 302" $next
+                assert_contains $answer "\r\nLocation: $want\r\n" $next
+                assert_not_contains $answer "\r\nSet-Cookie:a=b" $next
+            }
+            foreach next {//other.example https://other.example %20//other.example %09//other.example /%09/other.example /%0a/other.example %01//other.example %00//other.example /%5Cother.example %5C%5Cother.example /%0d%0aSet-Cookie:a=b %C2%85//other.example /%7F/x} {
+                set answer [_answer_of [_send_to $url /go?next=$next]]
+                assert_true {![regexp -nocase -line {^Location:} $answer]} "$next: [string range $answer 0 200]"
+                assert_not_contains $answer "\r\nSet-Cookie:a=b" $next
+            }
+            # Where the app says that it may go elsewhere: still in one line
+            assert_contains [_answer_of [_send_to $url /go?away=1&next=https://other.example/%C4%AF]] "\r\nLocation: https://other.example/%C4%AF\r\n"
+            assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} [_answer_of [_send_to $url /go?away=1&next=https://other.example/%0d%0aSet-Cookie:a=b]]]}
+            assert_contains [_answer_of [_send_to $url /header]] "X-Name: [::lyn::util::utf8 "na\u00efve \u65e5\u012f"]\r\n"
+
+            # What a browser reads in a <textarea>: the first line break isn't part of it, so there is one more
+            set html [_body_of [_answer_of [_send_to $url /]]]
+            foreach {name text} [list a "\n\n\nsecond" b 1 c "\n\r\n&lt;b&gt;" d plain e Array] {
+                assert_true {[regexp "<textarea\[^>\]* name=\"$name\"\[^>\]*>(\[^<\]*)</textarea>" $html -> got]} $name
+                assert_eq $got $text $name
+            }
+        }
+        file delete -force $dir
+    }
+
+    test_case "The server: a handler that waits keeps its user and its transaction, also when somebody else asks meanwhile" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            set one [_send_to $url /slow ann]
+            after 150
+            set two [_send_to $url /fast bob]
+            set three [_send_to $url /fast]
+            # One who doesn't wait for the answer, and one whose handler waits and fails
+            close [_send_to $url /slow eve]
+            set four [_send_to $url /breaks zoe]
+            set five [_send_to $url /fast cat]
+            assert_eq [_body_of [_answer_of $one]] {"ann, then ann"}
+            assert_eq [_body_of [_answer_of $two]] {"bob"}
+            assert_eq [_body_of [_answer_of $three]] {"nobody"}
+            assert_contains [_answer_of $four] "HTTP/1.1 500"
+            assert_eq [_body_of [_answer_of $five]] {"cat"}
+            assert_eq [_body_of [_answer_of [_send_to $url /seen]]] {[{"who":"ann"},{"who":"bob"},{"who":"nobody"},{"who":"eve"},{"who":"cat"}]}
+        }
+        file delete -force $dir
+    }
+
+    test_case "Coroutines: a handler may use one, and it sees the same user" {
+        if {[info commands ::coroutine] eq ""} { return }
+        lassign [_whoami_app] app t
+        ::lyn::rpc::register walk [dict create handler [list apply {{args req} {
+            coroutine ::steps apply {{} { yield [::lyn::auth::user]; yield [::lyn::auth::user] }}
+            set u [::steps]
+            rename ::steps ""
+            return [dict get $u name]
+        }}]]
+        ::lyn::testing::acting_as $t {id 7 name ann}
+        assert_eq [dict get [rpc_json [::lyn::testing::rpc $t walk]] result] ann
+        assert_eq [::lyn::auth::user] ""
+    }
+
     test_case "Layouts: those of a page's folder stand inside the ones above" {
         lassign [make_app {
             ui/pages/layout.lynt "proc Site {children} { Page::title Site\n return (<main>{\$children}</main>) }"

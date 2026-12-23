@@ -251,9 +251,9 @@ namespace eval ::lyntest {
             {INSERT INTO users (id, name, password) VALUES (1, ?, ?)} {1}
             {INSERT INTO users (id, password, name) VALUES (NULL, ?, ?)} {0}
             {insert into users(password,name) values (lower(?), 'a, b (?)'), ('x', ?)} {0}
-            {INSERT INTO users VALUES (1, ?, ?)} {1}
+            {INSERT INTO users VALUES (1, ?, ?)} {0 1}
             {REPLACE INTO main."users" ("id", [name], `password`) VALUES (coalesce(?, 1), 'x', trim(?, ' ')) ON CONFLICT DO UPDATE SET name = ?} {1}
-            {INSERT INTO nowhere VALUES (?, ?)} {}
+            {INSERT INTO nowhere VALUES (?, ?)} {0 1}
             {UPDATE users SET name = ?, password = ? WHERE id = ?} {1}
             {UPDATE users SET password = lower(trim(?)), name = ?} {0}
             {SELECT * FROM users WHERE password IN (?, ?) AND name LIKE ?} {0 1}
@@ -297,6 +297,50 @@ namespace eval ::lyntest {
         ::lyn::db::connect_later sqlite::memory:
         assert_eq [::lyn::db::query {SELECT name FROM sqlite_master}] {} "another database, opened at the first question"
         ::lyn::db::reset
+    }
+
+    test_case "Database: a rollback that fails doesn't hide why it was needed" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::db::execute {CREATE TABLE t (n UNIQUE)}
+        # (SQLite has already ended the transaction, and its savepoints: ROLLBACK is an error then)
+        assert_eq [catch {::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (1)}; ::lyn::db::execute ROLLBACK; error "the outer reason" "" {SHOP outer} }} said opts] 1
+        assert_eq [list $said [dict get $opts -errorcode]] {{the outer reason} {SHOP outer}}
+        assert_eq [catch {::lyn::db::transaction { ::lyn::db::transaction { ::lyn::db::execute ROLLBACK; error "the inner reason" "" {SHOP inner} } }} said opts] 1
+        assert_eq [list $said [dict get $opts -errorcode]] {{the inner reason} {SHOP inner}}
+        assert_eq [catch {::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (2)}; ::lyn::db::execute {INSERT OR ROLLBACK INTO t VALUES (2)} }} said] 1
+        assert_contains $said "UNIQUE"
+        # The next one works
+        ::lyn::db::transaction { ::lyn::db::execute {INSERT INTO t VALUES (3)} }
+        assert_eq [::lyn::db::query {SELECT n FROM t}] {{n 3}}
+        # One that is refused when it is written: nothing of it stays, no transaction stays open, and what waits for it isn't done
+        ::lyn::db::execute {CREATE TABLE parent (id INTEGER PRIMARY KEY)}
+        ::lyn::db::execute {CREATE TABLE child (parent_id INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)}
+        set ::lyntest::after [list]
+        assert_eq [catch {::lyn::db::transaction { ::lyn::db::execute {INSERT INTO child VALUES (7)}; ::lyn::db::after_commit {lappend ::lyntest::after done} }} said] 1
+        assert_contains $said "FOREIGN KEY"
+        assert_eq [list [::lyn::db::open_transactions] [::lyn::db::query {SELECT * FROM child}] $::lyntest::after] {{} {} {}}
+        ::lyn::db::transaction { ::lyn::db::execute {INSERT INTO child VALUES (7)}; ::lyn::db::execute {INSERT INTO parent VALUES (7)}; ::lyn::db::after_commit {lappend ::lyntest::after done} }
+        assert_eq [list [::lyn::db::query {SELECT parent_id FROM child}] $::lyntest::after] {{{parent_id 7}} done}
+        ::lyn::db::reset
+    }
+
+    test_case "Database: one that can't be made is an error at once, and no connection of the app" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_temp_dir nodb]
+        put_file $dir file "not a folder"
+        assert_eq [catch {::lyn::db::connect sqlite:$dir/file/app.sqlite reports} said] 1
+        assert_contains $said file
+        assert_eq [list [::lyn::db::connection_names] [::lyn::db::is_connected reports]] {{} 0}
+        # Named without opening it, each question says so, and it works as soon as the folder is there
+        ::lyn::db::connect_later sqlite:$dir/file/app.sqlite reports
+        assert_eq [catch {::lyn::db::query {SELECT 1 AS n} {} reports}] 1
+        file delete $dir/file
+        assert_eq [::lyn::db::query {SELECT 1 AS n} {} reports] {{n 1}}
+        ::lyn::db::reset
+        file delete -force $dir
     }
 
     test_case "Models: what a visitor may fill in, and nothing filled in at all" {

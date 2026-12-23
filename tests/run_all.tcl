@@ -207,6 +207,7 @@ proc Home {} {
 
 set _suites {
     test_security.tcl
+    test_secrets.tcl
     test_compiler_reactivity.tcl
     test_components.tcl
     test_language.tcl
@@ -215,9 +216,12 @@ set _suites {
     test_guards.tcl
     test_services.tcl
     test_studio.tcl
+    test_activity.tcl
+    test_connections.tcl
     test_admin.tcl
     test_visitor.tcl
     test_ui.tcl
+    test_pages.tcl
     test_project.tcl
     test_kit.tcl
     test_library.tcl

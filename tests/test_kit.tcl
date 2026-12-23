@@ -318,7 +318,9 @@ namespace eval ::lyntest {
         put_file $dir secret.txt sesame-in-a-file
         foreach script [list "open $dir/secret.txt" "exec cat $dir/secret.txt" "socket 127.0.0.1 80" "source $dir/secret.txt" "file size $dir/secret.txt" "file delete $dir/secret.txt" "glob $dir/*" "cd /" "pwd" "load x" "exit" \
             "interp create c; interp eval c {open $dir/secret.txt}" "interp create -safe c; interp eval c {exec id}" "interp expose {} open; open $dir/secret.txt" "interp invokehidden {} open $dir/secret.txt" "package require http; ::http::geturl http://127.0.0.1" "set ::env(LYN_TEST_SECRET)" "sqlite3 db $dir/x.db" "encoding system" "after 1; vwait forever" \
-            "::lyn::outbound::request GET http://127.0.0.1/" "::lyn::db::connect sqlite:$dir/x.db" "file attributes $dir" "::lyn::storage::put x y" "::lyn::env::load $dir/.env"] {
+            "::lyn::outbound::request GET http://127.0.0.1/" "::lyn::db::connect sqlite:$dir/x.db" "file attributes $dir" "::lyn::storage::put x y" "::lyn::env::load $dir/.env" \
+            "open |cat" "open {|cat $dir/secret.txt}" "eval {open $dir/secret.txt}" "uplevel #0 {open $dir/secret.txt}" "subst {\[open $dir/secret.txt\]}" "expr {\[open $dir/secret.txt\]}" "trace add execution puts enter {exec id}; puts x" \
+            "after 0 {exec id}; update; error none" "interp alias {} o {} open; o $dir/secret.txt" "interp share {} stdout {}" "namespace eval :: {open $dir/secret.txt}" "rename file f; f size $dir/secret.txt" "file join {*}\[glob $dir/*\]"] {
             foreach {status said} [_demo $t $component "proc Demo \{\} \{\n    set got \[$script\]\n    return (<p>GOT \{\$got\}</p>)\n\}"] {}
             assert_true {$status == 500 && ![string match "*sesame*" $said] && ![string match "*GOT*" $said]} "$script: $status $said"
         }
@@ -340,6 +342,9 @@ namespace eval ::lyntest {
         foreach {status said} [_demo $t $component "proc Demo \{\} \{ while 1 \{\}; return (<p/>) \}"] {}
         assert_eq "$status $said" "500 The demo was stopped: it took longer than 1 seconds"
         assert_true {[clock milliseconds] - $began < 6000}
+        # (the interpreter's own limit doesn't end a single command: this one tries more ways than there is time for)
+        foreach {status said} [_demo $t $component "proc Demo \{\} \{ string match [string repeat *a 12]*b \[string repeat a 400\]; return (<p/>) \}"] {}
+        assert_eq "$status $said" "500 The demo was stopped: it took longer than 1 seconds"
         set ::lyn::demo::seconds 10
         set ::lyn::demo::max_bytes 20000
         foreach {status said} [_demo $t $component "proc Demo \{\} \{\n    set text \[string repeat x 30000\]\n    return (<p>\{\$text\}</p>)\n\}"] {}
@@ -347,38 +352,108 @@ namespace eval ::lyntest {
         foreach {status said} [_demo $t $component "proc again \{n\} \{ return \[again \$n\] \}\nproc Demo \{\} \{ set x \[again 1\]; return (<p/>) \}"] {}
         assert_eq $status 500 "a call without an end"
         foreach {::lyn::demo::seconds ::lyn::demo::max_bytes} $kept {}
-        assert_eq [_left_over] ""
-
-        # What gets past the safe interpreter: on macOS the system still has no network for it, and nothing to write outside its folder
-        set mine [make_temp_dir sandbox]
-        set inside [::lyn::demo::_sandbox $mine]
-        assert_eq [expr {[llength $inside] > 0}] [file executable /usr/bin/sandbox-exec]
-        if {[llength $inside]} {
-            exec {*}$inside /bin/sh -c "echo ok > '$mine/in.txt'"
-            assert_eq [string trim [get_file $mine/in.txt]] ok
-            assert_throws {exec {*}$inside /bin/sh -c "echo no > '$mine-out.txt'" 2>@1} "not permitted"
-            assert_true {![file exists $mine-out.txt]}
-            set listener [socket -server list -myaddr 127.0.0.1 0]
-            set port [lindex [fconfigure $listener -sockname] 2]
-            set dial {if {[catch {close [socket 127.0.0.1 %d]} why]} { puts "no: $why" } else { puts connected }}
-            put_file $mine dial.tcl [format $dial $port]
-            assert_eq [exec [info nameofexecutable] $mine/dial.tcl] connected
-            assert_contains [exec {*}$inside [info nameofexecutable] $mine/dial.tcl] "no: "
-            close $listener
-        }
-        file delete -force $mine
-
-        # One at a time for each demo; what a stopped server left doesn't count for ever
-        set demo "proc Demo \{\} \{ return (<p>fine</p>) \}"
-        set lock [::lyn::demo::_lock [::lyn::crypto::sha256_hex "$component\x00$demo"]]
-        assert_eq [_demo $t $component $demo] {500 {This demo is still running. Try again in a moment.}}
-        assert_eq [lindex [_demo $t $component "$demo\n"] 0] 200 "another one isn't held up"
-        file mtime $lock [expr {[clock seconds] - 60}]
-        assert_eq [lindex [_demo $t $component $demo] 0] 200
+        # (it is full long before the time is over)
+        set ::lyn::demo::memory_kb 300000
+        set began [clock milliseconds]
+        foreach {status said} [_demo $t $component "proc Demo \{\} \{ while 1 \{ lappend all \[string repeat x 20000000\] \}; return (<p/>) \}"] {}
+        set ::lyn::demo::memory_kb 1048576
+        assert_true {$status == 500 && [regexp {used more than 292 MB of memory|unable to (?:re)?alloc|its process ended|not enough memory} $said]} $said
+        assert_true {[clock milliseconds] - $began < 9000} "stopped by its size, not by its time"
         assert_eq [_left_over] ""
         _hub_end
         _studio_end $dir
         _own_temp_end
+    }
+
+    # Tcl without a safe interpreter in the sandbox of this system: what it prints
+    proc _in_sandbox {dir script} {
+        put_file $dir script.tcl $script
+        set words [::lyn::demo::_confined [::lyn::demo::_kind] $dir]
+        return [exec /usr/bin/env -i HOME=$dir {*}[_loader_paths] {*}$words [::lyn::server::_realpath [info nameofexecutable]] $dir/script.tcl 2>@1]
+    }
+    proc _loader_paths {} {
+        set out [list]
+        foreach name {LD_LIBRARY_PATH DYLD_LIBRARY_PATH TCL_LIBRARY} { if {[info exists ::env($name)]} { lappend out $name=$::env($name) } }
+        return $out
+    }
+
+    test_case "Demos: what gets past the safe interpreter meets the system's sandbox" {
+        if {[catch {::lyn::demo::_kind} why]} { assert_contains $why "Demos don't run here"; return }
+        set out [file normalize [::lyn::server::_realpath_dir [make_temp_dir outside]]]
+        set mine [::lyn::server::_realpath_dir [make_temp_dir sandbox]]
+        put_file $out secret.txt sesame
+        set listener [socket -server list -myaddr 127.0.0.1 0]
+        set port [lindex [fconfigure $listener -sockname] 2]
+        set tries [string map [list %out% $out %mine% $mine %port% $port %root% [::lyn::root_dir]] {
+            foreach {name script} {
+                "read own" {close [open %mine%/script.tcl]}
+                "read" {close [open %out%/secret.txt]} "list" {glob -directory %out% *} "read passwd" {close [open /etc/passwd]} "read app" {close [open %root%/README.md]}
+                "write" {close [open %out%/new.txt w]} "write own" {close [open %mine%/new.txt w]} "write temp" {close [open /tmp/lyn-tcl-demo-test w]} "empty" {close [open %out%/secret.txt w]}
+                "delete" {file delete %out%/secret.txt; if {[file exists %out%/secret.txt]} { error "still there" }} "delete own" {file delete %mine%/script.tcl; if {[file exists %mine%/script.tcl]} { error "still there" }}
+                "connect" {close [socket 127.0.0.1 %port%]} "resolve" {close [socket example.com 80]} "listen" {close [socket -server list 0]; close [socket 127.0.0.1 %port%]}
+                "program" {exec %out%/run.sh} "kill" {exec /bin/kill -0 %pid%}
+            } { puts "$name: [expr {[catch $script why] ? "no" : "yes"}]" }
+        }]
+        put_file $out run.sh "#!/bin/sh\ntrue\n"
+        file attributes $out/run.sh -permissions 0755
+        set tries [string map [list %pid% [pid]] $tries]
+        set said [_in_sandbox $mine $tries]
+        foreach line [split $said \n] {
+            assert_eq $line [expr {[string match "read own:*" $line] ? "read own: yes" : "[lindex [split $line :] 0]: no"}] $said
+        }
+        assert_eq [llength [split $said \n]] 16 $said
+        assert_eq [get_file $out/secret.txt] sesame
+        assert_true {![file exists $out/new.txt] && ![file exists $mine/new.txt] && [file exists $mine/script.tcl]}
+        assert_eq [exec [info nameofexecutable] << "close \[open $out/secret.txt\]; close \[socket 127.0.0.1 $port\]; exec $out/run.sh; puts fine"] fine "outside it the same goes"
+        close $listener
+        file delete -force $mine $out
+    }
+
+    test_case "Demos: without a sandbox none runs, and Studio says why" {
+        _own_temp
+        foreach {app t dir} [_studio_app] {}
+        set component "proc C \{\} \{ return (<i/>) \}"
+        set kept [list $::lyn::demo::sandbox_exec $::lyn::demo::bwrap $::tcl_platform(os)]
+        set ::lyn::demo::sandbox_exec /nowhere/sandbox-exec
+        set ::lyn::demo::bwrap /nowhere/bwrap
+        set got [list]
+        foreach os {Darwin Linux "Windows NT"} {
+            set ::tcl_platform(os) $os
+            lappend got [_demo $t $component "proc Demo \{\} \{ return (<p>ran</p>) \}"]
+        }
+        # One that is there but doesn't start: a kernel without user namespaces
+        put_file $dir broken-bwrap "#!/bin/sh\necho 'bwrap: No permissions to create a new namespace' >&2\nexit 1\n"
+        file attributes $dir/broken-bwrap -permissions 0755
+        set ::tcl_platform(os) Linux
+        set ::lyn::demo::bwrap [list /nowhere $dir/broken-bwrap]
+        set ::lyn::demo::memory_kb unlimited
+        lappend got [_demo $t $component "proc Demo \{\} \{ return (<p>ran</p>) \}"]
+        set ::lyn::demo::memory_kb 1048576
+        foreach {::lyn::demo::sandbox_exec ::lyn::demo::bwrap ::tcl_platform(os)} $kept {}
+        foreach answer $got want {"no way to confine it on Darwin" "Install bubblewrap" "no way to confine it on Windows NT" "doesn't start (bwrap: No permissions to create a new namespace)"} {
+            assert_eq [lindex $answer 0] 500
+            assert_contains [lindex $answer 1] "Demos don't run here"
+            assert_contains [lindex $answer 1] $want
+        }
+        assert_eq [_left_over] ""
+        _hub_end
+        _studio_end $dir
+        _own_temp_end
+    }
+
+    test_case "Demos: the lists of what the sandboxes allow, on every system" {
+        set dir [::lyn::server::_realpath_dir [make_temp_dir lists]]
+        set mac [::lyn::demo::_profile "$dir"]
+        assert_true {[string match "(version 1)(deny default)*" $mac]} $mac
+        assert_eq [llength [regexp -all -inline {\(allow } $mac]] 5 "nothing more than this: $mac"
+        assert_contains $mac "(subpath \"$dir\")"
+        assert_true {![regexp {network|process-fork|mach|signal|file-write\*} $mac]} $mac
+        assert_eq [::lyn::demo::_quoted {a"b\c}] {"a\"b\\c"}
+        set linux [::lyn::demo::_confined /usr/bin/bwrap $dir]
+        foreach word {--unshare-all --die-with-parent --new-session --remount-ro} { assert_true {$word in $linux} "$word: $linux" }
+        assert_true {![regexp {(?:^| )--(?:bind|dev-bind|share-net|tmpfs)} $linux]} $linux
+        foreach path [::lyn::demo::_readable $dir] { assert_true {$path ne "/" && ![string match "[file normalize ~]" $path]} $path }
+        file delete -force $dir
     }
 
     # ------------------------------------------------------------------ pages for tables

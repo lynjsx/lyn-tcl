@@ -40,6 +40,8 @@ namespace eval ::lyntest {
         ::lyn::outbound::mock ::lyntest::_github
     }
 
+    proc _names {list} { set out [list]; foreach x $list { lappend out [dict get $x name] }; return $out }
+
     test_case "The document's notation is read strictly, and a wrong answer is noticed" {
         foreach {wrong why} {
             "\{a: string" "Expected ," "\{a string\}" "Expected :" "\{a: text\}" "Not a type: text" "\[string" "Expected \]" "\{a: string\} b" "Left over: b"
@@ -67,6 +69,11 @@ namespace eval ::lyntest {
     test_case "Studio: every action answers with the documented fields, names and types" {
         lassign [_studio_app {} 0] app t dir
         _use_github
+        ::lyn::db::connect sqlite:$dir/reports.sqlite reports
+        ::lyn::db::execute {CREATE TABLE sales (id INTEGER PRIMARY KEY)} {} reports
+        ::lyn::mailer::reset
+        ::lyn::schedule::reset
+        ::lyn::activity::start [dict get [dict get [::lyn::app::get $app] project] cacheDir]
         set shape::seen [dict create]
         set o [_studio $t overview]
         assert_eq "[dict get $o root] [dict get $o navigation] [dict get $o pagesCount] [dict get $o endpointsCount] [dict get $o dbConnected]" "$dir spa 2 1 1"
@@ -166,8 +173,22 @@ namespace eval ::lyntest {
         assert_eq "[dict get [lindex [dict get $d problems] 0] file]" ui/pages/wrong.lynt
         _studio $t graph
         assert_eq [dict get [_studio $t overview] pagesCount] 3 "a file with a mistake leaves the app as it was"
-        # What a page needs and nothing sent: a table that can't be read
-        assert_eq [shape::unseen [lsearch -all -inline -exact -not [dict keys $::lyn::studio::actions] ui/remote/demo]] [list {db/tables.tables[].error}] "documented fields that no answer had"
+        foreach {connection table} {reports sales "" users} { assert_true {$table in [_names [dict get [_studio $t db/tables?connection=$connection] tables]]} $table }
+        assert_eq [_studio $t db/connections] {default default connections {{name default driver sqlite} {name reports driver sqlite}}}
+        _studio $t live/send {{"channel":"teas","payload":"[1]"}}
+        _studio $t live
+        ::lyn::schedule::call brew "* * * * *" ::lyntest::_yes
+        _studio $t schedules/run {{"id":"0:brew"}}
+        ::lyn::schedule::run_now [lindex [::lyn::schedule::list_tasks] 0] [::lyn::activity::task_keys [::lyn::schedule::list_tasks]]
+        _studio $t schedules
+        ::lyn::mailer::send {from a@x.io to b@x.io subject Tea text "Hot, </b>"}
+        _studio $t mail/message?id=[dict get [lindex [dict get [_studio $t mail] messages] 0] id]
+        _studio $t mail/clear "{}"
+        # What nothing sent: a table that can't be read (the page needs it; tested below), what this mailer has no way to say, and what only
+        # other languages have
+        assert_eq [shape::unseen [lsearch -all -inline -exact -not [dict keys $::lyn::studio::actions] ui/remote/demo]] [list overview.phpVersion {routes.endpoints[].params[].nullable} \
+            {routes.endpoints[].params[].variadic} {routes.endpoints[].params[].byRef} {db/tables.tables[].error} migrations.runnable {mail/message.attachments[].name} \
+            {mail/message.attachments[].type} {mail/message.attachments[].bytes} {diagnostics.problems[].severity}] "documented fields that no answer had"
         _studio_end $dir
     }
 
@@ -175,6 +196,9 @@ namespace eval ::lyntest {
         set text [get_file [file join [::lyn::root_dir] docs studio-api.md]]
         set named [list]
         foreach {_ name guard} [regexp -all -inline -line {^\| `([a-z][a-z/-]*)` \| (read|mutation|studio call|frame) \|} $text] { lappend named $name [string map {mutation change "studio call" call} $guard] }
+        # Lyn Tcl has no workflows and no traces: what isn't in `features` has no actions either
+        assert_eq [lsearch -inline -regexp [concat $::lyn::portinfo::studio_features [dict keys $::lyn::studio::actions]] {workflow|trace}] ""
+        foreach name {workflows workflows/run traces traces/trace traces/clear} { assert_true {$name in $named} $name; set named [dict remove $named $name] }
         set have [list]
         dict for {name what} $::lyn::studio::actions { lappend have $name [lindex $what 0] }
         foreach list {named have} { set pairs [list]; foreach {a b} [set $list] { lappend pairs "$a $b" }; set $list [lsort $pairs] }
@@ -183,7 +207,7 @@ namespace eval ::lyntest {
             foreach f $list { assert_true {[regexp "\[ `\]$f\[ `.\n\]" $text]} "$what: $f" }
         }
         foreach key [concat [dict keys [::lyn::portinfo::studio_text]] [dict keys [::lyn::portinfo::admin_text]]] { assert_contains $text "| `$key` |" }
-        assert_eq "[llength $::lyn::portinfo::studio_features] [dict size [::lyn::portinfo::studio_text]] [dict size [::lyn::portinfo::admin_text]]" "24 11 9"
+        assert_eq "[llength $::lyn::portinfo::studio_features] [dict size [::lyn::portinfo::studio_text]] [dict size [::lyn::portinfo::admin_text]]" "29 16 9"
     }
 
     test_case "Studio: an app without a database, a queue, a cache, .env or pages" {
@@ -195,7 +219,7 @@ namespace eval ::lyntest {
         set t [::lyn::testing::tester_new $app]
         set o [_studio $t overview]
         assert_eq "[dict get $o dbConnected] [dict get $o dbDriver] [dict get $o tablesCount] [dict get $o pagesCount] [dict get $o filesCount] [dict get $o env]" "0  0 0 0 "
-        foreach action {routes graph services middlewares impersonation db/tables migrations queue cache profiler ui/catalog diagnostics} { _studio $t $action }
+        foreach action {routes graph services middlewares impersonation db/connections db/tables migrations queue live schedules mail cache profiler ui/catalog diagnostics} { _studio $t $action }
         foreach {action body} {
             db/rows?table=x "" db/query {{"sql":"SELECT 1"}} migrations/run "{}" migrations/rollback "{}" queue/work "{}" queue/retry {{"all":true}} queue/forget {{"all":true}}
         } { assert_contains [_studio_no $t 400 $action $body] "not connected" }
@@ -204,7 +228,8 @@ namespace eval ::lyntest {
         # An app of routes alone, without a project
         set app [::lyn::app::new [dict create studioEnabled 1]]
         set t [::lyn::testing::tester_new $app]
-        foreach action {overview routes middlewares diagnostics migrations} { _studio $t $action }
+        foreach action {overview routes middlewares diagnostics migrations live schedules mail} { _studio $t $action }
+        _studio $t mail/clear "{}"
         foreach {action body} {graph "" ui/catalog "" ui/add {{"name":"Card"}}} { assert_contains [_studio_no $t 404 $action $body] "no project" }
     }
 
@@ -379,9 +404,11 @@ namespace eval ::lyntest {
         assert_true {![string match *hunter2* $q]} "a password in a payload"
         set ids [list]
         foreach f [dict get $q failed] { lappend ids [dict get $f id] }
-        foreach wrong {{"abc"} {"7x"} {" 1"} {"1 OR 1=1"} -1 {"01"} 1e1} { assert_eq [lindex [_studio_send $t queue/retry "{\"id\":$wrong}"] 0] 422 $wrong }
-        foreach missing {999 {"999"} {"999999999999999999"}} { assert_contains [_studio_no $t 404 queue/retry "{\"id\":$missing}"] "no failed job" }
-        foreach nothing {0 {""} null {"0"}} { _studio_no $t 400 queue/forget "{\"id\":$nothing}" }
+        foreach wrong {1.5 1e1 true {[7]} {{"id":7}}} { assert_eq [lindex [_studio_send $t queue/retry "{\"id\":$wrong}"] 0] 422 $wrong }
+        # An id is a text or a whole number, and one that isn't there isn't there, whatever it looks like
+        foreach missing {{"abc"} {"7x"} {" 1"} {"1 OR 1=1"} -1 {"01"} {"0x1"} {"1e0"} {"true"}} { assert_contains [_studio_no $t 404 queue/retry "{\"id\":$missing}"] "no failed job" }
+        foreach missing {0 {"0"} 999 {"999"} {"999999999999999999"}} { assert_contains [_studio_no $t 404 queue/retry "{\"id\":$missing}"] "no failed job" }
+        foreach nothing {{""} null} { _studio_no $t 400 queue/forget "{\"id\":$nothing}" }
         set one [lindex $ids 0]
         assert_eq [dict get [_studio $t queue/retry "{\"id\":\"$one\"}"] retried] 1
         _studio_no $t 404 queue/retry "{\"id\":$one}"
@@ -412,6 +439,11 @@ namespace eval ::lyntest {
         assert_eq "[dict get $s currentUser name] [dict get $s isImpersonating] [dict get $s impersonatorId]" "Bob 0 "
         ::lyn::db::execute {UPDATE users SET name = ?} [list "Bj\u00f6rn \"</script>\" \u540d"]
         assert_eq [dict get [lindex [dict get [_studio $t impersonation] accounts] 0] name] "Bj\u00f6rn \"</script>\" \u540d"
+        # The app's own list, and what it says when it has none
+        ::lyn::auth::configure -accountsLoader {apply {{limit} { return {{id 9 name Mia password hidden}} }}}
+        assert_eq [dict get [_studio $t impersonation] accounts] {{id 9 name Mia}}
+        ::lyn::auth::configure -accountsLoader {apply {{limit} { ::lyn::page::not_found "This shop has no accounts yet" }}}
+        assert_eq [_studio_no $t 404 impersonation] "This shop has no accounts yet"
         _studio_end $dir
     }
 

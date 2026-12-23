@@ -164,7 +164,24 @@ namespace eval ::cover {
 
     # Every process writes what it ran at once, once: one that is stopped has written it already
     # (on one line, in front of a file's first: the lines keep their numbers)
-    variable counter {if {[info commands ::cover_hit] eq ""} {set ::cover_file [open [file join %DIR% [pid]-[clock clicks]] w]; fconfigure $::cover_file -buffering line; proc ::cover_hit {n} {if {![info exists ::cover_seen($n)]} {set ::cover_seen($n) 1; catch {puts $::cover_file $n}}}}}
+    variable counter {if {[info commands ::cover_hit] eq ""} {catch {set ::cover_file [open [file join %DIR% [pid]-[clock clicks]] w]; fconfigure $::cover_file -buffering line}; proc ::cover_hit {n} {if {![info exists ::cover_seen($n)]} {set ::cover_seen($n) 1; catch {puts $::cover_file $n}}}}}
+
+    # A demo of Studio may write no file. It says at the end of its answer what it ran, and the server takes that off again:
+    # so the demo is confined here as it always is
+    variable said_by_a_demo {
+catch {
+    set ran [array names ::cover_seen]
+    catch {lappend ran {*}[interp eval $box {array names ::cover_seen}]}
+    puts -nonewline stdout "\x00ran $ran"
+}
+}
+    variable taken_off {proc ::cover_take {out} {if {![regexp -indices {\x00ran ([0-9 ]*)$} $out all ran]} {return $out}; foreach n [string range $out {*}$ran] {::cover_hit $n}; string range $out 0 [expr {[lindex $all 0] - 1}]}}
+
+    # Replaces what is in the text once. (A tool that finds nothing to replace would measure something else, and not say so)
+    proc replace {text old new} {
+        if {[llength [split [string map [list $old \x00] $text] \x00]] != 2} { error "coverage.tcl looks for this in the library, once: $old" }
+        return [string map [list $old $new] $text]
+    }
 
     # Lines that were added or changed since a commit: {file {line …} …}
     proc changed {root commit} {
@@ -204,8 +221,9 @@ namespace eval ::cover {
             if {$rel eq "lib/lyn/lyn.tcl"} { continue }
             write_file $f "[string map [list %DIR% [list $hits]] $counter]; [instrument [read_file $f] $rel]"
         }
-        # A demo in macOS's sandbox may write what it ran, too
-        write_file $copy/lib/lyn/demo.tcl [string map [list {(literal \"/dev/null\")} "(literal \\\"/dev/null\\\") (subpath \\\"[file normalize $hits]\\\")"] [read_file $copy/lib/lyn/demo.tcl]]
+        variable said_by_a_demo; variable taken_off
+        write_file $copy/lib/lyn/demo_child.tcl "[read_file $copy/lib/lyn/demo_child.tcl]$said_by_a_demo"
+        write_file $copy/lib/lyn/demo.tcl "$taken_off; [replace [read_file $copy/lib/lyn/demo.tcl] {[encoding convertfrom utf-8 $out]} {[encoding convertfrom utf-8 [::cover_take $out]]}]"
         # The counters need no line of their own, so error messages keep the right line; a script's first line is a comment
         set lynt [read_file $copy/bin/lynt]
         write_file $copy/bin/lynt "#!/usr/bin/env tclsh\n$lynt"
@@ -217,6 +235,7 @@ namespace eval ::cover {
             set suites [concat {*}[list $suites]]
         }
         # The suites in some processes side by side, the next one as soon as a process is done
+        set ::env(LYN_COVERAGE) 1   ;# (for tests that measure how long something takes)
         set ::cover::waiting $suites
         set ::cover::running 0
         set ::cover::bad 0

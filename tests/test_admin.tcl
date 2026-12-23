@@ -50,6 +50,7 @@ namespace eval app::notes {
             407 { return [::lyn::http::response_text "plain words"] }
             408 { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Not now"]] 409] }
             409 { return [::lyn::http::response_text "gone" 410] }
+            410 { ::lyn::page::not_found "Nobody has it" }
         }
         return [::lyn::json::obj id [::lyn::json::jint $id] full [::lyn::json::jbool $full]]
     }
@@ -179,7 +180,7 @@ namespace eval app::pages {
         _admin $t "rbac/inspect?userId=2&check=desk.close"
         _admin $t rbac/permissions {{"key":"desk.burn"}} DELETE
         foreach action {rbac/roles rbac/groups} { _admin $t $action {{"id":99}} DELETE }
-        assert_eq [shape::unseen {schema rbac rbac/roles rbac/groups rbac/inspect rbac/permissions}] "" "fields that no answer had"
+        assert_eq [shape::unseen {schema rbac rbac/roles rbac/groups rbac/inspect rbac/permissions}] {schema.phpVersion {schema.items[].params[].phpType}} "fields that no answer had (these are lyn-php's own)"
         _studio_end $dir
     }
 
@@ -335,6 +336,7 @@ namespace eval app::pages {
         # Its own refusals
         assert_eq [_refused $t admin_rpc:refuses] {409 {That one is taken}}
         assert_eq [_refused $t "endpoint:GET:/api/notes/{id}" {{"id":404}}] {404 {No such note}}
+        assert_eq [_refused $t "endpoint:GET:/api/notes/{id}" {{"id":410}}] {404 {Nobody has it}}
         set id "endpoint:GET:/api/notes/{id}"
         assert_eq [_refused $t $id {{"id":405}}] {500 {secret path /etc/y}}
         foreach {status answer} [_invoke $t $id {{"id":406}}] break
@@ -847,7 +849,7 @@ namespace eval app::pages {
             rbac/permissions {{"key":"a.b","label":7}}
         } { _admin_no $t 422 $action $body }
         _admin_no $t 422 rbac/permissions [_json_body key [_js [string repeat a 200]]]
-        _admin_no $t 422 rbac/roles {{"id":"x"}} DELETE
+        assert_eq [dict get [_admin $t rbac/roles {{"id":"x"}} DELETE] deleted] 0 "an id that nobody has"
         set r [_admin $t rbac]
         assert_eq "[dict get $r roles] [dict get $r groups]" " " "none of them made anything"
         _studio_end $dir
