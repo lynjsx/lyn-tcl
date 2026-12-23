@@ -286,7 +286,8 @@ namespace eval ::lyn::server {
         foreach pair [dict get $res headers] {
             set k [lindex $pair 0]; set v [lindex $pair 1]
             if {[string tolower $k] eq "content-length"} { set hasLen 1 }
-            append resp "${k}: ${v}\r\n"
+            # As bytes: a channel would write only the last byte of \u012f, which is a slash, and of \u010a, which ends the line
+            append resp "[::lyn::util::utf8 "$k: $v"]\r\n"
         }
         if {!$hasLen} {
             append resp "Content-Length: [string length $bodyBytes]\r\n"
