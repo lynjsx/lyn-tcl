@@ -18,16 +18,16 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Database:** without `DB_DSN` and `"database"`, an app uses `database/app.sqlite`, as before.
 - **`lynt new`** refuses every folder that has files in it, not only one with an app.
 - **`lynt make Price`** writes to `ui/components`, not to `ui`.
-- **Redirects** are written as bytes: `/café` leaves as `/caf%C3%A9`. Before, characters outside Latin-1 left as other ones, and an address
-  that a visitor had chosen could so lead to another site or add a header. An address with a control character, or a space in front, is refused.
-  Other header values are UTF-8 now.
+- **Redirects**: characters that aren't ASCII leave as an address has them, `/café` as `/caf%C3%A9`. Before, those outside Latin-1 left as other
+  ones. An address with a control character is refused, also one of another site that you allow. Other header values are UTF-8 now.
 - **Requests are answered one after another**, also when a handler waits with `vwait`. Before, a second request ran in the middle of the first,
   which then went on without its user and with the other's transaction. A handler that asks its own server something and waits for the answer
   waits for ever: call the command instead, or give the wait a limit.
-- **`<textarea value={$text}>`** has its text in the page that the server sends. What a visitor typed in a field before the page's JavaScript
-  ran [stays](components.md#state).
+- **Form fields**: a `<textarea value={$text}>` in a condition or a list keeps its text when the page's JavaScript starts; it was emptied
+  before. What a visitor typed in a field before that [stays too](components.md#state).
 - **Mail**: jobs of `::lyn::mailer::queue` are sent by `lynt queue:work` as well. Before, another process than the server didn't know them.
-- **Schedules**: a task that still runs isn't started a second time.
+- **Schedules**: a database transaction that a task leaves open is undone before the next task runs. A task that ends with `return` counts as
+  run, no longer as failed.
 - **Roles and groups**: `::lyn::permissions` refuses the id of a role or group that doesn't exist.
 - **Numbers that are text** stay as they are: a text such as `007` or `1e5` in a cache, an attribute or an id was changed to a number before.
 
@@ -55,7 +55,6 @@ It has new pages, the same as in every Lyn port. What your app declares with `# 
 - As in 0.2.1, it refuses what came through a tunnel or a proxy that says so. Did you ever open the development server through a tunnel? Then
   [read what can't be told apart](studio.md#who-gets-in).
 - The value of a secret in `.env` comes only when you ask for it.
-- The ids of jobs and components that don't exist answer 404.
 - **Activity** is new. For it, Lyn keeps the last mails and the last run of each task for a day while you develop, in `.lyn-cache/studio`:
   [what, and when not](studio.md#activity).
 - Demos of the Online Explorer run only [where the system confines them](studio.md#the-ui-kit-and-the-online-explorer). On Linux that

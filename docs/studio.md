@@ -22,7 +22,7 @@
   the whole value, and only of what `.env` set.
 - **Sign in as** is an account of your users table, and **Stop** brings your own session back. When a `-sessionUserResolver` doesn't follow
   the session, Studio says so instead.
-- **Secrets in messages**: errors that Studio and the Admin Console show come without the passwords of addresses (`redis://:•••@cache`) and
+- **Secrets in messages**: errors that Studio and the Admin Console show come without the passwords of addresses (`redis://••••••••@cache`) and
   without the values of secret settings. The profiler hides values that a statement stores in, or compares with, a column such as `password` or
   `api_token`. What it can't read with certainty it hides whole.
 
@@ -84,7 +84,7 @@ the notes and a demo before you add one.
   carry. **Send** publishes one, as `::lyn::live::publish` does. Pages ask for news and keep no connection, so nobody can say how many listen.
 - **Schedules**: the tasks of `::lyn::schedule::call` with their next time, how the last run went, and why one never runs. **Run now** runs
   one, due or not, in a process of its own (`lynt schedule:run`): nobody is signed in there, and a task that calls `exit` doesn't stop the
-  server. One that runs already isn't started again. Studio waits 3 seconds, and all other visitors with it; a longer task goes on, and the page
+  server. A second click while it runs is refused. Studio waits 3 seconds, and all other visitors with it; a longer task goes on, and the page
   says so. A task that your `boot.tcl` registers only in the server can't be run. `lynt serve` runs no due tasks by itself.
 - **Sent Mail**: what [`::lyn::mailer`](mail.md) sent, also from `lynt queue:work`: sent, failed with the reason, or logged. Links in a mail
   can't be clicked there; copy them.

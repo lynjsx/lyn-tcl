@@ -20,6 +20,7 @@ namespace eval ::lyn::demo {
     variable memory_kb 1048576
     variable environment {LANG LC_ALL TZ TCL_LIBRARY LD_LIBRARY_PATH DYLD_LIBRARY_PATH}
     variable sandbox_exec /usr/bin/sandbox-exec
+    variable taskpolicy /usr/sbin/taskpolicy
     variable bwrap {/usr/bin/bwrap /bin/bwrap /usr/local/bin/bwrap}   ;# never one from the folder the server was started in
 
     # Whatever a demo answers belongs to no site, also when its address is opened on its own
@@ -79,18 +80,27 @@ namespace eval ::lyn::demo {
     # The words that start a command in the sandbox
     proc _confined {kind dir} {
         variable sandbox_exec
-        if {$kind eq "macos"} { return [list $sandbox_exec -p [_profile $dir]] }
+        if {$kind eq "macos"} { return [concat [list $sandbox_exec -p [_profile $dir]] [_memory_limit]] }
         set words [list $kind --unshare-all --die-with-parent --new-session --cap-drop ALL --ro-bind /usr /usr]
         foreach path {/lib /lib64 /bin /etc/ld.so.cache} { lappend words --ro-bind-try $path $path }
         foreach path [_readable $dir] { if {![string match /usr/* $path]} { lappend words --ro-bind $path $path } }
         return [concat $words [list --proc /proc --dev /dev --remount-ro /dev --remount-ro / --chdir $dir]]
     }
 
+    # With these words macOS ends a process that takes too much memory. They come last, as the limit is for one program only.
+    # An older macOS doesn't know them: there _run looks at the process, and sees less of it when memory is short
+    proc _memory_limit {} {
+        variable taskpolicy; variable memory_kb
+        set words [list $taskpolicy -m [expr {$memory_kb / 1024}]]
+        return [if {![catch {exec {*}$words /usr/bin/true 2>/dev/null}]} {set words}]
+    }
+
     # What macOS allows it: a list, so that whatever isn't on it is refused
     proc _profile {dir} {
+        variable taskpolicy
         set read [list {(literal "/")} {(literal "/dev/null")} {(literal "/dev/urandom")}]
         foreach path [concat {/usr/lib /usr/share/zoneinfo /private/var/db/timezone /System/Library} [_readable $dir]] { lappend read "(subpath [_quoted $path])" }
-        set exe [list [_quoted [_realpath [info nameofexecutable]]] [_quoted [info nameofexecutable]]]
+        set exe [list [_quoted $taskpolicy] [_quoted [_realpath [info nameofexecutable]]] [_quoted [info nameofexecutable]]]
         return "(version 1)(deny default)(allow process-exec (literal [join [lsort -unique $exe] ") (literal "]))(allow file-read-metadata)(allow sysctl-read)(allow file-read* [join $read])(allow file-write-data (literal \"/dev/null\"))"
     }
     proc _quoted {path} { return "\"[string map {\\ \\\\ \" \\\"} $path]\"" }
@@ -100,7 +110,7 @@ namespace eval ::lyn::demo {
         variable seconds; variable max_bytes; variable memory_kb; variable environment
         set env [list HOME=$dir TMPDIR=$dir PATH=/usr/bin:/bin]
         foreach name $environment { if {[info exists ::env($name)]} { lappend env $name=$::env($name) } }
-        # The shell sets the limits, and becomes the process. (macOS has none on memory: _over looks at it instead)
+        # The shell sets the limits, and becomes the process. (On macOS its limit on memory does nothing: see _memory_limit)
         set limits "ulimit -c 0 && ulimit -f 0 && ulimit -t [expr {$seconds + 2}] && [expr {$kind eq "macos" ? "" : "ulimit -v $memory_kb && "}]cd \"\$0\" && exec \"\$@\""
         set command [concat [list /usr/bin/env -i] $env [_confined $kind $dir] \
             [list [_realpath [info nameofexecutable]] [file join [_realpath_dir [::lyn::root_dir]] lib lyn demo_child.tcl] $dir $seconds $max_bytes]]
@@ -116,19 +126,19 @@ namespace eval ::lyn::demo {
             } elseif {[string length $out] > $max_bytes + 100} { set over "printed more than $max_bytes bytes"
             } elseif {$kind eq "macos" && $now - $looked >= 50} {
                 set looked $now
-                if {[_memory_kb $pid] > $memory_kb} { set over "used more than [expr {$memory_kb / 1024}] MB of memory" }
+                if {[_memory_kb $pid] > $memory_kb} { set over [_too_large] }
             }
             if {[fblocked $pipe] && $over eq ""} { after 5 }
         }
         if {$over ne ""} { catch {exec /bin/sh -c {kill -9 "$0"} $pid 2>@1} }
         fconfigure $pipe -blocking 1
-        catch {close $pipe}
+        if {[catch {close $pipe} _ ended] && $over eq "" && $kind eq "macos" && [lindex [dict get $ended -errorcode] 2] eq "SIGKILL"} { set over [_too_large] }
         if {$over ne ""} { error "The demo was stopped: it $over" }
         set text [encoding convertfrom utf-8 $out]
         if {[string match "lyn-demo ok\n*" $text]} { return [string range $text 12 end] }
         regsub {^lyn-demo no\n} $text "" why
-        set why [string trim [string map [list $dir/ ""] [string range $why 0 4000]]]
-        if {[regexp {^(?:bwrap|sandbox-exec): } $why]} {
+        set why [string trim [string range $why 0 4000]]
+        if {[regexp {^(?:\S*/)?(?:bwrap|sandbox-exec|taskpolicy): } $why]} {
             error "Demos don't run here: the program that confines them doesn't start ([lindex [split $why \n] 0]). On Linux it needs user namespaces, which some systems allow only to programs with a profile of their own."
         }
         if {[string match "it took longer than *" $why]} { error "The demo was stopped: $why" }
@@ -136,5 +146,6 @@ namespace eval ::lyn::demo {
     }
     proc _realpath_dir {dir} { return [::lyn::server::_realpath_dir $dir] }
 
+    proc _too_large {} { variable memory_kb; return "used more than [expr {$memory_kb / 1024}] MB of memory" }
     proc _memory_kb {pid} { return [expr {[catch {exec /bin/ps -o rss= -p $pid 2>/dev/null} n] || [scan $n %d n] != 1 ? 0 : $n}] }
 }

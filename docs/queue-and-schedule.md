@@ -102,7 +102,7 @@ times are UTC. A time that can't be read stops the app at the start. `schedule:r
 every minute; what was missed isn't made up for.
 
 - Names such as `MON` aren't read. A time that never comes, such as 31 February, has no next run.
-- A task that fails is named on the error output, and the others of that minute still run; `schedule:run` then ends with 1. A database
-  transaction that a task leaves open is undone.
-- A task that still runs isn't started a second time. When its process ends, however it ends, the next one may start.
+- `schedule:run` prints which tasks ran and which failed, with the reason. One that fails doesn't stop the others of that minute, and a
+  database transaction that it leaves open is undone.
+- A task that still runs when it is due again starts a second time. Write one that takes longer than its interval so that this does no harm.
 - [Lyn Studio](studio.md#activity) → **Activity → Schedules** lists the tasks with their last run, and **Run now** runs one, due or not.

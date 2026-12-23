@@ -169,6 +169,9 @@ The console's page for signing in takes ten tries a minute from an address (a `/
 account from addresses that haven't signed in to it before. An account that is deleted, or gets another role or password, is out at its next
 request.
 
+While the database can't be read, nobody gets in, also not you at this computer: the console answers 500 and says why. Who was signed in still is
+when it works again.
+
 ### An account from the environment
 
 For the console alone, also for an app without users:

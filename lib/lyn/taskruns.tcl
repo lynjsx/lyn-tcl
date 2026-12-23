@@ -122,7 +122,7 @@ namespace eval ::lyn::taskruns {
         } else {
             set tasks [::lyn::schedule::list_tasks]
             set ran [::lyn::schedule::run_now [lindex $tasks $at] [lindex [::lyn::activity::task_keys $tasks] $at]]
-            set said [list [dict get $ran status] [dict get $ran durationMs] [if {[dict get $ran status] eq "failed"} {::lyn::activity::reason [dict get $ran error]}]]
+            set said [list [dict get $ran status] [dict get $ran durationMs] [if {[dict get $ran status] eq "failed"} {::lyn::mask::message [dict get $ran error]}]]
         }
         # (before the answer: who has it can click again)
         ::lyn::filelock::free $lock

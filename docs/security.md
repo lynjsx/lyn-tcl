@@ -115,6 +115,8 @@ namespace eval shop {
 ```
 
 Redirects aren't followed. `::lyn::outbound::request $method $url $headers $body $timeout 1` lets a call into your own network.
+`::lyn::outbound::validate_url $url` makes no request and only looks at how the address is written: a name that belongs to a server inside your
+network passes it.
 
 ## Secrets
 

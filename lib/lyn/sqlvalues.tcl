@@ -146,9 +146,12 @@ namespace eval ::lyn::sqlvalues {
                     continue
                 }
                 "\[" {
-                    if {[regexp {\A\[[^]?:',]{1,250}\]} [string range $sql $at [expr {$at + 260}]] name]} {
-                        _add_token quoted [string range $name 1 end-1]
-                        incr at [string length $name]
+                    # [a name] of SQL Server, not ARRAY[?, 'x'] nor a part of one, x[1:2]
+                    set name [string range $sql [expr {$at + 1}] [expr {$at + 251}]]
+                    set end [string first "\]" $name]
+                    if {$end > 0 && ![regexp {[?:',]} [set name [string range $name 0 [expr {$end - 1}]]]]} {
+                        _add_token quoted $name
+                        incr at [expr {$end + 2}]
                         continue
                     }
                 }

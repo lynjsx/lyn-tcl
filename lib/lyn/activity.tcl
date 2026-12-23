@@ -53,7 +53,7 @@ namespace eval ::lyn::activity {
 
     # What a server with Studio does when it starts
     proc start {cacheDir} {
-        if {[::lyn::env::is_production] || [is_test_run]} { return }
+        if {[is_test_run]} { return }
         keep $cacheDir
         set dir [dir_of $cacheDir]
         renew $dir
@@ -228,15 +228,9 @@ namespace eval ::lyn::activity {
     }
 
     # The end of a run as it is kept: {at status durationMs error}
-    proc _run {at status durationMs error} { return [list $at $status $durationMs [if {$status eq "failed"} {reason $error}]] }
+    proc _run {at status durationMs error} { return [list $at $status $durationMs [if {$status eq "failed"} {::lyn::mask::message $error}]] }
     proc _at {run} { return [_number [string range [lindex $run 0] 0 15]] }
     proc _number {digits} { scan $digits %lld n; return $n }
-
-    # Why a task failed: its message without secrets, or that it has none
-    proc reason {error} {
-        set shown [::lyn::mask::message $error]
-        return [if {[string trim $shown] ne ""} {set shown} else {format %s "The task failed"}]
-    }
 
     # key of a task -> {running last}; last: {startedAt status durationMs error}, or {}
     proc runs {dir} {
