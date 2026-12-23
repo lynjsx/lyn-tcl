@@ -5,7 +5,7 @@
 'use strict';
 const http = require('node:http');
 const assert = require('node:assert/strict');
-const { open } = require('./shared-dom.js');  // lyn-php's tests/js/dom.js
+const { open } = require('./pages/dom.js');
 
 const base = process.argv[2];
 let cookie = '';
