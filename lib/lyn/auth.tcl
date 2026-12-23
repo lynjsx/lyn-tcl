@@ -314,7 +314,8 @@ namespace eval ::lyn::auth {
     variable accounts_loader ""
     variable session_user_resolver ""
     variable propagated_user ""
-    variable revocations [dict create]
+    variable revocations [dict create]     ;# what was revoked, where there is no file for it
+    variable revocation_file ""
     variable active_jti ""
     variable active_exp 0
     variable dummy_hash ""
@@ -346,6 +347,7 @@ namespace eval ::lyn::auth {
         variable session_user_resolver ""
         variable propagated_user ""
         variable revocations [dict create]
+        variable revocation_file ""
         variable active_jti ""
         variable active_exp 0
     }
@@ -353,6 +355,7 @@ namespace eval ::lyn::auth {
     proc configure {args} {
         variable table_name; variable password_col; variable identifier_col; variable login_redirect
         variable secret; variable user_loader; variable accounts_loader; variable session_user_resolver
+        variable revocation_file
         foreach {k v} $args {
             switch -- $k {
                 -table { set table_name $v }
@@ -363,6 +366,7 @@ namespace eval ::lyn::auth {
                 -userLoader { set user_loader $v }
                 -accountsLoader { set accounts_loader $v }
                 -sessionUserResolver { set session_user_resolver $v }
+                -revocationFile { set revocation_file $v }
                 default { return -code error "Unknown auth option '$k'" }
             }
         }
@@ -433,11 +437,12 @@ namespace eval ::lyn::auth {
 
     proc logout {{req ""}} {
         variable active_jti; variable active_exp; variable propagated_user
-        if {$active_jti ne ""} {
-            revoke_token $active_jti [expr {$active_exp > 0 ? $active_exp + 30 : [clock seconds] + 3600}]
-        }
+        set jti $active_jti
+        set until [expr {$active_exp > 0 ? $active_exp + 30 : [clock seconds] + 3600}]
         set active_jti ""; set active_exp 0; set propagated_user ""
         ::lyn::session::invalidate $req
+        # (last: a token that can't be revoked is an error, and the session has ended all the same)
+        if {$jti ne ""} { revoke_token $jti $until }
     }
 
     proc set_propagated_user {u} {
@@ -658,7 +663,6 @@ namespace eval ::lyn::auth {
     }
 
     proc verify_token {token {expectedType "access"} {checkRevoked 1} {secretOverride ""}} {
-        variable revocations
         set sec [_resolve_secret $secretOverride]
         set parts [split $token "."]
         if {[llength $parts] != 3} { ::lyn::throw_http 401 "Malformed token" }
@@ -681,12 +685,14 @@ namespace eval ::lyn::auth {
         }
         if {$checkRevoked} {
             set jti [if {[dict exists $claims jti]} {dict get $claims jti}]
-            if {$jti ne "" && [dict exists $revocations "jti:$jti"] && [dict get $revocations "jti:$jti"] >= $now} {
+            set until [if {$jti ne ""} {_revoked "jti:$jti"}]
+            if {$until ne "" && $until >= $now} {
                 ::lyn::throw_http 401 "Token has been revoked (H-17)"
             }
             set sub [if {[dict exists $claims sub]} {dict get $claims sub}]
             set iat [expr {[dict exists $claims iat] ? [dict get $claims iat] : 0}]
-            if {$sub ne "" && [dict exists $revocations "user:$sub"] && $iat <= [dict get $revocations "user:$sub"]} {
+            set until [if {$sub ne ""} {_revoked "user:$sub"}]
+            if {$until ne "" && $iat <= $until} {
                 ::lyn::throw_http 401 "User tokens have been revoked (H-17)"
             }
         }
@@ -694,19 +700,91 @@ namespace eval ::lyn::auth {
     }
 
     proc revoke_token {jti {until ""}} {
-        variable revocations
-        set now [clock seconds]
-        if {$until eq ""} { set until [expr {$now + 86400}] }
-        # An entry is only needed until its token expires
-        dict for {k t} $revocations {
-            if {[string match "jti:*" $k] && $t < $now} { dict unset revocations $k }
-        }
-        dict set revocations "jti:$jti" $until
+        if {$until eq ""} { set until [expr {[clock seconds] + 86400}] }
+        _revoke "jti:$jti" $until
     }
 
-    proc revoke_user_tokens {userId} {
+    proc revoke_user_tokens {userId} { _revoke "user:$userId" [clock seconds] }
+
+    # The file with what was revoked: -revocationFile, or one beside the default database's. Other processes of the app and
+    # its next start read it too. It isn't in the database itself, where a transaction that the app rolls back would take a
+    # sign-out back with it. "" for an app without either, whose tokens are revoked in this process only.
+    proc _revocation_file {} {
+        variable revocation_file
+        if {$revocation_file ne ""} { return $revocation_file }
+        set dsn [::lyn::db::dsn]
+        if {$dsn eq ""} { return "" }
+        set path [::lyn::db::path_of $dsn]
+        return [if {$path ne ":memory:"} {set beside "$path-revoked"}]
+    }
+
+    # The SQLite command for the file, which whoever asks for it closes again
+    proc _open_revocations {path} {
+        # (one that is empty was cut off: a new one is there with its table or not at all)
+        if {[file size $path] == 0} { error "it is empty" }
+        sqlite3 ::lyn::auth::_revocation_list [::lyn::db::_native_path $path] -create false
+        _revocation_list timeout 5000
+        return ::lyn::auth::_revocation_list
+    }
+
+    # Until when what $name says is revoked, or for a user's tokens when they were; "" when nothing was. Where the file is
+    # there and can't be read, every token is refused: one of those in it could be good again otherwise.
+    proc _revoked {name} {
         variable revocations
-        dict set revocations "user:$userId" [clock seconds]
+        set path [_revocation_file]
+        if {$path eq ""} { return [if {[dict exists $revocations $name]} {dict get $revocations $name}] }
+        # (only a clear "no such file" says that there is none)
+        if {[catch {file lstat $path there} why opts] && [lrange [dict get $opts -errorcode] 0 1] eq {POSIX ENOENT}} { return "" }
+        set bad [catch {[_open_revocations $path] onecolumn {SELECT until FROM revoked WHERE name = $name}} until]
+        catch {_revocation_list close}
+        if {$bad} {
+            catch {puts stderr "[::lyn::util::datetime_iso] Tokens are refused, because $path says which were revoked and can't be read: $until"}
+            ::lyn::throw_http 401 "Token can't be checked (H-17)"
+        }
+        return $until
+    }
+
+    # An error when it couldn't be written down. A list that can't be read stays as it is.
+    proc _revoke {name until} {
+        variable revocations
+        set now [clock seconds]
+        set path [_revocation_file]
+        if {$path eq ""} {
+            # An entry is only needed until its token expires
+            dict for {k t} $revocations {
+                if {[string match "jti:*" $k] && $t < $now} { dict unset revocations $k }
+            }
+            dict set revocations $name $until
+            return
+        }
+        set bad [catch {
+            if {[catch {file lstat $path there}]} { _make_revocations $path }
+            set list [_open_revocations $path]
+            $list eval {BEGIN IMMEDIATE}
+            $list eval {DELETE FROM revoked WHERE name LIKE 'jti:%' AND until < $now}
+            $list eval {INSERT OR REPLACE INTO revoked (name, until) VALUES ($name, $until)}
+            $list eval {COMMIT}
+        } why]
+        catch {_revocation_list close}
+        if {$bad} { error "The token wasn't revoked, because $path can't be written: $why" }
+        return
+    }
+
+    # An empty list, unless another process made one meanwhile
+    proc _make_revocations {path} {
+        file mkdir [file dirname $path]
+        set new "$path.[::lyn::crypto::random_hex 8]"
+        close [open $new {WRONLY CREAT EXCL} 0600]
+        catch {
+            sqlite3 ::lyn::auth::_revocation_list [::lyn::db::_native_path $new]
+            _revocation_list eval {CREATE TABLE revoked (name TEXT PRIMARY KEY, until INTEGER NOT NULL)}
+            _revocation_list close
+            # (a link is refused when the name is taken; a file system without links gets the file itself)
+            if {[catch {file link -hard $path $new}] && ![file exists $path]} { file rename $new $path }
+        } why opts
+        catch {_revocation_list close}
+        file delete $new
+        return -options $opts $why
     }
 }
 

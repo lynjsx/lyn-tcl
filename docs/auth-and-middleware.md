@@ -270,7 +270,11 @@ too.
 
 - For one purpose: `::lyn::auth::issue_token $claims 900 reset`, read with `::lyn::auth::verify_token $token reset`, which is an error when
   the token isn't good.
-- `::lyn::auth::revoke_token $jti` ends one, `::lyn::auth::revoke_user_tokens $id` all of a user.
+- `::lyn::auth::revoke_token $jti` ends one, `::lyn::auth::revoke_user_tokens $id` all of a user. Which ones is in a file beside the
+  database's (`database/app.sqlite-revoked`), so it goes for every process of the app and after a restart. An app without a database names
+  a file with `::lyn::auth::configure -revocationFile storage/revoked.sqlite`; without either, the server's memory has them until it stops.
+  - Where the file is there and can't be read, every token is refused and the server's log says why. Delete the file to begin a new
+    list: the tokens in it that haven't expired are good again then, unless `APP_KEY` changes too.
 
 ## OAuth
 
