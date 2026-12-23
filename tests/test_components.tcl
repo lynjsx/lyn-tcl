@@ -264,13 +264,23 @@ proc P {} {
         set lines [split [string trim [read $fh]] \n]
         close $fh
         set cases [list]
+        set tea [::lyn::util::text "\xf0\x9f\x8d\xb5"]
+        set named 0
         foreach line $lines {
             set tcl [regexp {^tcl (.*)$} $line -> command]
             set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n"
             if {$tcl} { append source " set b \[state true\]\n set list {a a,b}\n set shown \[$command\]\n" }
+            set start $source
             append source " return (<p>\{[if {$tcl} {format %s {$shown}} else {set line}]\}</p>)\n\}"
             set html [shown $source]
-            if {$tcl && ![regexp {^j(?:str|int|double|bool) } $command]} {
+            # true, null and the like show nothing: then their names are compared, or a wrong one would look like a right one
+            if {!$tcl && [regexp {^(?:<div[^>]*>)?(?:<!--.*?-->)*<p[^>]*>(?:<!--.*?-->)*</p>} $html]} {
+                set line String($line)
+                set html [shown "$start return (<p>\{$line\}</p>)\n\}"]
+                incr named
+            }
+            # (how often Tcl itself counts a character beyond \uffff depends on its version: markup counts two, like the browser)
+            if {$tcl && ![regexp {^j(?:str|int|double|bool) } $command] && [string first $tea $command] < 0} {
                 set real [apply {{command s n f e l o b list} { eval $command }} $command a,b 3 2.5 "" {3 1 2} {a 1 b x} 1 {a a,b}]
                 # (a whole number has no .0 in the browser)
                 if {[string is double -strict $real]} { regsub {\.0$} $real "" real }
@@ -289,6 +299,7 @@ proc P {} {
         set res [::lyn::json::parse_plain [node_with compare.js $spec]]
         assert_eq [join [dict get $res different] \n] ""
         assert_eq [dict get $res compared] [llength $lines]
+        assert_true {$named > 100} "only $named expressions show nothing"
     }
 
     test_case "Expressions: what the server can't work out is an error with its place, never silence" {
@@ -380,8 +391,15 @@ proc P {} {
             binary scan [::lyn::util::utf8 [encoding convertfrom utf-8 [binary format H* $hex]]] H* got
             assert_eq $got $hex
         }
-        binary scan [::lyn::util::utf8 [::lyn::json::parse_plain {"\ud83d\ude42!"}]] H* got
+        set smile [::lyn::json::parse_plain {"\ud83d\ude42!"}]
+        binary scan [::lyn::util::utf8 $smile] H* got
         assert_eq $got f09f998221
+        if {[info tclversion] < 9} { return }
+        # Tcl 9 has these characters: one from JSON or JavaScript is the same as one from a file. Four letters of Latin-1 are four letters
+        assert_eq [string length $smile] 2
+        foreach text [list $smile [::lyn::json::codepoint 0x1f642]! [::lyn::js::unescape {\ud83d\ude42!}] [::lyn::js::unescape {\u{1f642}!}]] { assert_eq $text [encoding convertfrom utf-8 "\xf0\x9f\x99\x82!"] }
+        binary scan [::lyn::util::utf8 "\u00f0\u009f\u0099\u0082"] H* got
+        assert_eq $got c3b0c29fc299c282
     }
 
     test_case "lynt: what it generates compiles, and the editor server knows the project" {

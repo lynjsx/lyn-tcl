@@ -70,7 +70,8 @@ namespace eval ::lyn::demo {
         foreach name {LD_LIBRARY_PATH DYLD_LIBRARY_PATH} { if {[info exists ::env($name)]} { lappend all {*}[split $::env($name) :] } }
         set out [list]
         foreach path $all {
-            if {[file pathtype $path] ne "absolute" || ![file exists $path]} { continue }
+            # (Tcl 9 has its library inside of its program: that is no folder for the system)
+            if {[file pathtype $path] ne "absolute" || ![file exists $path] || [lindex [file system $path] 0] ne "native"} { continue }
             set path [_realpath $path]
             if {$path ne "/" && $path ni $out} { lappend out $path }
         }
@@ -134,7 +135,7 @@ namespace eval ::lyn::demo {
         fconfigure $pipe -blocking 1
         if {[catch {close $pipe} _ ended] && $over eq "" && $kind eq "macos" && [lindex [dict get $ended -errorcode] 2] eq "SIGKILL"} { set over [_too_large] }
         if {$over ne ""} { error "The demo was stopped: it $over" }
-        set text [encoding convertfrom utf-8 $out]
+        set text [::lyn::util::text $out]
         if {[string match "lyn-demo ok\n*" $text]} { return [string range $text 12 end] }
         regsub {^lyn-demo no\n} $text "" why
         set why [string trim [string range $why 0 4000]]

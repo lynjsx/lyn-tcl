@@ -302,10 +302,7 @@ namespace eval ::lyn::server {
         set status [dict get $res status]
         set reason [::lyn::http::status_text $status]
         set body [dict get $res body]
-        set ct [::lyn::http::get_header $res Content-Type ""]
-        # Text is written in UTF-8; a file from public/ and every other type are bytes already
-        set isText [expr {![dict exists $res bytes] && ($ct eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $ct])}]
-        set bodyBytes [if {$isText} {::lyn::util::utf8 $body} else {set body}]
+        set bodyBytes [if {[::lyn::http::is_text $res]} {::lyn::util::utf8 $body} else {set body}]
         set resp "HTTP/1.1 $status $reason\r\n"
         set hasLen 0
         foreach pair [dict get $res headers] {

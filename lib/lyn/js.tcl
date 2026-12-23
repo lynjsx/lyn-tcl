@@ -165,7 +165,7 @@ namespace eval ::lyn::js {
                 }
                 u {
                     if {[regexp -start $i {\A[0-9a-fA-F]{4}} $s h]} {
-                        append out [format %c 0x$h]; incr i 4
+                        append out [::lyn::json::escaped $s i]
                     } elseif {[regexp -start $i {\A\u007b([0-9a-fA-F]+)\u007d} $s all h]} {
                         append out [::lyn::json::codepoint [expr 0x$h]]
                         incr i [string length $all]

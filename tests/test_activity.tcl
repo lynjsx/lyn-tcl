@@ -31,7 +31,7 @@ namespace eval ::lyntest {
         ::lyn::filelock::free ""
         assert_true {![::lyn::filelock::is_taken $path]}
         assert_true {![::lyn::filelock::is_taken $dir/nothing.lock]}
-        assert_eq [file attributes $path -permissions] 00600
+        assert_eq [string range [file attributes $path -permissions] end-2 end] 600
         assert_throws { ::lyn::filelock::take $dir/no/such/folder.lock }
         put_file $dir other.txt [string repeat "something else\n" 100]
         assert_throws { ::lyn::filelock::take $dir/other.txt } "Can't lock"

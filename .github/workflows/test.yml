@@ -6,7 +6,7 @@ on:
   pull_request:
 
 # What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document and with
-# jsdom), Windows, Tcl 9, and the services behind mail, S3, Redis and OAuth (tested against stand-ins).
+# jsdom), Windows, and the services behind mail, S3, Redis and OAuth (tested against stand-ins).
 permissions:
   contents: read
 
@@ -75,3 +75,38 @@ jobs:
         run: |
           echo 'puts "Tcl [info patchlevel]"' | /usr/bin/tclsh
           /usr/bin/tclsh tests/run_all.tcl
+
+  # Ubuntu's own Tcl is 8.6: Tcl 9 is built from its source, which has SQLite with it
+  tcl9:
+    name: Tcl 9
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: curl, openssl and bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y curl openssl bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      - name: Tcl 9 and SQLite
+        env:
+          VERSION: '9.0.3'
+          SHA256: 2537ba0c86112c8c953f7c09d33f134dd45c0fb3a71f2d7f7691fd301d2c33a6
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 --retry-all-errors -o tcl.tar.gz "https://downloads.sourceforge.net/tcl/tcl$VERSION-src.tar.gz"
+          echo "$SHA256  tcl.tar.gz" | sha256sum --check
+          tar xzf tcl.tar.gz
+          cd "tcl$VERSION/unix"
+          ./configure
+          make -j4
+          sudo make install
+          sudo ldconfig
+      - name: jsdom
+        run: npm ci --ignore-scripts
+      - name: All tests
+        run: |
+          echo 'puts "Tcl [info patchlevel]"' | /usr/local/bin/tclsh9.0
+          /usr/local/bin/tclsh9.0 tests/run_all.tcl

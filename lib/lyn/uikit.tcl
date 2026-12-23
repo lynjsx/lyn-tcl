@@ -22,7 +22,7 @@ namespace eval ::lyn::uikit {
 
     proc _resource {args} {
         set fh [open [file join [::lyn::root_dir] resources {*}$args] r]
-        fconfigure $fh -encoding utf-8
+        ::lyn::util::text_file $fh
         set text [read $fh]
         close $fh
         return $text
@@ -53,7 +53,7 @@ namespace eval ::lyn::uikit {
             if {!$force && [file exists $path]} { ::lyn::throw_http 409 "$path exists already ($hint)" }
             ::lyn::throw_http 500 "Can't write $path: $fh"
         }
-        fconfigure $fh -encoding utf-8 -translation lf
+        ::lyn::util::text_file $fh -translation lf
         puts -nonewline $fh $text
         close $fh
         return $path

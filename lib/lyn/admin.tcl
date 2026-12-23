@@ -922,7 +922,8 @@ namespace eval ::lyn::admin {
             return [_outcome $from 500 [expr {[::lyn::env::is_production] ? "Internal Server Error" : $res}]]
         }
         set status [dict get $res status]
-        set body [encoding convertfrom utf-8 [dict get $res body]]
+        set body [dict get $res body]
+        if {![::lyn::http::is_text $res]} { set body [::lyn::util::text $body] }
         if {[catch {::lyn::json::parse $body} value]} { set value [::lyn::json::jstr $body] }
         if {$status < 400} { return [_outcome $from $status "" [dict create result $value]] }
         return [_outcome $from $status [expr {[::lyn::json::jtype $value] eq "object" ? [::lyn::json::jget_str $value error "HTTP $status"] : "HTTP $status"}] [dict create data $value]]

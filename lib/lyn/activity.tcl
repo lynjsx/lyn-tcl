@@ -314,7 +314,7 @@ namespace eval ::lyn::activity {
         if {![_is_private $dir]} { error "$dir isn't a folder of this user's only" }
     }
     proc _is_private {dir} {
-        return [expr {![catch {file lstat $dir st}] && $st(type) eq "directory" && !($st(mode) & 077) && [file owned $dir]}]
+        return [expr {![catch {file lstat $dir st}] && $st(type) eq "directory" && !($st(mode) & 0o77) && [file owned $dir]}]
     }
 
     # The names of a folder's files, oldest first
@@ -327,7 +327,7 @@ namespace eval ::lyn::activity {
             set fh [open [file join $dir $name] rb]
             set bytes [read $fh 16777216]
             close $fh
-            ::lyn::json::parse [encoding convertfrom utf-8 $bytes]
+            ::lyn::json::parse [::lyn::util::text $bytes]
         } data]} { catch {close $fh}; return "" }
         return $data
     }

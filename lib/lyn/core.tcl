@@ -197,7 +197,7 @@ namespace eval ::lyn::html {
             }
             append out $ch
         }
-        return [encoding convertfrom utf-8 $out]
+        return [::lyn::util::text $out]
     }
 
     proc parse_query {qs} {
@@ -308,13 +308,21 @@ namespace eval ::lyn::csv {
 }
 
 namespace eval ::lyn::util {
+    # Tcl 9 gives up at bytes that aren't UTF-8 and at half a character. Tcl 8 goes on, and so does Lyn on both
+    variable tcl9 [expr {[info tclversion] >= 9}]
+    variable lenient [if {$tcl9} {list -profile tcl8}]
+    # The text of bytes that a visitor, a file or another server sent
+    proc text {bytes} { variable lenient; return [encoding convertfrom {*}$lenient utf-8 $bytes] }
+    # Makes an open file one of such text
+    proc text_file {fh args} { variable lenient; fconfigure $fh -encoding utf-8 {*}$lenient {*}$args }
+
     # The bytes of a text. Tcl 8.5 has no characters beyond \uffff: it keeps the bytes of one it reads as four
     # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive. On some machines
-    # the last three of those four are \uff80-\uffbf: 0x80-0xbf with its sign.
-    variable beyond "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}|\[\ud800-\udfff\]"
+    # the last three of those four are \uff80-\uffbf: 0x80-0xbf with its sign. (Tcl 9 has them; there only halves are left)
+    variable beyond "[if {!$tcl9} {format %s "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}|"}]\[\ud800-\udfff\]"
     proc utf8 {text} {
-        variable beyond
-        set bytes [encoding convertto utf-8 $text]
+        variable beyond; variable lenient
+        set bytes [encoding convertto {*}$lenient utf-8 $text]
         if {![regexp $beyond $text]} { return $bytes }
         set out ""
         set at 0
@@ -351,7 +359,7 @@ namespace eval ::lyn::util {
     proc private_temp_file {prefix {data ""} {binary 1}} {
         set path [file join [temp_dir] "lyn-${prefix}-[::lyn::crypto::random_hex 16]"]
         set fh [open $path {WRONLY CREAT EXCL} 0600]
-        if {$binary} { fconfigure $fh -translation binary } else { fconfigure $fh -encoding utf-8 }
+        if {$binary} { fconfigure $fh -translation binary } else { text_file $fh }
         puts -nonewline $fh $data
         close $fh
         return $path

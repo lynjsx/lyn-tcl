@@ -50,7 +50,7 @@ namespace eval ::lyn::env {
         variable loaded
         if {![file isfile $path]} { return [dict create] }
         set fh [open $path r]
-        fconfigure $fh -encoding utf-8
+        ::lyn::util::text_file $fh
         set content [read $fh]
         close $fh
         set parsed [parse $content]
@@ -164,7 +164,7 @@ namespace eval ::lyn::env {
     proc write_private_file {path content} {
         if {![file isdirectory [file dirname $path]]} { ensure_private_dir [file dirname $path] }
         set fh [open $path {WRONLY CREAT TRUNC} 0600]
-        fconfigure $fh -encoding utf-8
+        ::lyn::util::text_file $fh
         puts -nonewline $fh $content
         close $fh
         catch {file attributes $path -permissions 0600}

@@ -96,7 +96,7 @@ namespace eval ::lyn::cache {
         if {$redis ne ""} {
             set set [_key "tag:$tag"]
             set keys [list]
-            foreach k [command SMEMBERS $set] { lappend keys [encoding convertfrom utf-8 $k] }
+            foreach k [command SMEMBERS $set] { lappend keys [::lyn::util::text $k] }
             command DEL $set {*}$keys
             return
         }
@@ -150,7 +150,7 @@ namespace eval ::lyn::cache {
         while 1 {
             foreach {cursor keys} [command SCAN $cursor MATCH $match COUNT 200] {}
             foreach k $keys {
-                set k [encoding convertfrom utf-8 $k]
+                set k [::lyn::util::text $k]
                 if {$k ni $out} { lappend out $k }
             }
             if {$cursor eq "0" || ($limit > 0 && [llength $out] >= $limit)} { break }
@@ -166,7 +166,7 @@ namespace eval ::lyn::cache {
         return "s$val"
     }
     proc _unpack {bytes} {
-        set v [encoding convertfrom utf-8 $bytes]
+        set v [::lyn::util::text $bytes]
         if {[string index $v 0] eq "j"} { return [::lyn::json::parse [string range $v 1 end]] }
         return [string range $v 1 end]
     }
@@ -1553,7 +1553,7 @@ namespace eval ::lyn::mesh {
         if {[dict get $claims ip] ne ""} { dict set req remoteAddr [dict get $claims ip] }
         ::lyn::auth::set_propagated_user ""
         if {[dict get $claims user] ne ""} {
-            ::lyn::auth::set_propagated_user [::lyn::json::parse_plain [encoding convertfrom utf-8 [::lyn::crypto::b64url_decode [dict get $claims user]]]]
+            ::lyn::auth::set_propagated_user [::lyn::json::parse_plain [::lyn::util::text [::lyn::crypto::b64url_decode [dict get $claims user]]]]
         }
         if {[catch {::lyn::http::json_body $req 64} payload] || [::lyn::json::jtype $payload] ne "object"} {
             return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Bad request"]] 400]
@@ -1659,7 +1659,7 @@ namespace eval ::lyn::lsp {
                 regexp -nocase {^Content-Length:\s*([0-9]+)} $line -> len
             }
             if {[eof $in] || $len == 0} { return }
-            set typed [::lyn::json::parse [encoding convertfrom utf-8 [read $in $len]]]
+            set typed [::lyn::json::parse [::lyn::util::text [read $in $len]]]
             set msg [::lyn::json::unwrap $typed]
             if {[dict exists $msg method] && [dict get $msg method] eq "exit"} { return }
             if {[catch {handle_message $msg [::lyn::json::jget $typed id]} answer]} {

@@ -155,6 +155,10 @@ namespace eval app::api {
     proc go {next:string {away:bool false}} { return [::lyn::http::response_redirect $next 302 $away] }
     # @Route("GET", "/header")
     proc header {} { return [::lyn::http::response 200 [list [list X-Name "na\u00efve \u65e5\u012f"]] fine] }
+    # @Route("GET", "/says/{path}")
+    proc says {path:string {text:string ""}} { return [::lyn::json::jstr "$path $text [::app::me]"] }
+    # @Route("POST", "/says")
+    proc says_all {text:string req} { return [::lyn::json::jstr $text] }
     # @Route("GET", "/slow")
     proc slow {} {
         set before [::app::me]
@@ -216,6 +220,31 @@ namespace eval app::api {
             foreach {name text} [list a "\n\n\nsecond" b 1 c "\n\r\n&lt;b&gt;" d plain e Array] {
                 assert_true {[regexp "<textarea\[^>\]* name=\"$name\"\[^>\]*>(\[^<\]*)</textarea>" $html -> got]} $name
                 assert_eq $got $text $name
+            }
+        }
+        file delete -force $dir
+    }
+
+    test_case "The server: bytes that aren't UTF-8 are taken as they are in every part of a request, and half a character harms nobody" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        set odd "a\xffz\xc3("
+        set want [::lyn::util::utf8 $odd]
+        with_server $dir {
+            assert_eq [_body_of [_answer_of [_send_to $url /says/a%FFz%C3%28?text=$odd $odd]]] "\"$want $want $want\""
+            foreach {type body} [list application/x-www-form-urlencoded text=$odd application/x-www-form-urlencoded text=a%FFz%C3%28 application/json "{\"text\":\"$odd\"}" \
+                "multipart/form-data; boundary=x" "--x\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n$odd\r\n--x--\r\n"] {
+                set c [socket 127.0.0.1 [lindex [split $url :] end]]
+                fconfigure $c -translation binary
+                puts -nonewline $c "POST /says HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: $type\r\nContent-Length: [string length $body]\r\n\r\n$body"
+                flush $c
+                assert_eq [_body_of [_answer_of $c]] "\"$want\"" $type
+            }
+            # Both halves of an emoji are one character, one of them alone is U+FFFD
+            foreach {given said} [list {\ud83c\udf75} "\xf0\x9f\x8d\xb5" {\uD83C\uDF75x} "\xf0\x9f\x8d\xb5x" {\ud83c} "\xef\xbf\xbd" {\udf75\ud83c} "\xef\xbf\xbd\xef\xbf\xbd" {\ud83c\u007a} "\xef\xbf\xbdz" {\ud83c\ud83c\udf75} "\xef\xbf\xbd\xf0\x9f\x8d\xb5"] {
+                set res [::lyn::outbound::request POST $url/says {Content-Type application/json} "{\"text\":\"$given\"}" 5000 1]
+                assert_eq "[dict get $res status] [dict get $res bytes]" "200 \"$said\"" $given
             }
         }
         file delete -force $dir

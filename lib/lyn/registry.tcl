@@ -72,7 +72,7 @@ namespace eval ::lyn::registry {
     }
 
     # The JSON of an answer as a typed value, or "" when it is none
-    proc _json {bytes} { return [expr {[catch {::lyn::json::parse [encoding convertfrom utf-8 $bytes]} v] ? "" : $v}] }
+    proc _json {bytes} { return [expr {[catch {::lyn::json::parse [::lyn::util::text $bytes]} v] ? "" : $v}] }
 
     proc _why {status} {
         return [expr {$status in {403 429} ? "HTTP $status: GitHub allows only so many requests an hour, try again later" : "HTTP $status"}]
@@ -287,7 +287,7 @@ namespace eval ::lyn::registry {
         }
         if {[dict get $got status] != 200} { _no "Could not fetch $file from $repo ([_why [dict get $got status]])" [expr {[dict get $got status] == 404 ? 404 : 502}] }
         set bytes [dict get $got body]
-        set out [dict create file $file kind lyn source [encoding convertfrom utf-8 $bytes] bundle "" repo $repo branch $branch commit $commit url $url sha256 [::lyn::crypto::sha256_hex_bin $bytes]]
+        set out [dict create file $file kind lyn source [::lyn::util::text $bytes] bundle "" repo $repo branch $branch commit $commit url $url sha256 [::lyn::crypto::sha256_hex_bin $bytes]]
         if {[string match -nocase *.md $file]} { dict set out kind markdown }
         if {[string match -nocase *.lyn-ui.json $file]} {
             dict set out kind bundle

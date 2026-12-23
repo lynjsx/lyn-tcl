@@ -39,6 +39,33 @@ namespace eval ::lyn::ssr {
         return -code error -errorcode [list LYN_RENDER_ERROR $where] "[expr {$where ne {} ? "$where: " : {}}]$msg"
     }
 
+    # JavaScript counts a character beyond \uffff as two halves, and so does Tcl 8.6. Tcl 9 counts one, and Tcl 8.5 the four bytes
+    # that it keeps (see ::lyn::util::utf8). What markup counts, cuts, compares or searches has the halves there, and what comes of
+    # it has whole characters again
+    variable counted_otherwise [switch -- [info tclversion] {
+        8.5 { format %s "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}" }
+        8.6 { format %s "" }
+        default { format {[%c-%c]} 0x10000 0x10ffff }
+    }]
+    proc has_others {text} { variable counted_otherwise; return [expr {$counted_otherwise ne "" && [regexp $counted_otherwise $text]}] }
+    proc halves {v} {
+        variable counted_otherwise
+        if {![has_others $v]} { return $v }
+        set map [list]
+        foreach c [lsort -unique [regexp -all -inline $counted_otherwise $v]] {
+            ::binary scan [::lyn::util::utf8 $c] cu4 bytes
+            foreach {b1 b2 b3 b4} $bytes {}
+            set cp [expr {((($b1 & 7) << 18) | (($b2 & 63) << 12) | (($b3 & 63) << 6) | ($b4 & 63)) - 0x10000}]
+            lappend map $c [format %c%c [expr {0xd800 + ($cp >> 10)}] [expr {0xdc00 + ($cp & 0x3ff)}]]
+        }
+        return [string map $map $v]
+    }
+    proc whole {v} {
+        set map [list]
+        foreach pair [lsort -unique [regexp -all -inline {[\ud800-\udbff][\udc00-\udfff]} $v]] { lappend map $pair [::lyn::util::text [::lyn::util::utf8 $pair]] }
+        return [string map $map $v]
+    }
+
     # ------------------------------------------------------------------ conversions, as JavaScript does them
 
     proc truthy {v} {
@@ -375,6 +402,7 @@ namespace eval ::lyn::ssr {
                 if {[regexp {^(0|[1-9][0-9]*)$} $name] && $name < [llength $p]} { return [lindex $p $name] }
             }
             string {
+                set p [halves $p]
                 if {$name eq "length"} { return [num [string length $p]] }
                 if {[regexp {^(0|[1-9][0-9]*)$} $name] && $name < [string length $p]} { return [::lyn::json::jstr [string index $p $name]] }
             }
@@ -395,7 +423,11 @@ namespace eval ::lyn::ssr {
         if {$ta in {int double} && $tb in {int double}} {
             return [expr {[lindex $a 2] eq "NaN" || [lindex $b 2] eq "NaN" ? 0 : [lindex $a 2] == [lindex $b 2]}]
         }
-        return [expr {$ta eq $tb && [lindex $a 2] eq [lindex $b 2]}]
+        if {$ta ne $tb} { return 0 }
+        set x [lindex $a 2]
+        set y [lindex $b 2]
+        # (Tcl 8.5 can hold the same text in two ways)
+        return [expr {$x eq $y || ($ta eq "string" && [has_others "$x$y"] && [halves $x] eq [halves $y])}]
     }
 
     proc loose {a b} {
@@ -426,7 +458,7 @@ namespace eval ::lyn::ssr {
             - - * - / - % - ** { return [arith $op $a $b] }
             < - > - <= - >= {
                 if {[lindex $a 1] eq "string" && [lindex $b 1] eq "string"} {
-                    set c [string compare [lindex $a 2] [lindex $b 2]]
+                    set c [string compare [halves [lindex $a 2]] [halves [lindex $b 2]]]
                     return [::lyn::json::jbool [switch -- $op { < { expr {$c < 0} } > { expr {$c > 0} } <= { expr {$c <= 0} } >= { expr {$c >= 0} } }]]
                 }
                 set x [number $a]
@@ -776,6 +808,13 @@ namespace eval ::lyn::ssr {
 
     # o.name(...args); target is the tree of o, for the methods that change it
     proc method {o name args target sc at} {
+        if {[lindex $o 1] in {string regex} && ([has_others [lindex $o 2]] || [has_others $args])} {
+            return [whole [_method [halves $o] $name [halves $args] $target $sc $at]]
+        }
+        return [_method $o $name $args $target $sc $at]
+    }
+
+    proc _method {o name args target sc at} {
         set inst [lindex $sc 0]
         set p [lindex $o 2]
         set a [arg $args 0]
@@ -813,8 +852,10 @@ namespace eval ::lyn::ssr {
                 }
                 includes - indexOf {
                     set k 0
+                    # (includes finds NaN, indexOf doesn't)
+                    set nan [expr {$name eq "includes" && [lrange $a 1 2] eq "double NaN"}]
                     foreach it $p {
-                        if {[same $it $a]} { return [expr {$name eq "includes" ? [::lyn::json::jbool 1] : [num $k]}] }
+                        if {[same $it $a] || ($nan && [lrange $it 1 2] eq "double NaN")} { return [expr {$name eq "includes" ? [::lyn::json::jbool 1] : [num $k]}] }
                         incr k
                     }
                     return [expr {$name eq "includes" ? [::lyn::json::jbool 0] : [num -1]}]
@@ -923,12 +964,15 @@ namespace eval ::lyn::ssr {
                         lappend out [::lyn::json::jstr $p]
                     } else {
                         set sep [str $a]
-                        if {$sep eq ""} { return [list $T array [items $o $sc $at]] }
-                        while {[set k [string first $sep $p]] >= 0} {
-                            lappend out [::lyn::json::jstr [string range $p 0 [expr {$k - 1}]]]
-                            set p [string range $p [expr {$k + [string length $sep]}] end]
+                        if {$sep eq ""} {
+                            for {set k 0} {$k < $len} {incr k} { lappend out [::lyn::json::jstr [string index $p $k]] }
+                        } else {
+                            while {[set k [string first $sep $p]] >= 0} {
+                                lappend out [::lyn::json::jstr [string range $p 0 [expr {$k - 1}]]]
+                                set p [string range $p [expr {$k + [string length $sep]}] end]
+                            }
+                            lappend out [::lyn::json::jstr $p]
                         }
-                        lappend out [::lyn::json::jstr $p]
                     }
                     if {[llength $args] > 1} { set out [lrange $out 0 [expr {int([number [lindex $args 1]]) - 1}]] }
                     return [list $T array $out]
@@ -1005,7 +1049,7 @@ namespace eval ::lyn::ssr {
     proc sorted {list args inst at} {
         if {[llength $args] == 0} {
             set keyed [list]
-            foreach it $list { lappend keyed [list [str $it] $it] }
+            foreach it $list { lappend keyed [list [halves [str $it]] $it] }
             set out [list]
             foreach k [lsort -index 0 $keyed] { lappend out [lindex $k 1] }
             return $out
@@ -1192,8 +1236,10 @@ namespace eval ::lyn::ssr {
         if {$op eq "||"} { return [list $T int [expr {[tcl_true [ev [lindex $args 0] $sc]] || [tcl_true [ev [lindex $args 1] $sc]]}]] }
         set typed [list]
         set v [list]
+        set counts [expr {$op in {length first last index range match compare < > <= >=}}]
         foreach a $args {
             set x [ev $a $sc]
+            if {$counts} { set x [halves $x] }
             lappend typed $x
             lappend v [plain $x]
         }
@@ -1218,7 +1264,8 @@ namespace eval ::lyn::ssr {
                 fmod { set r [expr {fmod($a, $b)}] } pow { set r [expr {pow($a, $b)}] }
                 max { set r [::tcl::mathfunc::max {*}$v] } min { set r [::tcl::mathfunc::min {*}$v] }
                 length { set r [string length $a] }
-                trim - trimleft - trimright - tolower - toupper - totitle - reverse { return [list $T string [string $op $a]] }
+                trim - trimleft - trimright - tolower - toupper - totitle { return [list $T string [string $op $a]] }
+                reverse { return [list $T string [join [lreverse [regexp -all -inline {[\ud800-\udbff][\udc00-\udfff]|.} [halves $a]]] ""]] }
                 first - last { set r [string $op $a $b] }
                 index { return [list $T string [string index $a $b]] }
                 range { return [list $T string [string range $a $b [lindex $v 2]]] }
@@ -1266,7 +1313,7 @@ namespace eval ::lyn::ssr {
                 default { error "'$op' isn't worked out here" }
             }
         } err]
-        if {$rc == 2} { return $err }
+        if {$rc == 2} { return [expr {$counts ? [whole $err] : $err}] }
         if {$rc} { fail [lindex $sc 0] $at $err }
         return [num $r]
     }

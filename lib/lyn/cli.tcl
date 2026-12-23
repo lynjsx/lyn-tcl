@@ -331,6 +331,8 @@ More:
         variable commands
         set command [lindex $argv 0]
         set rest [lrange $argv 1 end]
+        # (Tcl 9 fails at a character that the terminal doesn't know, where Tcl 8 prints a ?)
+        fconfigure stdout {*}$::lyn::util::lenient
         if {$command in {{} help --help -h}} { say [help]; return 0 }
         if {$command in {version --version}} { say "lyn-tcl $::lyn::version (Tcl [info patchlevel])"; return 0 }
         if {$command eq "test"} {

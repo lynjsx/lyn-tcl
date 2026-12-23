@@ -9,7 +9,7 @@ source [file join [file dirname [info script]] core.tcl]
 if {[catch {
     foreach name {component.lynt demo.lynt title.txt} {
         set fh [open [file join $dir $name] r]
-        fconfigure $fh -encoding utf-8
+        ::lyn::util::text_file $fh
         set given($name) [read $fh]
         close $fh
     }

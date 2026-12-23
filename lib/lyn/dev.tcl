@@ -64,7 +64,7 @@ namespace eval ::lyn::dev {
     # {name value} of the header Content-Type decides how a body is read; what can't be read is redacted as text
     proc _body {bytes type} {
         if {[string trim $bytes] eq ""} { return [::lyn::json::jnull] }
-        set text [encoding convertfrom utf-8 $bytes]
+        set text [::lyn::util::text $bytes]
         set first [string index [string trimleft $text] 0]
         if {([string match -nocase *json* $type] || $first in [list \u007b \u005b]) && [string length $text] < 262144 && ![catch {::lyn::json::parse $text} v]} {
             if {[::lyn::json::jtype $v] in {object array}} { return $v }
@@ -94,10 +94,10 @@ namespace eval ::lyn::dev {
 
         set type [::lyn::http::get_header $res Content-Type ""]
         set out [dict get $res body]
-        # A file is bytes, the rest is text
-        set size [expr {[dict exists $res bytes] ? [string length $out] : [string length [::lyn::util::utf8 $out]]}]
+        set isText [::lyn::http::is_text $res]
+        set size [string length [if {$isText} {::lyn::util::utf8 $out} else {set out}]]
         set preview [::lyn::json::jnull]
-        if {$out ne "" && ![dict exists $res bytes]} {
+        if {$out ne "" && $isText} {
             if {[string match -nocase *json* $type] && [string length $out] < 262144 && ![catch {::lyn::json::parse $out} v]} {
                 set preview [::lyn::redact::value $v]
             } else { set preview [::lyn::json::jstr [::lyn::redact::text [_cut [::lyn::redact::forget $out] 512 \u2026]]] }

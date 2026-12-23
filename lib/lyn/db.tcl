@@ -546,7 +546,7 @@ namespace eval ::lyn::migrations {
     }
 
     proc _parse_sql_file {path} {
-        set fh [open $path r]; fconfigure $fh -encoding utf-8
+        set fh [open $path r]; ::lyn::util::text_file $fh
         set raw [string map {\r\n \n} [string trimleft [read $fh] \ufeff]]; close $fh
         set up ""; set down ""; set mode "up"
         foreach line [split $raw "\n"] {

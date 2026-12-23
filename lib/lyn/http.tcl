@@ -64,14 +64,14 @@ namespace eval ::lyn::upload {
         }
         # UTF-8 text check (no NUL byte)
         if {[string first "\x00" [string range $binData 0 2047]] < 0} {
-            set txt [string tolower [::lyn::util::trim [encoding convertfrom utf-8 [string range $binData 0 2047]]]]
+            set txt [string tolower [::lyn::util::trim [::lyn::util::text [string range $binData 0 2047]]]]
             if {[string match "<svg*" $txt] || ([string match "<?xml*" $txt] && [string first "<svg" $txt] >= 0)} {
                 return "image/svg+xml"
             }
             if {[string match "<!doctype html*" $txt] || [string match "<html*" $txt] || [string match "<script*" $txt]} {
                 return "text/html"
             }
-            if {[regexp {^[\{\[]} $txt] && ![catch {::lyn::json::parse [encoding convertfrom utf-8 $binData]}]} {
+            if {[regexp {^[\{\[]} $txt] && ![catch {::lyn::json::parse [::lyn::util::text $binData]}]} {
                 return "application/json"
             }
             if {[string match -nocase "*.csv" $fallbackName]} {
@@ -232,7 +232,7 @@ namespace eval ::lyn::http {
                     if {$fileName ne ""} {
                         dict set files $fieldName [::lyn::upload::new $fieldName $fileName $ctype $partData]
                     } else {
-                        dict set fields $fieldName [encoding convertfrom utf-8 $partData]
+                        dict set fields $fieldName [::lyn::util::text $partData]
                     }
                 }
             }
@@ -284,7 +284,7 @@ namespace eval ::lyn::http {
             set boundary [if {$b1 ne ""} {set b1} else {set b2}]
             foreach {formFields files} [parse_multipart $body $boundary] {}
         } elseif {$baseCt eq "application/x-www-form-urlencoded"} {
-            set formFields [::lyn::html::parse_query [encoding convertfrom utf-8 $body]]
+            set formFields [::lyn::html::parse_query [::lyn::util::text $body]]
         }
 
         # Bearer token
@@ -365,7 +365,7 @@ namespace eval ::lyn::http {
     proc json_body {req {maxDepth 64}} {
         set b [dict get $req body]
         if {$b eq ""} { return [::lyn::json::jobj [dict create]] }
-        set text [encoding convertfrom utf-8 $b]
+        set text [::lyn::util::text $b]
         if {[catch {::lyn::json::parse $text $maxDepth} val opts]} {
             set ec [lindex [dict get $opts -errorcode] 0]
             if {$ec eq "LYN_JSON_DEPTH"} {
@@ -387,6 +387,12 @@ namespace eval ::lyn::http {
             lappend cleanHeaders [list $k $v]
         }
         return [dict create status $status headers $cleanHeaders body $body]
+    }
+
+    # Whether an answer's body is characters, which leave in UTF-8. A file from public/ and every other type are bytes already
+    proc is_text {res} {
+        set type [get_header $res Content-Type ""]
+        return [expr {![dict exists $res bytes] && ($type eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $type])}]
     }
 
     proc response_text {text {status 200} {extraHeaders {}}} {

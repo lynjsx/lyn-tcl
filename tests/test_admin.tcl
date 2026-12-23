@@ -40,6 +40,17 @@ namespace eval app::notes {
     proc who_asks {word:string req} { return "$word [dict get $req remoteAddr]" }
     # @Admin(hidden: true)
     proc not_shown {} { return 1 }
+    # @Route("GET", "/api/admin/says/{how}")
+    # @Admin(title: "Says")
+    proc says {how} {
+        set text "日本 caf\u00e9"
+        switch -- $how {
+            json { return [jstr $text] }
+            text { return [::lyn::http::response_text $text] }
+            utf8 { return [::lyn::http::response 200 {{Content-Type application/octet-stream}} [::lyn::util::utf8 $text]] }
+            latin { return [::lyn::http::response 200 {{Content-Type application/octet-stream}} "caf\xe9 z"] }
+        }
+    }
     # @Route("GET", "/api/notes/{id}")
     # @Admin(type: "detail", title: "One note")
     proc one_note {id:int {full:bool false}} {
@@ -407,6 +418,13 @@ namespace eval app::cache {
         foreach v [list "日本 [_emoji] \"quoted\" \\ 'it' </script> <!--" "two\nlines\r\n\ttab" "a\u0000b" "\u2028\u2029" 007 1e3 " spaces " true "\{" "\$x \[exit\]"] {
             _same [_result $t admin_rpc:echo [_json_body v [_js $v]]] $v
             _same [dict get [_result $t registered:say [_json_body words [_js $v]]] said] $v
+        }
+        # Bytes that aren't UTF-8, in what is sent and in what an endpoint of the app gives back
+        variable from_console
+        set res [::lyn::testing::request $t POST /_lyn/admin/api/invoke $from_console "\{\"id\":\"admin_rpc:echo\",\"args\":\{\"v\":\"a\xffz\"\}\}"]
+        assert_eq "[dict get $res status] [::lyn::json::jget_str [typed_body $res] result]" "200 a\u00ffz"
+        foreach {how said} [list json "日本 caf\u00e9" text "日本 caf\u00e9" utf8 "日本 caf\u00e9" latin "caf\u00e9 z"] {
+            assert_eq [_result $t "endpoint:GET:/api/admin/says/{how}" "{\"how\":\"$how\"}"] $said $how
         }
         # Ids beyond 2^53, as a number and as a text
         assert_eq [_result $t "endpoint:GET:/api/notes/{id}" {{"id":9007199254740993}}] {id 9007199254740993 full 0}

@@ -57,7 +57,7 @@ namespace eval ::lyn::browser_runtime {
             set p [file join $distDir "${name}.js"]
             if {[file isfile $p]} {
                 set fh [open $p r]
-                fconfigure $fh -encoding utf-8
+                ::lyn::util::text_file $fh
                 dict set files $name [read $fh]
                 close $fh
             }
@@ -65,7 +65,7 @@ namespace eval ::lyn::browser_runtime {
         set stdPath [file join $distDir tcl.json]
         if {[file isfile $stdPath]} {
             set fh [open $stdPath r]
-            fconfigure $fh -encoding utf-8
+            ::lyn::util::text_file $fh
             set raw [read $fh]
             close $fh
             if {![catch {::lyn::json::parse_plain $raw} parsed]} {

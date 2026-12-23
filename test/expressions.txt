@@ -283,6 +283,7 @@ JSON.parse("[1,2,{\"a\":3}]")[2].a
 [5, 6].indexOf(7)
 ["1", 1].indexOf(1)
 [NaN].includes(NaN)
+[1, NaN].indexOf(NaN)
 [1, [2, [3]]].flat().length
 [1, 2].flatMap((x) => [x, x * 10]).join()
 [1, 2, 3].at(-1)
@@ -395,7 +396,43 @@ $l[9] ?? "none"
 .5 + 1.
 0xff_ff + 0b1_0 + 1_0.5_0
 [..."a😀b"].length
-"😀é".split("").length > 1
+"😀é".split("").length
+"🍵x".length
+"🍵x".slice(2)
+"🍵x".slice(0, 2) === "🍵"
+"x🍵".slice(-2) === "🍵"
+"🍵x".substring(2, 3)
+"🍵x".substr(2, 1)
+"🍵x".charAt(2)
+"🍵x".at(-1)
+"🍵x"[2]
+"🍵x".charCodeAt(0)
+"🍵x🍵".indexOf("x")
+"🍵x🍵".lastIndexOf("🍵")
+"a🍵b🍵c".split("🍵").join("|")
+"a🍵b".split("").join("")
+"abc".split("", 2).join("-")
+"abc".split("b", 1).join("-")
+"".split("").length
+"x".padEnd(5, "🍵")
+"🍵".padStart(4, "-")
+"🍵x".replace("🍵", "tea")
+"tea x".replace("tea", "🍵")
+"🍵🍵".replaceAll("🍵", "-")
+"🍵x".replace(/./g, "-")
+/^.{3}$/.test("🍵x")
+/🍵$/.test("a🍵")
+"🍵x".startsWith("🍵")
+"x🍵".endsWith("🍵")
+"🍵x".includes("🍵")
+"🍵".repeat(2).length
+"x".concat("🍵").length
+"🍵x".toUpperCase()
+["！", "🍵", "日", "é"].sort().join("")
+"！" > "🍵"
+"日" < "🍵"
+"🍵" === "\ud83c\udf75"
+"🍵" === "\u{1f375}"
 "line\nbreak".split("\n").length
 "x".concat($o.zz)
 [3, 1, 2].filter((x, i) => i > 0).join()
@@ -572,6 +609,18 @@ tcl jbool $n
 tcl expr {[string length $s] + [llength $l]}
 tcl expr {[string index $s 0] eq "a" && [lindex $l 1] == 1}
 tcl string toupper [string range $s 0 0]
+tcl string length "🍵$s"
+tcl string index "🍵$s" 2
+tcl string range "🍵$s" 0 2
+tcl string range "${s}🍵" 3 end
+tcl string first b "🍵$s"
+tcl string last 🍵 "${s}🍵"
+tcl string reverse "🍵$s"
+tcl string match ??a* "🍵$s"
+tcl string compare ！ "🍵$s"
+tcl string compare 日 "🍵$s"
+tcl expr {"🍵$s" < "！"}
+tcl expr {[string range "🍵$s" 0 1] eq "🍵"}
 (function up(k) { return k ? k + up(k - 1) : 0 })(4)
 ({ a: 1, twice(x) { return x * 2 } }).twice(4)
 [1, 2].map(function (x) { return x + 1 }).join()

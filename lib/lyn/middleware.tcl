@@ -482,6 +482,6 @@ namespace eval ::lyn::outbound {
         }
         set ct [expr {[dict exists $rHdrs content-type] ? [dict get $rHdrs content-type] : ""}]
         set text [expr {$ct eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $ct]}]
-        return [dict create status $status headers $rHdrs body [if {$text} {encoding convertfrom utf-8 $out} else {set out}] bytes $out]
+        return [dict create status $status headers $rHdrs body [if {$text} {::lyn::util::text $out} else {set out}] bytes $out]
     }
 }

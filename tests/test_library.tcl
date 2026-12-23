@@ -125,6 +125,7 @@ namespace eval ::lyntest {
             "<!DOCTYPE html><p>" text/html bin            "<script>x()</script>" text/html bin \
             "{\"a\": \"$utf\"}" application/json json     {[1, 2]} application/json json \
             "\u007bnot json" text/plain txt                    $utf text/plain txt \
+            "\u007b\"a\": \"caf\xe9\"\u007d" application/json json "name;caf\xe9" text/plain txt \
             "\0\1\2" application/octet-stream bin         "" text/plain txt] {
             set f [::lyn::upload::new file photo.png "Image/PNG" $data]
             assert_eq [dict get $f sniffedMime] $mime [string range $data 0 20]
@@ -187,6 +188,32 @@ namespace eval ::lyntest {
         assert_throws {::lyn::validator::validate {v 1} {v requird}} "requird"
     }
 
+    test_case "Files that aren't UTF-8 are read as they are: a page, .env and a migration" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_project {
+            ui/pages/index.lynt "proc Home {} { return (<p>caf@ in a page</p>) }"
+            .env "SHOP=caf@ shop\n"
+            database/migrations/001_words.sql "CREATE TABLE words (word TEXT);\nINSERT INTO words VALUES ('caf@ in a table');\n"
+        }]
+        foreach rel {ui/pages/index.lynt .env database/migrations/001_words.sql} {
+            set text [get_file $dir/$rel]
+            set fh [open $dir/$rel wb]
+            puts -nonewline $fh [string map {@ \xe9} $text]
+            close $fh
+        }
+        set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
+        assert_contains [dict get [::lyn::testing::get [::lyn::testing::tester_new $app] /] body] "caf\u00e9 in a page"
+        ::lyn::env::load $dir/.env
+        assert_eq [::lyn::env::get SHOP] "caf\u00e9 shop"
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::migrations::migrate $dir/database/migrations
+        assert_eq [::lyn::db::query {SELECT word FROM words}] [list [list word "caf\u00e9 in a table"]]
+        ::lyn::db::reset
+        clean_slate
+        file delete -force $dir
+    }
+
     test_case "Database: values with a type, conditions, order, and what isn't a name or an operator" {
         clean_slate
         ::lyn::db::reset
@@ -231,7 +258,7 @@ namespace eval ::lyntest {
         set many [string repeat "Tea$tea" 2000]
         ::lyn::db::execute {CREATE TABLE cups (id INTEGER PRIMARY KEY, name TEXT)}
         ::lyn::db::execute {INSERT INTO cups (name) VALUES (replace(hex(zeroblob(2000)), '00', 'Tea' || char(127861)))}
-        set row [lindex [::lyn::db::query "SELECT name, char(127861) AS \"\ud83c\udf75\" FROM cups"] 0]
+        set row [lindex [::lyn::db::query "SELECT name, char(127861) AS \"$tea\" FROM cups"] 0]
         foreach {op want} {tolower tea toupper TEA totitle Tea} {
             set got [string $op [dict get $row name]]
             assert_eq [string range $got 0 2] $want
@@ -239,7 +266,7 @@ namespace eval ::lyntest {
         }
         _same [dict get $row name] $many
         foreach {k v} $row { if {$k ne "name"} { _same "$k $v" "$tea $tea"; _same [string tolower "$k$v"] $tea$tea } }
-        lassign [::lyn::db::typed_rows "SELECT char(127861) AS \"\ud83c\udf75\"" 5] rows count columns
+        lassign [::lyn::db::typed_rows "SELECT char(127861) AS \"$tea\"" 5] rows count columns
         _same [string tolower [lindex $columns 0]] $tea
         dict for {k v} [::lyn::json::jval [lindex $rows 0]] { _same [string toupper "$k[::lyn::json::jval $v]"] $tea$tea }
     }

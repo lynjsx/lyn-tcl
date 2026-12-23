@@ -18,8 +18,7 @@ namespace eval ::lyntest {
         set tmpd [make_temp_dir sec_env]
         set privFile [file join $tmpd .env]
         ::lyn::env::write_private_file $privFile "APP_KEY=${strong}\n"
-        set perms [format %04o [expr {[file attributes $privFile -permissions] & 0777}]]
-        assert_eq $perms "0600" "private file permissions"
+        assert_eq [string range [file attributes $privFile -permissions] end-2 end] 600 "private file permissions"
         file delete -force $tmpd
 
         # Studio blocked in production and from non-loopback peer

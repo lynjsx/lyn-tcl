@@ -32,6 +32,8 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Numbers that are text** stay as they are: a text such as `007` or `1e5` in a cache, an attribute or an id was changed to a number before.
 
 ### The Admin Console
+- **Tcl 9** works too. Markup [counts an emoji as two characters](browser-stdlib.md#in-markup) on every Tcl, as the browser does. With Tcl 8.5
+  the server counted four.
 
 It has new pages, the same as in every Lyn port. What your app declares with `# @Admin` and `::lyn::admin::register` stays. Different is:
 

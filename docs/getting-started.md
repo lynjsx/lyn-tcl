@@ -5,7 +5,8 @@ small piece of JavaScript. Everything else of your app is ordinary Tcl.
 
 ## Requirements
 
-- **Tcl 8.5 or 8.6** with the `sqlite3` package (`apt install tcl libsqlite3-tcl` on Debian and Ubuntu; macOS has both).
+- **Tcl 8.5, 8.6 or 9** with the `sqlite3` package (`apt install tcl libsqlite3-tcl` on Debian and Ubuntu; macOS has both, and the source of
+  Tcl 9 brings the package with it).
 - **`curl`** for mail over SMTP, S3, OAuth and calls between services, and **`openssl`** for Ed25519 keys. Apps that use none of these need
   neither.
 - **Node.js** for Lyn's own tests and for `browser_run` in [yours](testing.md#the-browser-side). Apps don't need it.
@@ -21,7 +22,8 @@ lynt version
 # lyn-tcl 0.2.1 (Tcl 8.6.13)
 ```
 
-`lynt` runs with the `tclsh` that is first on your `PATH`.
+`lynt` runs with the `tclsh` that is first on your `PATH`. Tcl 9 installs its program as `tclsh9.0`: give it a link named `tclsh`, or write
+`tclsh9.0 lyn-tcl/bin/lynt` in place of `lynt`.
 
 ## Make an app
 

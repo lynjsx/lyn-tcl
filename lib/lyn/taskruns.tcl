@@ -87,7 +87,7 @@ namespace eval ::lyn::taskruns {
     proc _said {result} {
         # (the task may have cleared the folder for temporary files)
         if {[catch {open $result rb} fh]} { return "" }
-        set text [encoding convertfrom utf-8 [read $fh]]
+        set text [::lyn::util::text [read $fh]]
         close $fh
         return [if {[string index $text end] eq "\n"} {string range $text 0 end-1}]
     }
@@ -117,7 +117,7 @@ namespace eval ::lyn::taskruns {
             set said [list skipped "" $still_running]
         } elseif {[catch {uplevel #0 $load} why]} {
             lappend said "The app didn't start: [::lyn::mask::message $why]"
-        } elseif {[set at [find [encoding convertfrom utf-8 [::lyn::crypto::hex_decode $task]]]] < 0} {
+        } elseif {[set at [find [::lyn::util::text [::lyn::crypto::hex_decode $task]]]] < 0} {
             lappend said {`lynt schedule:run` doesn't know this task: register it in the file that "bootstrap" in lyn.json names}
         } else {
             set tasks [::lyn::schedule::list_tasks]

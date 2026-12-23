@@ -80,8 +80,9 @@ namespace eval ::lyntest {
         assert_eq "[dict get $all categories] [dict get $all tags] [dict get $all source] [dict get $all empty]" "General 日本 7 a registry.json 0"
 
         # A list alone, an empty one, and one that isn't a list
-        _hub [list */registry.json [_ok_with {[{"file": "A.lynt"}]}]]
+        _hub [list */registry.json [_ok_with "\[{\"file\": \"A.lynt\", \"category\": \"caf\xe9 z\"}\]"]]
         assert_eq [llength [_items a/b]] 1
+        assert_eq [dict get [lindex [_items a/b] 0] category] "caf\u00e9 z" "a list that isn't UTF-8"
         foreach json {{{"components": []}} {{"components": {"a": 1}}} {{"components": null}} {[]} {{}}} {
             _hub [list */registry.json [_ok_with $json]]
             assert_eq [dict get [::lyn::json::unwrap [::lyn::registry::listing a/b main]] empty] 1 $json
@@ -524,7 +525,7 @@ namespace eval ::lyntest {
         set linux [::lyn::demo::_confined /usr/bin/bwrap $dir]
         foreach word {--unshare-all --die-with-parent --new-session --remount-ro} { assert_true {$word in $linux} "$word: $linux" }
         assert_true {![regexp {(?:^| )--(?:bind|dev-bind|share-net|tmpfs)} $linux]} $linux
-        foreach path [::lyn::demo::_readable $dir] { assert_true {$path ne "/" && ![string match "[file normalize ~]" $path]} $path }
+        foreach path [::lyn::demo::_readable $dir] { assert_true {$path ni [list / [file normalize $::env(HOME)]] && [lindex [file system $path] 0] eq "native"} $path }
         file delete -force $dir
     }
 

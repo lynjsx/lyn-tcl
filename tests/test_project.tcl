@@ -120,6 +120,13 @@ namespace eval ::lyntest {
         file delete -force $home
     }
 
+    test_case "lynt: prints names for which the terminal has no characters" {
+        set dir [make_project {app/boot.tcl "namespace eval app { proc boot {appId rootDir} { ::lyn::schedule::call 日本 {* * * * *} list } }"} {{"bootstrap": "app/boot.tcl"}}]
+        set said [exec /usr/bin/env LC_ALL=en_US.ISO8859-1 [info nameofexecutable] [file join [::lyn::root_dir] bin lynt] schedule:list $dir]
+        assert_contains $said "* * * * *"
+        file delete -force $dir
+    }
+
     test_case "lynt new: leaves a folder with something in it alone" {
         set home [make_temp_dir new]
         _lynt_ok new $home/app

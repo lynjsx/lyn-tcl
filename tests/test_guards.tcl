@@ -391,6 +391,9 @@ proc Home {} {
         assert_true {![file exists $marker]} "no file written by a body"
         set res [::lyn::outbound::request GET "$base/echo?q=\{a,b\}\[1-3\]&r=-K" {} "" 5000 1]
         assert_contains [dict get [::lyn::json::parse_plain [dict get $res body]] url] "r=-K"
+        # An answer that isn't UTF-8 comes as it is
+        set res [::lyn::outbound::request GET $base/latin {} "" 5000 1]
+        assert_eq [list [dict get $res body] [dict get $res bytes]] [list "caf\u00e9" "caf\xe9"]
         file delete -force $dir
     }
 
@@ -464,7 +467,7 @@ proc Home {} {
 
     test_case "Keys: private keys are written to files nobody else can read or predict" {
         set f [::lyn::util::private_temp_file key "secret"]
-        assert_eq [format %04o [expr {[file attributes $f -permissions] & 0777}]] 0600
+        assert_eq [string range [file attributes $f -permissions] end-2 end] 600
         file delete $f
         set kp [::lyn::crypto::ed25519_keygen]
         assert_contains [dict get $kp privatePem] "PRIVATE KEY"

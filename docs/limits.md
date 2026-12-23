@@ -44,10 +44,10 @@ What version 0.2.1 doesn't do, or does differently than you may expect.
 
 - Changes in `.tcl` files need a restart of `lynt serve`.
 - `lynt new` has one kind of app.
-- Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 can.
+- Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 and 9 can.
 - The language server shows errors and completes a few names; it has no definitions or hover texts. There is no VS Code extension yet.
 
 ## Not tested
 
-The tests run in CI with Tcl 8.6 on Ubuntu (x86-64 and ARM64) and with Tcl 8.5.9 on macOS. Tcl 9 and Windows aren't tested, nor real S3, SMTP, Redis and
-OAuth services: the tests use stand-ins on the same computer.
+The tests run in CI with Tcl 8.6 on Ubuntu (x86-64 and ARM64), with Tcl 9.0 on Ubuntu and with Tcl 8.5.9 on macOS. Windows isn't tested, nor
+real S3, SMTP, Redis and OAuth services: the tests use stand-ins on the same computer.

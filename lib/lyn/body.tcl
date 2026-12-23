@@ -7,7 +7,7 @@ namespace eval ::lyn::body {
         set raw [dict get $req body]
         if {[string length $raw] > $maxBytes} { ::lyn::throw_http 413 "The body is larger than $maxBytes bytes" }
         if {[::lyn::util::trim $raw] eq ""} { return [::lyn::json::jobj [dict create]] }
-        if {[catch {::lyn::json::parse [encoding convertfrom utf-8 $raw]} v] || [::lyn::json::jtype $v] ne "object"} {
+        if {[catch {::lyn::json::parse [::lyn::util::text $raw]} v] || [::lyn::json::jtype $v] ne "object"} {
             ::lyn::throw_http 400 "Send a JSON object"
         }
         return $v

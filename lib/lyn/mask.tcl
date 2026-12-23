@@ -34,7 +34,7 @@ namespace eval ::lyn::mask {
         if {[string length $bytes] <= $max && [string length $s] <= $max + 1} { return $s }
         set at [expr {min($max, [string length $bytes])}]
         while {$at > 0 && [string match "\[\x80-\xbf\]" [string index $bytes $at]]} { incr at -1 }
-        return "[encoding convertfrom utf-8 [string range $bytes 0 [expr {$at - 1}]]]\u2026"
+        return "[::lyn::util::text [string range $bytes 0 [expr {$at - 1}]]]\u2026"
     }
 
     # What `secrets` leaves of an error's message, at most 1,000 characters of it

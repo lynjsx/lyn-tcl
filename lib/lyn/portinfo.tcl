@@ -105,5 +105,5 @@ namespace eval app::api {
     }
 
     # The Docs tab of the Admin Console: {sections: [{id label icon keywords html}]}
-    proc admin_docs {} { return [::lyn::json::parse [encoding convertfrom utf-8 [_bytes admin-docs.json]]] }
+    proc admin_docs {} { return [::lyn::json::parse [::lyn::util::text [_bytes admin-docs.json]]] }
 }

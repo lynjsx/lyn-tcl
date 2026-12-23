@@ -490,6 +490,20 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    test_case "Studio, profiler: an answer's size is the bytes that leave, and only text has a preview" {
+        lassign [_studio_app {ui/api/answers.lynt "namespace eval app::api {
+            # @Route(\"GET\", \"/bytes\")
+            proc bytes {} { return \[::lyn::http::response 200 {{Content-Type application/octet-stream}} \\xff\\x00\\xfe\] }
+            # @Route(\"GET\", \"/words\")
+            proc words {} { return \[::lyn::http::response_text \\u65e5\\u672c\] }
+        }"}] app t dir
+        assert_eq [dict get [::lyn::testing::get $t /bytes] body] "\xff\x00\xfe"
+        ::lyn::testing::get $t /words
+        foreach e [lrange [dict get [_studio $t profiler] entries] 0 1] { lappend said [dict get $e path] [dict get $e response size] [dict get $e response preview] }
+        assert_eq $said [list /words 6 "\u65e5\u672c" /bytes 3 ""]
+        _studio_end $dir
+    }
+
     test_case "Studio, cache: keys of any kind, and no values" {
         lassign [_studio_app] app t dir
         set odd [list "a b" "\u540d" "it's \"q\"" "</script>" "line\nbreak" -nocase "a(b)" "\$x \[exit\]" "\x7b"]

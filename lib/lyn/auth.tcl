@@ -644,11 +644,11 @@ namespace eval ::lyn::auth {
         if {![::lyn::crypto::constant_time_eq $sig $expectedSig]} {
             ::lyn::throw_http 401 "Invalid token signature"
         }
-        set hdr [::lyn::json::parse_plain [encoding convertfrom utf-8 [::lyn::crypto::b64url_decode $h64]]]
+        set hdr [::lyn::json::parse_plain [::lyn::util::text [::lyn::crypto::b64url_decode $h64]]]
         if {![dict exists $hdr alg] || [dict get $hdr alg] ne "HS256"} {
             ::lyn::throw_http 401 "Unsupported JWT algorithm (H-16)"
         }
-        set claims [::lyn::json::parse_plain [encoding convertfrom utf-8 [::lyn::crypto::b64url_decode $b64]]]
+        set claims [::lyn::json::parse_plain [::lyn::util::text [::lyn::crypto::b64url_decode $b64]]]
         set now [clock seconds]
         if {![dict exists $claims exp] || ([dict get $claims exp] + 30) < $now} {
             ::lyn::throw_http 401 "Token expired"

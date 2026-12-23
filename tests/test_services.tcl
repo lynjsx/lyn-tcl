@@ -115,6 +115,24 @@ namespace eval ::lyntest {
         assert_eq [::lyn::cache::get name gone] gone
         ::lyn::cache::forget typed
         assert_eq [::lyn::cache::get typed gone] gone
+        # What another program put there needn't be UTF-8
+        set other [socket 127.0.0.1 [dict get $s redis]]
+        fconfigure $other -translation binary
+        foreach words [list {AUTH {redis pass}} {SELECT 2} [list SET t:odd "s\xffz"] [list SET "t:caf\xe9" sx] [list SADD t:tag:odd "t:caf\xe9"]] {
+            puts -nonewline $other "*[llength $words]\r\n"
+            foreach w $words { puts -nonewline $other "\$[string length $w]\r\n$w\r\n" }
+            flush $other
+            assert_true {[string index [gets $other] 0] in {+ :}} [lindex $words 0]
+        }
+        assert_eq [::lyn::cache::get odd] "\u00ffz"
+        set keys [list]
+        foreach e [dict get [::lyn::cache::listing] entries] { lappend keys [dict get $e key] }
+        assert_eq [lsort $keys] [lsort [list empty odd "caf\u00e9" r]]
+        ::lyn::cache::flush_tag odd
+        puts -nonewline $other "*3\r\n\$3\r\nDEL\r\n\$5\r\nt:odd\r\n\$6\r\nt:caf\xe9\r\n"
+        flush $other
+        assert_eq [gets $other] ":2\r"
+        close $other
         # The connection broke: the next command opens a new one
         close $::lyn::cache::chan
         assert_throws {::lyn::cache::use_redis 127.0.0.1 [dict get $s redis] {password wrong}} "WRONGPASS"

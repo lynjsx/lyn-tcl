@@ -47,6 +47,9 @@ namespace eval tour::pages {
 
 Others stop with a message: work the value out above the `return`, or use the method in a handler.
 
+Text is counted as the browser counts it: an emoji is two characters, for `length` and `slice` as for `[string length $x]` where it
+[follows state](#tcl-that-follows-state). Elsewhere it depends on your Tcl: one in Tcl 9, two in 8.6, four in 8.5.
+
 ## In handlers only
 
 `window`, `document`, `localStorage`, `setTimeout`, `fetch`, `confirm`, `Date`, `FormData` and the rest of the browser, and:

@@ -151,7 +151,8 @@ namespace eval ::lyntest {
         }
     }
 
-    # Each input in a block that keeps the server's elements (%in%: keep) and in one that builds them again (copy)
+    # Each input in a block that keeps the server's elements (%in%: keep), behind text and values in one, and in a block that
+    # builds them again (copy)
     variable typed_fields {
         <input id="%in%-text" value={$text} onInput={e => $text = e.target.value} />
         <input id="%in%-search" type="search" value={$text} />
@@ -192,7 +193,7 @@ namespace eval app::pages {
         return (
             <form>
                 <p id="n">{$n}</p>
-                <div>{$open ? <section>{$n}%keep%<input id="both-keep" type="radio" name="both" checked={$pick === "b"} /></section> : null}</div>
+                <div>{$open ? <section>{$n} of {$num} %keep%<input id="both-keep" type="radio" name="both" checked={$pick === "b"} /></section> : null}</div>
                 <div>{$open ? <section><b>x</b><i>{$n}</i>{$n >= 0 ? <u>%copy%<input id="both-copy" type="radio" name="both" checked={$pick === "a"} /></u> : null}</section> : null}</div>
                 <ul>{$rows.map(r => <li key={r}><b>{$n}</b>{r > 0 ? <u><input id={"row-" + r} type="radio" name="row" checked={r === $zero + 1} /></u> : null}</li>)}</ul>
             </form>

@@ -229,7 +229,7 @@ namespace eval ::lyn::project {
         variable unsaved
         if {[dict exists $unsaved $path]} { return [dict get $unsaved $path] }
         set fh [open $path r]
-        fconfigure $fh -encoding utf-8
+        ::lyn::util::text_file $fh
         set text [read $fh]
         close $fh
         return $text

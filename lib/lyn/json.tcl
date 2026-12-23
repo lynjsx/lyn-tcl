@@ -61,13 +61,26 @@ namespace eval ::lyn::json {
         return $p
     }
 
-    # The character with a code point; those beyond \uffff as two halves, which this Tcl can hold
+    # The character with a code point; those beyond \uffff as two halves where Tcl has no others
     proc codepoint {cp} {
-        if {$cp > 0xffff && $cp <= 0x10ffff} {
+        if {$cp > 0xffff && $cp <= 0x10ffff && !$::lyn::util::tcl9} {
             incr cp -0x10000
             return [format %c%c [expr {0xd800 + ($cp >> 10)}] [expr {0xdc00 + ($cp & 0x3ff)}]]
         }
         return [format %c $cp]
+    }
+
+    # The character of \ud83c\udf75 or \u00e9 in JSON and JavaScript. `i` is where the first four digits begin, and then what follows
+    proc escaped {s iVar} {
+        upvar 1 $iVar i
+        scan [string range $s $i [expr {$i + 3}]] %x cp
+        incr i 4
+        if {$cp >= 0xd800 && $cp < 0xdc00 && [regexp {\A\\u([dD][c-fC-F][0-9a-fA-F]{2})} [string range $s $i [expr {$i + 5}]] -> half]} {
+            incr i 6
+            scan $half %x low
+            set cp [expr {0x10000 + (($cp - 0xd800) << 10) + $low - 0xdc00}]
+        }
+        return [codepoint $cp]
     }
 
     # Key lookup on typed object jval
@@ -232,9 +245,7 @@ namespace eval ::lyn::json {
                         if {[string length $hex] != 4 || ![string is xdigit -strict $hex]} {
                             return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid \\uXXXX escape at offset $i"
                         }
-                        incr i 4
-                        scan $hex %x cp
-                        append out [format %c $cp]
+                        append out [escaped $s i]
                     }
                     default {
                         return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid JSON escape '\\$esc'"
