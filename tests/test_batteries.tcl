@@ -263,6 +263,80 @@ namespace eval ::lyntest {
         ::lyn::db::reset
     }
 
+    test_case "Jobs: pages read that one failed, and why only when the error is for visitors; the log and the list have the reason" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::queue::register fails {apply {{payload job} { eval [dict get $payload how] }}}
+        foreach {how told} {
+            {error "can't open /srv/shop/secret.key"} "The job failed"
+            {::lyn::throw_http 422 "The file has no rows"} "The file has no rows"
+            {::lyn::db::query {SELECT pin FROM nowhere}} "The job failed"
+        } {
+            set id [::lyn::queue::dispatch fails [dict create how $how]]
+            ::lyn::queue::work
+            set p [::lyn::queue::job_progress $id]
+            assert_eq [list [dict get $p status] [dict get $p message] [dict get $p error]] [list failed $told $told]
+            set event [lindex [::lyn::db::query {SELECT payload FROM _lyn_live_events ORDER BY id DESC LIMIT 1}] 0]
+            assert_eq [dict get [::lyn::json::parse_plain [dict get $event payload]] message] $told
+            set kept [dict get [lindex [::lyn::queue::failed 1] 0] error_message]
+            assert_contains $kept [lindex {{secret.key} {no rows} {no such table}} [incr n]-1]
+        }
+        ::lyn::queue::register unknown {}
+        dict unset ::lyn::queue::handlers unknown
+        set id [::lyn::queue::dispatch unknown]
+        ::lyn::queue::work
+        assert_eq [dict get [::lyn::queue::job_progress $id] error] "The job failed"
+        ::lyn::db::reset
+    }
+
+    test_case "Jobs: a worker goes on when its database was away for a moment, and in the one that took its place" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_project {}]
+        set file $dir/jobs.sqlite
+        # A database with jobs, as one file
+        set fill {{file words} {
+            ::lyn::db::connect sqlite:$file
+            foreach w $words { ::lyn::queue::dispatch note [dict create word $w] }
+            ::lyn::db::query {PRAGMA wal_checkpoint(TRUNCATE)}
+            ::lyn::db::reset
+        }}
+        set ::_done [list]
+        set ::_dir $dir
+        ::lyn::queue::register note {apply {{payload job} {
+            lappend ::_done [set word [dict get $payload word]]
+            if {$word eq "away"} {
+                foreach end {"" -wal -shm} { if {[file exists $::_dir/jobs.sqlite$end]} { file rename $::_dir/jobs.sqlite$end $::_dir/kept$end } }
+                exec /bin/sh -c {sleep 1; for end in -wal -shm ""; do if [ -f "$0/kept$end" ]; then mv "$0/kept$end" "$0/jobs.sqlite$end"; fi; done} $::_dir >/dev/null 2>/dev/null &
+            }
+            if {$word eq "other"} { file rename -force $::_dir/next.sqlite $::_dir/jobs.sqlite }
+        }}}
+        apply $fill $file {one away two}
+        ::lyn::db::connect sqlite:$file
+        set ::lyn::db::patience_ms 20000
+        assert_eq [::lyn::queue::work] 3
+        assert_eq $::_done {one away two} "each of them once"
+        assert_eq [::lyn::db::query {SELECT status FROM _lyn_job_progress}] {{status completed} {status completed} {status completed}}
+        ::lyn::db::reset
+        file delete $file $file-wal $file-shm
+        set ::_done [list]
+        apply $fill $file {other lost}
+        apply $fill $dir/next.sqlite {three four}
+        ::lyn::db::connect sqlite:$file
+        ::lyn::queue::work
+        assert_eq $::_done {other three four}
+        # A web server doesn't wait: everybody would
+        set ::lyn::db::patience_ms 0
+        file delete $file $file-wal $file-shm
+        set from [clock milliseconds]
+        assert_throws {::lyn::queue::work} "was removed while the app was running"
+        assert_true {[clock milliseconds] - $from < 2000}
+        ::lyn::db::reset
+        file delete -force $dir
+        unset ::_done ::_dir
+    }
+
     test_case "Jobs: one whose workers keep dying ends as failed" {
         clean_slate
         ::lyn::db::connect sqlite::memory:
@@ -602,6 +676,59 @@ proc News {{first:array ""}} {
         assert_eq $got [list $last {{news b {}} {other c {}}}]
         ::_live_writer close
         _live_start
+    }
+
+    test_case "Upgrade: a database of 0.2.3 with roles, a group, jobs, a failed job and live events in it goes on working" {
+        clean_slate
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        # What 0.2.3 made and wrote
+        ::lyn::db::execute_text {
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT);
+            INSERT INTO users VALUES (2, 'Bo', 'bo@x.io', 'user'), (3, 'Cy', 'cy@x.io', 'user');
+            CREATE TABLE _lyn_roles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', is_system INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+            INSERT INTO _lyn_roles VALUES (1, 'Cards', 'cards', '', 0, 1766500000);
+            CREATE TABLE _lyn_role_permissions (role_id INTEGER NOT NULL, permission_key TEXT NOT NULL, PRIMARY KEY (role_id, permission_key));
+            INSERT INTO _lyn_role_permissions VALUES (1, 'cards.view');
+            CREATE TABLE _lyn_user_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+            INSERT INTO _lyn_user_groups VALUES (1, 'Crew', 'crew', '', 1766500000);
+            CREATE TABLE _lyn_group_roles (group_id INTEGER NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (group_id, role_id));
+            INSERT INTO _lyn_group_roles VALUES (1, 1);
+            CREATE TABLE _lyn_group_members (group_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (group_id, user_id));
+            INSERT INTO _lyn_group_members VALUES (1, '3');
+            CREATE TABLE _lyn_user_roles (user_id TEXT NOT NULL, role_id INTEGER NOT NULL, PRIMARY KEY (user_id, role_id));
+            INSERT INTO _lyn_user_roles VALUES ('2', 1);
+            CREATE TABLE _lyn_custom_permissions (key TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT 'Custom', description TEXT NOT NULL DEFAULT '');
+            CREATE TABLE _lyn_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, priority INTEGER NOT NULL DEFAULT 0, available_at INTEGER NOT NULL, reserved_at INTEGER NULL, reserved_by TEXT NULL, unique_key TEXT NULL, last_error TEXT NULL, created_at INTEGER NOT NULL, owner TEXT NULL);
+            INSERT INTO _lyn_jobs (id, name, payload, available_at, created_at) VALUES (2, 'greet', '{"word":"two"}', 1766500000, 1766500000);
+            CREATE TABLE _lyn_job_unique_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, unique_key TEXT NOT NULL, job_id INTEGER NOT NULL, created_at INTEGER NOT NULL, UNIQUE(queue, unique_key));
+            CREATE TABLE _lyn_failed_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, name TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL, error_message TEXT NOT NULL, failed_at INTEGER NOT NULL);
+            INSERT INTO _lyn_failed_jobs VALUES (1, 'default', 'greet', '{"word":"one"}', 1, 'no paper', 1766500000);
+            CREATE TABLE _lyn_job_progress (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL UNIQUE, queue TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, message TEXT NULL, result TEXT NULL, error TEXT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, owner TEXT NULL);
+            INSERT INTO _lyn_job_progress (job_id, queue, name, status, updated_at, expires_at) VALUES (2, 'default', 'greet', 'pending', 1766500000, 1766600000);
+            CREATE TABLE _lyn_live_events (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL);
+            INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES ('news', 'change', '1', strftime('%s', 'now')), ('news', 'change', '2', strftime('%s', 'now'));
+        }
+        foreach {id name} {2 Bo 3 Cy} { assert_eq [::lyn::permissions::effective_permissions [dict create id $id name $name role user]] cards.view $name }
+        assert_eq [dict get [::lyn::permissions::create_role More more "" {a.b}] id] 2
+        assert_eq [dict get [lindex [::lyn::queue::failed] 0] error_message] "no paper"
+        set ::_done [list]
+        ::lyn::queue::register greet {apply {{payload job} { lappend ::_done [dict get $payload word] }}}
+        assert_eq [::lyn::queue::work] 1
+        assert_eq [::lyn::queue::retry_failed] 1
+        ::lyn::queue::work
+        assert_eq $::_done {two one}
+        ::lyn::queue::register greet {apply {{payload job} { error "no ink" }}}
+        ::lyn::queue::dispatch greet
+        ::lyn::queue::work
+        assert_eq [dict get [lindex [::lyn::queue::failed] 0] exception_class] error
+        # A page that was open meanwhile has seen event 1
+        foreach name {news} { ::lyn::live::channel $name {apply {{user params} { return 1 }}} }
+        ::lyn::live::publish news change 3
+        assert_eq [lindex [_live_after 1] 1] {{news change 2} {news change 3}}
+        ::lyn::live::reset
+        ::lyn::db::reset
+        unset ::_done
     }
 
     test_case "Auth: an option that doesn't exist is an error" {

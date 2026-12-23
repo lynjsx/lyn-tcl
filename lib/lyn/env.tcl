@@ -5,12 +5,14 @@ namespace eval ::lyn::env {
     variable unset_keys [dict create]
     variable loaded [dict create]    ;# what .env files said, for Studio
     variable unreadable 0            ;# the last .env file is there, but can't be read
+    variable told [list]             ;# {name value} of the environments that nobody knows and that were named already
 
     proc reset {} {
         variable overrides
         variable unset_keys
         variable loaded [dict create]
         variable unreadable 0
+        variable told [list]
         set overrides [dict create]
         set unset_keys [dict create]
     }
@@ -113,15 +115,25 @@ namespace eval ::lyn::env {
         return [if {$n eq ""} {set default} else {set n}]
     }
 
-    # H-02: fail-closed production detection. Settings that can't be read may say production
+    # H-02: fail-closed production detection. Settings that can't be read may say production, and so may a name that isn't known
+    # (staging, prodution)
     proc is_production {} {
         variable unreadable
         if {$unreadable} { return 1 }
         foreach k {APP_ENV LYN_ENV} {
             set v [string tolower [::lyn::util::trim [get $k ""]]]
-            if {$v in {production prod}} { return 1 }
+            if {$v in {"" development dev local test testing}} { continue }
+            if {$v ni {production prod}} { _tell_unknown $k [::lyn::util::trim [get $k]] }
+            return 1
         }
         return 0
+    }
+
+    proc _tell_unknown {key name} {
+        variable told
+        if {[list $key $name] in $told} { return }
+        lappend told [list $key $name]
+        catch {puts stderr "$key=[::lyn::mask::cut [regsub -all {[[:cntrl:]]+} $name " "] 100] isn't an environment that Lyn knows, so it counts as production. For development, write development, dev, local or test"}
     }
 
     # H-03: require >= 32 bytes for cryptographic signing secrets

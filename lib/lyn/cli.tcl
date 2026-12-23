@@ -222,7 +222,7 @@ More:
         if {$most eq "" || $most < 0} { error "--max-jobs is how many jobs to run at most (0: all of them), not '[_option $options max-jobs]'" }
         load_app [_dir $words] 1
         switch -- $command {
-            queue:work { say "Processed [::lyn::queue::work [_option $options queue default] $most] job(s)." }
+            queue:work { set ::lyn::db::patience_ms 30000; say "Processed [::lyn::queue::work [_option $options queue default] $most] job(s)." }
             queue:status { say [::lyn::json::encode [::lyn::json::from_dict [::lyn::queue::stats] {pending delayed reserved failed}] 0 1] }
             queue:failed {
                 foreach f [::lyn::queue::failed 100] {

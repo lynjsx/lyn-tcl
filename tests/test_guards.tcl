@@ -114,7 +114,7 @@ proc Home {} {
         foreach comment {
             "@param id the note" "@param {string} id" "@return its text" "@returns(string)" "@author Ann" "@authors Ann, Bo" "@note not for guests" "@todo(ann) later" "@see list_notes"
             "@throws LYN_HTTP" "@deprecated" "@since 0.3" "@example f 1" "@private" "@var x" "@test" "@shop.example is ours" "@types/node" "@auth/core is a package" "@server.example has it" "@admin-team" "ann@auth.example" "write to auht@shop.example"
-            "@home we do it so" "@maya: is that right?" "@date 2026-12-23" "uses @atuh"
+            "@home we do it so" "@maya: is that right?" "@dan: please check" "@cat 5 cable" "@scan all of them" "@auto generated" "@oauth flow" "@man page" "@can't be empty" "@date 2026-12-23" "uses @atuh"
         } {
 
             assert_eq [_reads "# @Server\n# $comment\n$body"] "" $comment

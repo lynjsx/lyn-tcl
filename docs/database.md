@@ -53,8 +53,10 @@ Values always go through `?`, never into the text.
 
 The address of another database, such as `postgres://…`, is an error when the app starts. So are parameters (`file:app.sqlite?mode=ro`).
 
-When the file is replaced while the app runs, as when you put back a copy, the next request opens the new one. When it is removed, every query is
-an error until there is one again. A copy of a running app's file needs its `-wal` file, too, or is made with SQLite's `VACUUM INTO`.
+When another file is put in its place while the app runs (`mv copy.sqlite app.sqlite`), the next request opens the new one. When it is removed, every
+query is an error until there is one again. A transaction that is open at that moment is an error, and `lynt queue:work` waits up to 30 seconds for the
+file to come back. Don't write over the file with `cp` while the app runs: it stays the same file for SQLite, whose `-wal` file still has the old
+changes, and they win. A copy of a running app's file needs its `-wal` file, too, or is made with SQLite's `VACUUM INTO`.
 
 When SQLite ends a transaction by itself, because the disk is full for example, every later statement in the same `::lyn::db::transaction` is an
 error: nothing of it is kept.

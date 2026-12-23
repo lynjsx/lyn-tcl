@@ -592,6 +592,35 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    test_case "Generated page: columns that hold secrets are left out and named, unless somebody asks for them" {
+        foreach {app t dir} [_studio_app] {}
+        ::lyn::db::execute {CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, "apiKey" TEXT NOT NULL DEFAULT '')}
+        ::lyn::db::execute {INSERT INTO members VALUES (1, 'Ann', '$2y$hash-of-ann', 'tok-1234', 'key-5678')}
+        ::lyn::db::execute {CREATE TABLE vault (id INTEGER PRIMARY KEY, secret TEXT)}
+        set made [_studio $t ui/crud {{"model":"Member"}}]
+        assert_eq [dict get $made table] members
+        set text [get_file $dir/[dict get $made path]]
+        assert_contains $text "# Left out, because they hold secrets: password_hash, remember_token, apiKey.\n"
+        assert_contains $text "# A new row can't be saved without password_hash (NOT NULL): give it a value in save_member.\n"
+        assert_eq [dict get [lindex [_call $t list_members] 1] items] {{id 1 name Ann}}
+        # Nor by a search, by the order, or in the page itself
+        assert_eq [dict get [lindex [_call $t list_members [_js hash-of]] 1] total] 0
+        assert_eq [lindex [_call $t list_members [_js ""] [_js password_hash]] 0] 200
+        set page [dict get [::lyn::testing::get $t /members] body]
+        assert_contains $page Ann
+        foreach hidden {hash-of-ann tok-1234 key-5678 remember_token} { assert_not_contains $page $hidden }
+        # What it saves leaves them as they are
+        assert_eq [lindex [_call $t save_member [::lyn::json::parse {{"id": 1, "name": "Anna", "password_hash": "mine"}}]] 0] 200
+        assert_eq [::lyn::db::query {SELECT name, password_hash FROM members}] {{name Anna password_hash {$2y$hash-of-ann}}}
+        # Named by the developer, they are taken; a table with nothing else has no page by itself
+        set made [_studio $t ui/crud {{"model":"Member","fields":"name:string,password_hash:string","force":true}}]
+        assert_not_contains [get_file $dir/[dict get $made path]] "Left out"
+        assert_contains [body_text [::lyn::testing::get $t /members]] hash-of-ann
+        assert_contains [_studio_no $t 422 ui/crud {{"model":"vault"}}] "no column that a page can show by itself"
+        assert_eq [glob -nocomplain $dir/ui/pages/vault*] ""
+        _studio_end $dir
+    }
+
     test_case "Generated page: for a table that is there, with a sign-in, and for long lists" {
         foreach {app t dir} [_studio_app] {}
         ::lyn::db::execute {CREATE TABLE "Order_Lines" (id INTEGER PRIMARY KEY, "select" TEXT, qty INTEGER NOT NULL, "odd name" TEXT, secret TEXT)}

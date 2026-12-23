@@ -283,15 +283,19 @@ namespace eval ::lyn::uikit {
             if {"id" ni $names} { ::lyn::throw_http 422 "The table '$table' has no id column, which a CRUD page finds its rows by" }
             foreach f $fields { if {[dict get $f name] ni $names} { ::lyn::throw_http 422 "The table '$table' has no column '[dict get $f name]'" } }
         }
+        # Columns with a password or a token are left out, unless somebody asked for them by name: {name needed} of each
+        set secret [list]
         if {![llength $fields]} {
             foreach c $columns {
                 set n [dict get $c name]
-                if {[dict get $c pk] || ![_usable $n] || $n in {id created_at updated_at deleted_at} || [::lyn::redact::is_sensitive $n]} { continue }
+                if {[dict get $c pk] || ![_usable $n] || $n in {id created_at updated_at deleted_at}} { continue }
+                if {[::lyn::redact::is_sensitive $n]} { lappend secret $n [expr {[dict get $c notnull] && [dict get $c dflt_value] eq ""}]; continue }
                 lappend fields [_field $n [_type_of_column [dict get $c type]] [expr {[dict get $c notnull] && [dict get $c dflt_value] eq ""}]]
             }
         }
+        if {![llength $fields] && $exists} { ::lyn::throw_http 422 "The table '$table' has no column that a page can show by itself: name the ones you want as fields (--fields=name:string)" }
         if {![llength $fields]} { set fields [list [_field name string 1] [_field status string 0]] }
-        return [dict create singular $singular plural $plural table $table exists $exists fields $fields]
+        return [dict create singular $singular plural $plural table $table exists $exists fields $fields secret $secret]
     }
 
     # The page's text
@@ -313,6 +317,11 @@ namespace eval ::lyn::uikit {
         }
         set guard [expr {$auth ? "    # @Auth\n" : ""}]
         set open [expr {$auth ? "" : "# Everyone can open this page and call its functions: put # @Auth above each to ask for a sign-in.\n"}]
+        if {[dict size [dict get $plan secret]]} {
+            append open "# Left out, because they hold secrets: [join [dict keys [dict get $plan secret]] {, }].\n"
+            set needed [dict keys [dict filter [dict get $plan secret] value 1]]
+            if {[llength $needed]} { append open "# A new row can't be saved without [join $needed { and }] (NOT NULL): give it a value in save_[snake [dict get $plan singular]].\n" }
+        }
         set text [_resource templates crud.lynt]
         # One of the two ways to show the rows
         foreach {mark keep} [list paged [expr {!$virtual}] virtual $virtual] {

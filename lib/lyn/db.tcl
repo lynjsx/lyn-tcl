@@ -130,6 +130,26 @@ namespace eval ::lyn::db {
         }
     }
 
+    # Whether the file of an open database isn't at its path any more
+    proc _moved {name} {
+        variable files
+        return [expr {[dict exists $files $name] && [_which [lindex [dict get $files $name] 0]] ne [lindex [dict get $files $name] 1]}]
+    }
+
+    # Runs a script that may be run again: while its database can't be read, as when somebody puts back a copy of it, a worker
+    # tries for some seconds more. Not a web server, whose visitors all wait meanwhile
+    variable patience_ms 0
+    proc patiently {script} {
+        variable patience_ms
+        set until [expr {[clock milliseconds] + $patience_ms}]
+        while {1} {
+            check_files
+            set rc [catch {uplevel 1 $script} res opts]
+            if {$rc != 1 || ![is_error $opts 1] || [clock milliseconds] >= $until} { return -options [dict incr opts -level] $res }
+            after 250
+        }
+    }
+
     # An error of a statement says so in its code: {LYN_DB 26}, with SQLite's number
     proc _failed {cmd opts} {
         set number 1
@@ -481,7 +501,13 @@ namespace eval ::lyn::db {
             dict set after_commit_cbs $name [list]
             return -options $opts $res
         }
-        if {[catch {$cmd eval "COMMIT"} why commit]} {
+        # (in a file that was replaced or removed meanwhile nobody would see it)
+        set moved [_moved $name]
+        if {[catch {
+            if {$moved} { return -code error -errorcode LYN_DB_UNREADABLE "The database file was replaced or removed during the transaction, so nothing of it was kept" }
+            $cmd eval "COMMIT"
+        } why commit]} {
+            if {!$moved} { set commit [_failed $cmd $commit] }
             # (a foreign key that is checked at the end): nothing of it is written, and nothing stays open
             catch {$cmd eval "ROLLBACK"}
             dict set in_tx $name 0

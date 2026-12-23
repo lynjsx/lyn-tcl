@@ -597,7 +597,8 @@ DROP TABLE person;
         set file [lindex [glob -tails -directory $dir/ui/pages p*.lynt] 0]
         set body [dict get [::lyn::testing::get $t /[file rootname $file]] body]
         assert_contains $body "ann@x.io"
-        assert_not_contains [get_file $dir/ui/pages/$file] password
+        # (but for the comment that says so)
+        assert_eq [regexp -all -inline -line {^.*password.*$} [get_file $dir/ui/pages/$file]] {{# Left out, because they hold secrets: password.}}
         ::lyn::db::reset
         file delete -force [file dirname $dir]
     }

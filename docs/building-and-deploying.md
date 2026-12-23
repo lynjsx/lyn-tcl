@@ -94,6 +94,8 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | A form, and any other body of an endpoint | 1 MB |
 | A form with files | 50 MB, 64 parts |
 
+`set ::lyn::http::max_body_bytes 5000000` in `app/boot.tcl` gives forms and other bodies of the app's endpoints more.
+
 ## Logs
 
 Errors go to stderr, so `journalctl -u shop` has them. Times are UTC:

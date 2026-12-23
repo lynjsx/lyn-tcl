@@ -209,11 +209,29 @@ namespace eval ::lyntest {
 
     test_case "Production: APP_ENV or LYN_ENV says so, and the other one can't take it back" {
         clean_slate
-        foreach {app lyn is} {production "" 1    "" production 1    production development 1    development prod 1    " Production " " " 1    development "" 0    "" "" 0    productions "" 0} {
+        foreach {app lyn is} {production "" 1    "" production 1    production development 1    development prod 1    " Production " " " 1    development "" 0    "" "" 0
+            DEV " local " 0    test testing 0    productions "" 1    staging "" 1    dev staging 1    development " Prod " 1    "" live 1} {
             ::lyn::env::set_var APP_ENV $app
             ::lyn::env::set_var LYN_ENV $lyn
             assert_eq [::lyn::env::is_production] $is "APP_ENV='$app' LYN_ENV='$lyn'"
         }
+        clean_slate
+    }
+
+    test_case "Production: an environment that Lyn doesn't know counts as it, and is named once" {
+        clean_slate
+        set dir [make_project {ui/pages/index.lynt "proc Home {} { return (<p>x</p>) }" .env "APP_ENV=prodution\n"} {{}}]
+        set script "source [list [::lyn::root_dir]/lib/lyn/lyn.tcl]
+            unset -nocomplain ::env(APP_ENV) ::env(LYN_ENV)
+            set app \[::lyn::app::new \[dict create project \[::lyn::project::new [list $dir]\]\]\]
+            foreach n {1 2} { puts \[::lyn::env::is_production\]; ::lyn::testing::get \[::lyn::testing::tester_new \$app\] / }
+            ::lyn::env::set_var LYN_ENV \"live\\nis it\"; ::lyn::env::set_var APP_ENV {}; ::lyn::env::is_production"
+        assert_eq [exec [info nameofexecutable] << $script 2> $dir/told.txt] "1\n1"
+        set told [split [string trim [get_file $dir/told.txt]] \n]
+        assert_eq [llength $told] 2 $told
+        assert_contains [lindex $told 0] "APP_ENV=prodution isn't an environment that Lyn knows, so it counts as production"
+        assert_contains [lindex $told 1] "LYN_ENV=live is it isn't"
+        file delete -force $dir
         clean_slate
     }
 
@@ -490,6 +508,13 @@ namespace eval app::api {
         assert_eq [file exists $dir/app.sqlite] 0
         apply $make $dir/app.sqlite 4
         assert_eq [apply $add $t] 5 "there is one again"
+        # In the middle of a transaction: what it wrote is in a file that nobody sees, so it fails
+        apply $make $dir/third.sqlite 6
+        assert_throws {::lyn::db::transaction {
+            ::lyn::db::execute {INSERT INTO words VALUES ('lost')}
+            file rename -force $dir/third.sqlite $dir/app.sqlite
+        }} "nothing of it was kept"
+        assert_eq [apply $add $t] 7
         ::lyn::db::reset
         file delete -force $dir
         clean_slate
@@ -1360,6 +1385,7 @@ proc inner {} { return secret }
             foreach {had left} [list $first 1 $last 0 x 2] {
                 assert_eq [regexp -all {(?n)^id: } [dict get [{*}$ask channels=news&since=0 [list Accept text/event-stream Last-Event-ID $had]] body]] $left "$store: Last-Event-ID $had"
             }
+            assert_eq [regexp -all {(?n)^id: } [dict get [{*}$ask channels=news&since=$last [list Accept text/event-stream Last-Event-ID $first]] body]] 0 "$store: the larger one counts"
             set tag [::lyn::http::get_header [{*}$ask channels=news&since=$last] ETag]
             assert_eq [dict get [{*}$ask channels=news&since=$last [list If-None-Match $tag]] status] 304 $store
             assert_eq [dict get [{*}$ask channels=news&since=0 [list If-None-Match $tag]] status] 200 "$store: there is something new"

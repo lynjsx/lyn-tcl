@@ -203,7 +203,7 @@ DB_DSN=sqlite:database/app.sqlite
 
 | Variable | Used for |
 | --- | --- |
-| `APP_ENV` | `production` turns on [production mode](building-and-deploying.md#what-production-mode-changes) |
+| `APP_ENV` | `production` (or `prod`) turns on [production mode](building-and-deploying.md#what-production-mode-changes). So does every name that isn't `development`, `dev`, `local`, `test` or `testing`, with a warning: a misspelled one must not open Studio to anybody. Without a name the app is in development |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. At least 32 bytes: `openssl rand -hex 32` |
 | `APP_NAME` | The name of the app: the pages of `lynt new` show it |
 | `DB_DSN` | The [database](database.md#which-file): `sqlite:` and a path, counted from the app's folder. Goes before `database` in `lyn.json` |

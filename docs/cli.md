@@ -38,7 +38,8 @@ lynt make:migration add_tags # database/migrations/<time>_add_tags.sql
 The files end in what [`"extension"`](project-structure.md#file-extensions) in `lyn.json` says, `lynt` or `ltcl`.
 
 A file that is there already, with either of the two, is never overwritten: the command stops, unless you add `--force`. For a table that exists, `make:crud` takes its
-columns.
+columns, but not those that hold secrets by their name (`password_hash`, `remember_token`, `api_key`): the page has a comment that names them. With
+`--fields` you get the ones you name.
 
 ## Components of the UI kit
 

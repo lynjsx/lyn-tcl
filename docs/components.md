@@ -308,7 +308,7 @@ Guards and other comments above a proc:
 | `# @Admin(…)` | A panel of the [admin console](admin.md) |
 
 One that is misspelled, or stands where it does nothing, is an error: `# @Atuh`, `# @auth` and `# @ratelimit(20, 60)` as well. Words of a
-documentation comment, such as `# @param`, `# @return` or an e-mail address, are none.
+documentation comment, such as `# @param` or `# @return`, a name (`# @dan: is this right?`) or an e-mail address are none.
 
 ## Drag and drop
 

@@ -55,8 +55,15 @@ All of the left side goes on working. [Upgrading an existing project](project-st
 - **Pages** answer `GET`, `HEAD` and `POST`. Other methods got the page as well; now they get 405.
 - **`.env`**: a comment is left out behind a value in quotes, too (`APP_ENV="production" # live`), and behind a tab. Before, quotes and comment
   were part of such a value, so this `APP_ENV` wasn't `production`.
+- **`APP_ENV` and `LYN_ENV`**: a name that Lyn doesn't know, such as `staging` or a misspelled `prodution`, counts as production, and the terminal
+  says so. Before, the app ran in development, with Studio. For development, write `development`, `dev`, `local`, `test` or `testing`, or nothing.
+- **Failed jobs**: pages that ask `::lyn::queue::job_progress` or listen on `job:<id>` read [`The job failed`](queue-and-schedule.md#what-pages-learn-of-a-failed-job);
+  `error` had the error's own words before, and `message` was `Failed`. An error of `::lyn::throw_http` reaches them as it is. The log names each
+  job that fails, with the reason.
+- **`lynt make:crud`** for a table that exists leaves out columns that hold secrets, such as `password_hash`, and names them in a comment of the page.
+  Pages that 0.2.3 made have such columns in the list, in the form and in what the browser gets: look for them.
 - **Database file**: when it is replaced while the app runs, the next request opens the new one. When it is removed, queries are errors until it
-  is back. Before, the app went on writing into the old file, which nobody saw any more.
+  is back. Before, the app went on writing into the old file, which nobody saw any more. `lynt queue:work` waits up to 30 seconds for it.
 - **A transaction that SQLite ended by itself**, when the disk was full for example: later statements in the same `::lyn::db::transaction` are
   errors. Before, they were written although the transaction failed.
 - **Schedules like cron**: `5/15` is from 5 on, every 15 (it was 5 alone), and a day field that begins with `*`, such as `*/2`, and a weekday have

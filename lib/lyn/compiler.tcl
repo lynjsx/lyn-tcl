@@ -259,11 +259,11 @@ namespace eval ::lyn::compiler {
     variable attribute_words {Route Server Auth Can Permission Middleware RateLimit Service Admin}
 
     # What documentation tools and people write in comments
-    variable comment_words {abstract access alias api arg argument arguments args async attention author authors brief bug callback category change changelog class code const
+    variable comment_words {abstract access alias api arg argument arguments args async attention auth0 author authority authors auto brief bug callback category change changelog class code const
         constant constructor contributor copyright covers date default defgroup deprecated desc description detail details end endcode enum error errors event example examples
         exception export extends external file fires fixme function generator global group hidden history id ignore implements important inheritdoc inner instance interface internal
-        item kind lends license link listens local member memberof method mixes mixin module name namespace note notes optional override overview package par param params
-        parameter parameters pre post private proc procedure prop property protected public purpose readonly ref remark remarks requires result return returns section see sideeffects
+        item kind lends license link listens local member memberof method mixes mixin module name namespace note notes oauth optional override overview package par param params
+        parameter parameters pre post private proc procedure prop property protected public purpose readonly ref remark remarks requires result return returns section see serve serves sideeffects
         since source static subpackage summary synopsis tag template test testcase this throw throws title todo tparam tutorial type typedef unreleased unused usage uses value var
         variable variation version virtual warn warning yield yields}
 
@@ -275,9 +275,12 @@ namespace eval ::lyn::compiler {
         if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*)(.*))$} $comment -> text word rest]} { return "" }
         if {[string match {[A-Z]*} $word]} { return $text }
         # @param, @return and the like belong to other tools; @types/node and @shop.example are names
-        if {[string tolower $word] in $comment_words || [regexp {^[-./:]\w} $rest]} { return "" }
+        if {[string tolower $word] in $comment_words || [regexp {^[-./:']\w} $rest]} { return "" }
         if {$above && [regexp {^(?:\(|\s+\(\s*")} $rest]} { return $text }
-        return [if {[_attribute_like $word] ne ""} {set text}]
+        set meant [_attribute_like $word]
+        # (@dan, @cat and @scan are a letter away from @Can, which is nothing without its parentheses)
+        if {$meant eq "Can" && [string tolower $word] ne "can" && ![regexp {^(?:\(|\s*\(?\s*")} $rest]} { return "" }
+        return [if {$meant ne ""} {set text}]
     }
 
     # The attribute that a word is meant to be: one in another case, with a letter or two wrong, or with more around it

@@ -851,13 +851,11 @@ namespace eval ::lyn::queue {
 
     proc work {{queueName "default"} {maxJobs 0}} {
         variable handlers; variable worker_id; variable held
-        ensure_tables
         set processed 0
         while {$maxJobs == 0 || $processed < $maxJobs} {
             set now [clock seconds]
             set stale [expr {$now - 60}]
-            set claimed ""
-            ::lyn::db::transaction {
+            ::lyn::db::patiently { ensure_tables; set claimed ""; ::lyn::db::transaction {
                 set rows [::lyn::db::query {
                     SELECT * FROM _lyn_jobs
                     WHERE queue = ? AND available_at <= ? AND (reserved_at IS NULL OR reserved_at <= ?)
@@ -872,7 +870,7 @@ namespace eval ::lyn::queue {
                     dict set row attempts $att
                     set claimed $row
                 }
-            }
+            } }
             if {$claimed eq ""} { break }
             incr processed
             set jid [dict get $claimed id]
@@ -906,7 +904,7 @@ namespace eval ::lyn::queue {
                 set kind [expr {[dict exists $opts -errorcode] ? [lindex [dict get $opts -errorcode] 0] : ""}]
                 _record_failure $claimed $err [expr {$kind in {"" NONE} ? "error" : $kind}] [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
             } else {
-                ::lyn::db::transaction {
+                ::lyn::db::patiently { ensure_tables; ::lyn::db::transaction {
                     if {[_holds $jid [dict get $claimed attempts]]} {
                         set cur [job_progress $jid]
                         if {$cur ne "" && [dict get $cur status] ne "completed"} {
@@ -915,7 +913,7 @@ namespace eval ::lyn::queue {
                         ::lyn::db::execute {DELETE FROM _lyn_jobs WHERE id = ?} [list $jid]
                         ::lyn::db::execute {DELETE FROM _lyn_job_unique_keys WHERE job_id = ?} [list $jid]
                     }
-                }
+                } }
             }
         }
         return $processed
@@ -924,10 +922,14 @@ namespace eval ::lyn::queue {
     proc _record_failure {job err {kind error} {trace ""}} {
         set jid [dict get $job id]
         set now [clock seconds]
-        ::lyn::db::transaction {
+        ::lyn::app::_log_error [dict create method JOB path "[dict get $job name] #$jid"] $err $trace
+        # Pages read that it failed. Why can be in the words of a driver, with a path or a password in them: they are for the log,
+        # Studio and the list of failed jobs, unless the job threw an error for visitors
+        set public [if {$kind in {LYN_HTTP LYN_VALIDATION LYN_NOT_FOUND}} {set err} else {format %s "The job failed"}]
+        ::lyn::db::patiently { ensure_tables; ::lyn::db::transaction {
             # A worker that lost the job has nothing to say about it any more
             if {[_holds $jid [dict get $job attempts]]} {
-                update_progress $jid "failed" 100 "Failed" "" $err
+                update_progress $jid "failed" 100 $public "" $public
                 # Tcl's trace repeats the payload, so only development keeps it
                 ::lyn::db::execute {INSERT INTO _lyn_failed_jobs (queue, name, payload, attempts, error_message, failed_at, exception_class, trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?)} \
                     [list [dict get $job queue] [dict get $job name] [dict get $job payload] [dict get $job attempts] $err $now $kind \
@@ -935,7 +937,7 @@ namespace eval ::lyn::queue {
                 ::lyn::db::execute {DELETE FROM _lyn_jobs WHERE id = ?} [list $jid]
                 ::lyn::db::execute {DELETE FROM _lyn_job_unique_keys WHERE job_id = ?} [list $jid]
             }
-        }
+        } }
     }
 
     proc job_progress {jobId} {
@@ -1357,8 +1359,8 @@ namespace eval ::lyn::live {
         }
         set since [::lyn::util::whole [if {[dict exists $q since]} {dict get $q since}]]
         # (an EventSource that connects again asks at the same address, and names the last event in a header)
-        if {[set last [::lyn::util::whole [::lyn::http::header $req last-event-id ""]]] ne ""} { set since $last }
-        if {$since eq ""} { set since 0 }
+        set last [::lyn::util::whole [::lyn::http::header $req last-event-id ""]]
+        set since [expr {max($since eq "" ? 0 : $since, $last eq "" ? 0 : $last)}]
         # gone: events up to this number are no longer kept
         if {[::lyn::db::is_connected]} {
             _ensure_table

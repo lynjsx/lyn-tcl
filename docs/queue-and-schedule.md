@@ -75,7 +75,7 @@ lynt queue:work            # runs the jobs that wait, then stops
 | Command | |
 | --- | --- |
 | `::lyn::queue::update_progress id status percent message ?result?` | Says how far it is, and publishes it on the live channel `job:<id>` |
-| `::lyn::queue::job_progress id` | A dict with `status` (`pending`, `running`, `completed`, `failed`), `progress`, `message`, `result`, `error` |
+| `::lyn::queue::job_progress id` | A dict with `status` (`pending`, `running`, `completed`, `failed`), `progress`, `message`, `result`, `error`. Of a failed job it says [only that it failed](#what-pages-learn-of-a-failed-job) |
 | `::lyn::queue::is_owner id user` | Job ids are numbers in a row: ask before showing one |
 
 - Jobs need the database. The web server doesn't run them: let cron or a systemd timer start `lynt queue:work` once a minute.
@@ -85,6 +85,12 @@ lynt queue:work            # runs the jobs that wait, then stops
   that running twice does no harm. The first worker can't report on it or end it any more: its next `update_progress` is an error.
 - After three workers that stopped halfway, the job counts as failed.
 - A database transaction that a job leaves open is undone, and the job fails.
+
+### What pages learn of a failed job
+
+`message` and `error` are `The job failed`, also while you develop, because the words of an error can hold a path, SQL or a password. The reason is
+in the log, in `lynt queue:failed` and in [Studio](studio.md). An error that you throw for visitors, as with
+`::lyn::throw_http 422 "The file has no rows"`, reaches them as it is.
 
 ## Schedules
 
