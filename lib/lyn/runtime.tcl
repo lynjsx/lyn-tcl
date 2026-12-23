@@ -316,7 +316,8 @@ namespace eval ::lyn::page {
                 lappend headParts "<meta name=\"csrf-token\" content=\"[::lyn::html::escape $csrf]\">"
             }
         }
-        if {[::lyn::permissions::is_active] || [string first "_can(" $componentJs] >= 0} {
+        # (only for a page whose browser code asks: the list is in the database, which other pages may not need)
+        if {[string first "_can(" $componentJs] >= 0} {
             set perms [::lyn::permissions::effective_permissions]
             set pItems [list]
             foreach pr $perms { lappend pItems [::lyn::json::jstr $pr] }

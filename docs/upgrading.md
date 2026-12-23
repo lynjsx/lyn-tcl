@@ -61,7 +61,10 @@ All of the left side goes on working. [Upgrading an existing project](project-st
   `error` had the error's own words before, and `message` was `Failed`. An error of `::lyn::throw_http` reaches them as it is. The log names each
   job that fails, with the reason.
 - **`lynt make:crud`** for a table that exists leaves out columns that hold secrets or rights, such as `password_hash` and `role`, and names them in a comment of the page.
-  Pages that 0.2.3 made have such columns in the list, in the form and in what the browser gets: look for them.
+  Pages that 0.2.3 made have such columns in the list, in the form and in what the browser gets: look for them. They also round ids beyond 9007199254740991 in the browser, so
+  Delete takes the row beside it: make them again (`--force`) if a table has such ids.
+- **`<meta name="lyn-permissions">`** is only in pages whose browser code asks for a permission (`permission="…"` in markup that changes there). Other pages
+  no longer open the database for it. A script of your own that reads it needs such a page.
 - **Database file**: when it is replaced while the app runs, the next request opens the new one. When it is removed, queries are errors until it
   is back. Before, the app went on writing into the old file, which nobody saw any more. `lynt queue:work` waits up to 30 seconds for it.
 - **A transaction that SQLite ended by itself**, when the disk was full for example: later statements in the same `::lyn::db::transaction` are

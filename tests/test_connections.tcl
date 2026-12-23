@@ -18,6 +18,38 @@ namespace eval ::lyntest {
 
     variable odd_name "reports & \"co\" 'x'; --"
 
+    test_case "A page that asks for no permission in the browser doesn't open the database to look for roles" {
+        foreach {app t dir} [_studio_app {
+            ui/pages/still.lynt "namespace eval pages {\n    proc Still {} {\n        return (<main>Still</main>)\n    }\n}\n"
+            ui/pages/step.lynt "namespace eval pages {\n    proc Step {} {\n        set n \[state 0\]\n        return (<button onClick={() => \$n = step_add(\$n)}>{\$n}</button>)\n    }\n}\n"
+            ui/pages/tools.lynt "namespace eval pages {\n    proc Tools {} {\n        set n \[state 0\]\n        return (<div><button onClick={() => \$n++}>{\$n}</button>{\$n > 0 ? <i permission=\"notes.edit\">Edit</i> : null}</div>)\n    }\n}\n"
+            ui/api/step.lynt "namespace eval api {\n    # @Server\n    proc step_add {a:int} { return \[jint \[expr {\$a + 1}\]\] }\n    # @Route(\"GET\", \"/api/step\")\n    proc step_get {} { return \[obj ok \[jbool 1\]\] }\n}\n"
+        }] {}
+        set role [::lyn::permissions::create_role Editor "" "" notes.edit]
+        ::lyn::permissions::assign_role_to_user 1 [dict get $role id]
+        ::lyn::testing::acting_as $t [dict create id 1 name Ann]
+        variable asked 0
+        trace add execution ::lyn::db::_cmd enter {apply {args { incr ::lyntest::asked }}}
+        set rc [catch {
+            foreach {what script} {
+                page {::lyn::testing::get $t /still} interactive {::lyn::testing::get $t /step} endpoint {::lyn::testing::get $t /api/step}
+                function {::lyn::testing::rpc $t step_add [list [::lyn::json::parse 1]]}
+            } {
+                set asked 0
+                set res [eval $script]
+                assert_eq "[dict get $res status] $asked" "200 0" $what
+                assert_not_contains [body_text $res] lyn-permissions $what
+            }
+            # The page whose browser code asks has the list
+            set asked 0
+            assert_contains [body_text [::lyn::testing::get $t /tools]] {name="lyn-permissions" content="[&quot;notes.edit&quot;]"}
+            assert_true {$asked > 0}
+        } why opts]
+        trace remove execution ::lyn::db::_cmd enter {apply {args { incr ::lyntest::asked }}}
+        _studio_end $dir
+        if {$rc} { return -options $opts $why }
+    }
+
     test_case "Connections: each action works on the one it names, and never touches another" {
         variable odd_name
         lassign [_studio_app] app t dir

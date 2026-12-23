@@ -67,7 +67,15 @@ namespace eval ::lyntest {
     }
 
     test_case "Studio: every action answers with the documented fields, names and types" {
-        lassign [_studio_app {} 0] app t dir
+        # (a page that asks the database, for the profiler's queries)
+        lassign [_studio_app {ui/pages/index.lynt {
+namespace eval app::pages {
+    proc Home {} {
+        set notes [llength [::lyn::db::query "SELECT id FROM notes"]]
+        return (<Card title="Teas"><p>{$notes} notes</p></Card>)
+    }
+}
+}} 0] app t dir
         _use_github
         ::lyn::db::connect sqlite:$dir/reports.sqlite reports
         ::lyn::db::execute {CREATE TABLE sales (id INTEGER PRIMARY KEY)} {} reports

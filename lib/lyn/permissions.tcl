@@ -1,7 +1,6 @@
 # lib/lyn/permissions.tcl — Granular RBAC (Permissions, Roles, User Groups, Wildcards & Inspection)
 
 namespace eval ::lyn::permissions {
-    variable active 0
     variable defined_objects [dict create]
     variable granted_override ""
     variable has_override 0
@@ -10,7 +9,6 @@ namespace eval ::lyn::permissions {
     variable mem_seq 0
 
     proc reset {} {
-        variable active 0
         variable defined_objects [dict create]
         variable granted_override ""
         variable has_override 0
@@ -26,14 +24,6 @@ namespace eval ::lyn::permissions {
         return [expr {[lsearch -exact [::lyn::db::tables] _lyn_roles] >= 0 && [lsearch -exact [::lyn::db::tables] _lyn_group_members] >= 0}]
     }
 
-    # Whether pages tell the browser what the visitor may do. A database that can't be read doesn't stop a page that needs none
-    proc is_active {} {
-        variable active; variable defined_objects; variable has_override; variable mem_roles
-        if {$active || $has_override || [dict size $defined_objects] > 0 || [dict size $mem_roles] > 0} { return 1 }
-        if {[catch {has_tables} there]} { _unread $there; return 0 }
-        return $there
-    }
-
     # Says that roles and permissions can't be read, once a minute: nobody has any in that time, and pages are served without
     variable last_told 0
     proc _unread {why} {
@@ -45,9 +35,8 @@ namespace eval ::lyn::permissions {
     }
 
     proc grant {permsList} {
-        variable granted_override; variable has_override; variable active
+        variable granted_override; variable has_override
         set has_override 1
-        set active 1
         set out [list]
         foreach p $permsList { lappend out [normalize_key $p] }
         set granted_override $out
@@ -61,9 +50,9 @@ namespace eval ::lyn::permissions {
     # Reads the granted override, or puts an earlier one back: a grant made while handling
     # a request ends with it.
     proc grant_state {{state ""}} {
-        variable granted_override; variable has_override; variable active
-        if {$state ne ""} { foreach {has_override granted_override active} $state {} }
-        return [list $has_override $granted_override $active]
+        variable granted_override; variable has_override
+        if {$state ne ""} { foreach {has_override granted_override} $state {} }
+        return [list $has_override $granted_override]
     }
 
     proc normalize_key {raw} {
@@ -182,9 +171,8 @@ namespace eval ::lyn::permissions {
     # A permission of the app's own code, with words for the Admin Console. `isCustom`: one that an administrator made there,
     # which is kept in the database
     proc define {key {label ""} {category ""} {description ""} {isCustom 0}} {
-        variable defined_objects; variable active
+        variable defined_objects
         set k [normalize_key $key]
-        set active 1
         set record [dict create key $k label [if {$label ne ""} {set label} else {label_of $k}] category [if {$category ne ""} {set category} else {category_of $k}] \
             description $description isCustom $isCustom]
         if {$isCustom && [::lyn::db::is_connected]} {
@@ -258,8 +246,7 @@ namespace eval ::lyn::permissions {
     proc group {id} { return [_by_id [all_groups] $id] }
 
     proc create_role {name {slug ""} {description ""} {perms {}} {isSystem 0}} {
-        variable active; variable mem_roles; variable mem_seq
-        set active 1
+        variable mem_roles; variable mem_seq
         set isSystem [expr {$isSystem ? 1 : 0}]
         if {![::lyn::db::is_connected]} {
             foreach {name slug} [_named Role [all_roles] "" $name $slug] {}
@@ -360,8 +347,7 @@ namespace eval ::lyn::permissions {
     }
 
     proc create_group {name {slug ""} {description ""} {roleIds {}} {memberIds {}}} {
-        variable active; variable mem_groups; variable mem_seq
-        set active 1
+        variable mem_groups; variable mem_seq
         if {![::lyn::db::is_connected]} {
             foreach {name slug} [_named "User group" [all_groups] "" $name $slug] {}
             set roleIds [_roles_named $roleIds]

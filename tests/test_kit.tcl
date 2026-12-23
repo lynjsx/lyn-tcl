@@ -621,6 +621,33 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    test_case "Generated page: numbers that a browser would round, and rows that the table keeps or refuses" {
+        foreach {app t dir} [_studio_app] {}
+        ::lyn::db::execute {CREATE TABLE "group" (id INTEGER PRIMARY KEY, name TEXT, seen INTEGER)}
+        ::lyn::db::execute {INSERT INTO "group" VALUES (9007199254740992, 'even', 1), (9007199254740993, 'odd', 9223372036854775807), (7, 'small', -9007199254740993), (9007199254740991, 'last', NULL)}
+        set text [get_file $dir/[dict get [_studio $t ui/crud {{"model":"group"}}] path]]
+        foreach w {list save delete} { set $w [lindex [regexp -inline "proc (${w}_\\w+)" $text] 1] }
+        set answer [body_text [::lyn::testing::rpc $t $list {}]]
+        foreach part {{"id":"9007199254740993"} {"id":"9007199254740992"} {"id":9007199254740991} {"id":7} {"seen":"9223372036854775807"} {"seen":"-9007199254740993"} {"seen":1}} { assert_contains $answer $part }
+        # Changed and deleted by the text: that row, not the one beside it
+        assert_contains [body_text [::lyn::testing::rpc $t $save [list [::lyn::json::parse {{"id": "9007199254740993", "name": "changed", "seen": "9223372036854775807"}}]]]] {"id":"9007199254740993"}
+        assert_eq [::lyn::db::query {SELECT name, seen FROM "group" WHERE id > 9007199254740991 ORDER BY id}] {{name even seen 1} {name changed seen 9223372036854775807}}
+        assert_eq [_call $t $delete [_js 9007199254740993]] {200 1}
+        assert_eq [::lyn::db::query {SELECT name FROM "group" ORDER BY id}] {{name small} {name last} {name even}}
+        foreach bad [list [_js x] [_js ""] [::lyn::json::parse {[7,7]}] [::lyn::json::parse {{"a":7}}] [::lyn::json::parse 7.5]] { assert_eq [lindex [_call $t $delete $bad] 0] 400 [::lyn::json::encode $bad] }
+        # One that is gone, one that the table keeps, one that it doesn't take: no success is told
+        assert_eq [_call $t $delete [_js 9007199254740993]] {200 0}
+        ::lyn::db::execute {CREATE TRIGGER keep BEFORE DELETE ON "group" BEGIN SELECT RAISE(IGNORE); END}
+        ::lyn::db::execute {CREATE TRIGGER no BEFORE INSERT ON "group" BEGIN SELECT RAISE(IGNORE); END}
+        assert_eq [_call $t $delete [::lyn::json::jint 7]] {200 0}
+        assert_contains $text {wasn't deleted}
+        assert_eq [_call $t $save [::lyn::json::parse {{"name": "new"}}]] {422 {The table didn't take this Group}}
+        assert_eq [dict get [lindex [::lyn::db::query {SELECT COUNT(*) AS n FROM "group"}] 0] n] 3
+        # Written once more while the app has it loaded
+        assert_eq [dict get [_studio $t ui/crud {{"model":"group","force":true}}] table] group
+        _studio_end $dir
+    }
+
     test_case "Generated page: a form for everybody doesn't change who may do what" {
         foreach {app t dir} [_studio_app] {}
         ::lyn::db::execute {CREATE TABLE staff (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, roles TEXT, is_admin INTEGER, "isStaff" INTEGER, is_superuser INTEGER, admin INTEGER, permissions TEXT,

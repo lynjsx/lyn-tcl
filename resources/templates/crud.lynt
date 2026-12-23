@@ -18,7 +18,10 @@
         set page [expr {min($last, max(1, $page))}]
         set items [list]
         foreach row [::lyn::db::query "SELECT id, %selectText% FROM \"%table%\" $where ORDER BY \"$sort_by\" $sort_dir LIMIT $per_page OFFSET [expr {($page - 1) * $per_page}]" $values] {
-            lappend items [::lyn::json::from_dict $row {%ints%} {%doubles%} {%bools%}]
+            # (a browser rounds whole numbers beyond 9007199254740991: they go as text)
+            set ints [list]
+            foreach name {%ints%} { if {[string is wideinteger -strict [dict get $row $name]] && abs([dict get $row $name]) <= 9007199254740991} { lappend ints $name } }
+            lappend items [::lyn::json::from_dict $row $ints {%doubles%} {%bools%}]
         }
         return [::lyn::json::obj items [jarr $items] total [jint $total] page [jint $page] lastPage [jint $last]]
     }
@@ -40,14 +43,18 @@
         if {[string is wideinteger -strict $id] && $id > 0} {
             if {![::lyn::db::execute {UPDATE "%table%" SET %sets% WHERE id = ?} [concat $values [list $id]]]} { ::lyn::throw_http 404 "%Singular% #$id isn't there any more" }
         } else {
-            set id [::lyn::db::insert_get_id {INSERT INTO "%table%" (%select%) VALUES (%marks%)} $values]
+            if {![::lyn::db::execute {INSERT INTO "%table%" (%select%) VALUES (%marks%)} $values]} { ::lyn::throw_http 422 "The table didn't take this %Singular%" }
+            set id [dict get [lindex [::lyn::db::query {SELECT last_insert_rowid() AS id}] 0] id]
         }
+        if {$id > 9007199254740991} { return [::lyn::json::obj id [jstr $id]] }
         return [::lyn::json::obj id [jint $id]]
     }
 
 %auth%    # @Server
     # @RateLimit(30, 60)
-    proc delete_%singular% {id:int} {
+    proc delete_%singular% {id} {
+        # (a number, or the text of a large one)
+        if {![string is wideinteger -strict $id]} { ::lyn::throw_http 400 "Argument 'id' must be an integer" }
         return [jbool [expr {[::lyn::db::execute {DELETE FROM "%table%" WHERE id = ?} [list $id]] > 0}]]
     }
 
@@ -102,8 +109,9 @@
         fn remove {id} {
             if (!confirm("Delete this %Singular%?")) return;
             try {
-                delete_%singular%(id);
+                const gone = delete_%singular%(id);
                 load($page);
+                $error = gone ? "" : "%Singular% #" + id + " wasn't deleted: it isn't there any more, or the table keeps it";
             } catch (err) {
                 $error = err.message;
             }
