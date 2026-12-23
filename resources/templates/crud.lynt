@@ -32,7 +32,9 @@
         set values [list]
         foreach name {%names%} {
             set value [dict get $clean $name]
-            lappend values [expr {$value ne "" ? $value : $name in {%bools%} ? 0 : "__LYN_NULL__"}]
+            # (not with `expr`: it would make 7 of the text 007)
+            if {$value eq ""} { set value [expr {$name in {%bools%} ? 0 : "__LYN_NULL__"}] }
+            lappend values $value
         }
         set id [expr {[dict exists $input id] ? [dict get $input id] : 0}]
         if {[string is wideinteger -strict $id] && $id > 0} {

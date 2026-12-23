@@ -17,6 +17,7 @@ namespace eval ::lyn::permissions {
         variable mem_roles [dict create]
         variable mem_groups [dict create]
         variable mem_seq 0
+        variable last_told 0
     }
 
     # Whether the tables of roles and groups are there. Asking makes none: the database may be one that can only be read
@@ -28,7 +29,19 @@ namespace eval ::lyn::permissions {
     # Whether pages tell the browser what the visitor may do. A database that can't be read doesn't stop a page that needs none
     proc is_active {} {
         variable active; variable defined_objects; variable has_override; variable mem_roles
-        return [expr {$active || $has_override || [dict size $defined_objects] > 0 || [dict size $mem_roles] > 0 || (![catch {has_tables} there] && $there)}]
+        if {$active || $has_override || [dict size $defined_objects] > 0 || [dict size $mem_roles] > 0} { return 1 }
+        if {[catch {has_tables} there]} { _unread $there; return 0 }
+        return $there
+    }
+
+    # Says that roles and permissions can't be read, once a minute: nobody has any in that time, and pages are served without
+    variable last_told 0
+    proc _unread {why} {
+        variable last_told
+        set now [clock seconds]
+        if {!$::lyn::app::log_errors || $now - $last_told < 60} { return }
+        set last_told $now
+        catch {puts stderr "[::lyn::util::datetime_iso] Roles and permissions can't be read, so visitors have none until they can: [::lyn::mask::message $why]"}
     }
 
     proc grant {permsList} {
@@ -463,14 +476,20 @@ namespace eval ::lyn::permissions {
         return $out
     }
 
+    # What a user may do. While the database can't be read that is nothing, and no error: a page that needs no database is served
     proc effective_permissions {{overrideUser ""}} {
         variable has_override; variable granted_override
         if {$has_override} { return $granted_override }
         set u [expr {$overrideUser ne "" ? $overrideUser : [::lyn::auth::user]}]
         if {$u eq ""} { return [list] }
-        set roles [all_roles]
-        if {[llength $roles] == 0} { return [list] }
-        set via [role_sources $u $roles]
+        if {[catch {
+            set roles [all_roles]
+            set via [if {[llength $roles]} {role_sources $u $roles}]
+        } why opts]} {
+            if {![::lyn::db::is_error $opts]} { return -options $opts $why }
+            _unread $why
+            return [list]
+        }
         set perms [list]
         foreach r $roles { if {[dict exists $via [dict get $r id]]} { lappend perms {*}[dict get $r permissions] } }
         return [lsort -unique $perms]

@@ -813,6 +813,26 @@ proc inner {} { return secret }
             ::lyn::env::set_var X $v
             assert_eq [list [::lyn::env::bool X 7] [::lyn::env::int X -1]] [list $bool $int] "'$v'"
         }
+        foreach {line value} {
+            {V="production" # live}      production
+            "V=\"production\"\t# live\r" production
+            {V='production' # it's on}   production
+            {V="production"# live}       production
+            "V=production\t# live"       production
+            {V=production # "live"}      production
+            {V="a # b" # c}              {a # b}
+            {V='a # b' # c}              {a # b}
+            {V="say \"hi\" # \\ x" # c}  {say "hi" # \ x}
+            {V=#fff}                     #fff
+            {V=a#b}                      a#b
+            {V= # none yet}              {}
+            {V="" # none yet}            {}
+            {V="a" b # c}                "\"a\" b"
+            {V='it's here'}              "it's here"
+            {V="}                        "\""
+        } {
+            assert_eq [::lyn::env::parse $line] [list V $value] $line
+        }
         ::lyn::env::reset
         ::lyn::config::reset
         ::lyn::config::load {mail.from a@b.example}
@@ -821,6 +841,34 @@ proc inner {} { return secret }
         assert_eq [list [::lyn::config::get mail.from] [::lyn::config::get mail.name] [::lyn::config::get app.debug] [::lyn::config::get nothing here] [::lyn::config::has app.debug] [::lyn::config::has nothing]] {a@b.example Shop 0 here 1 0}
         ::lyn::config::reset
         assert_eq [::lyn::config::has app.debug] 0
+        clean_slate
+    }
+
+    test_case "Settings: a .env that is there and can't be read stops the app, and counts as production" {
+        clean_slate
+        set dir [make_project {ui/pages/index.lynt "proc Home {} { return (<p>x</p>) }"}]
+        set said [list]
+        foreach {make why} {
+            {file mkdir $dir/.env} "a folder"
+            {exec ln -s nowhere.env $dir/.env} "a link to a file that isn't there"
+            {put_bytes $dir/.env "\xff\xfeA\x00P\x00P\x00_\x00E\x00N\x00V\x00=\x00p\x00r\x00o\x00d\x00"} "isn't text in UTF-8"
+            {put_bytes $dir/.env "APP_ENV=production\n"; file attributes $dir/.env -permissions 0000} "permission denied"
+        } {
+            # (root reads every file)
+            if {[string match *0000* $make] && $::tcl_platform(user) eq "root"} { continue }
+            eval $make
+            assert_eq [::lyn::env::is_production] 0 "before"
+            assert_throws {::lyn::project::new $dir} $why
+            assert_true {[::lyn::env::is_production]} $why
+            assert_eq [catch {exec [info nameofexecutable] [::lyn::root_dir]/bin/lynt list $dir 2>@1} out] 1 $why
+            assert_contains $out $why
+            file delete -force $dir/.env
+            ::lyn::project::new $dir
+        }
+        put_bytes $dir/.env "APP_ENV=\"production\" # live\n"
+        ::lyn::project::new $dir
+        assert_true {[::lyn::env::is_production]}
+        file delete -force $dir
         clean_slate
     }
 

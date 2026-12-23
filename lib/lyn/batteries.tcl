@@ -877,7 +877,11 @@ namespace eval ::lyn::queue {
             incr processed
             set jid [dict get $claimed id]
             set jname [dict get $claimed name]
-            set payload [::lyn::json::parse_plain [dict get $claimed payload]]
+            # (another program may have written it: the ones behind it don't wait for that)
+            if {[catch {::lyn::json::parse_plain [dict get $claimed payload]} payload]} {
+                _record_failure $claimed "The job's payload can't be read: $payload"
+                continue
+            }
             set jobCtx [dict create id $jid queue $queueName name $jname attempts [dict get $claimed attempts] owner [dict get $claimed owner]]
             # (mail was mostly queued by another process, which registered this one for itself only)
             if {$jname eq "_lyn_mail_send"} { register $jname ::lyn::mailer::_queue_handler }

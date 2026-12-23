@@ -177,6 +177,11 @@ namespace eval ::lyntest {
         close $fh
         return $path
     }
+    proc put_bytes {path bytes} {
+        set fh [open $path wb]
+        puts -nonewline $fh $bytes
+        close $fh
+    }
     proc get_file {path} {
         set fh [open $path]
         fconfigure $fh -encoding utf-8 -translation lf

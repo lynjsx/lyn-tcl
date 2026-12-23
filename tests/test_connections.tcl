@@ -147,6 +147,20 @@ namespace eval ::lyntest {
         _studio_end $dir
     }
 
+    # A file in the place of the app's database that is none, and the good one back
+    proc _damage {dir} {
+        ::lyn::db::query {PRAGMA wal_checkpoint(TRUNCATE)}
+        ::lyn::db::reset
+        file rename $dir/database/app.sqlite $dir/database/good
+        foreach f [glob -nocomplain $dir/database/app.sqlite-*] { file delete $f }
+        put_file $dir database/app.sqlite [string repeat "this is no database\n" 200]
+        ::lyn::db::connect sqlite:$dir/database/app.sqlite
+    }
+    proc _repair {dir} { file rename -force $dir/database/good $dir/database/app.sqlite }
+
+    variable _console {X-Lyn-Admin 1 Sec-Fetch-Site same-origin Origin http://127.0.0.1:8080 Content-Type application/json}
+    proc _admin {t method action {body ""}} { variable _console; return [::lyn::testing::request $t $method /_lyn/admin/api/$action $_console $body] }
+
     test_case "The database can't be read: nobody comes into the Admin Console, and who was in is asked to wait" {
         lassign [_studio_app {ui/pages/me.lynt {
 namespace eval app::pages {
@@ -157,33 +171,149 @@ namespace eval app::pages {
     }
 }
 }}] app t dir
-        set headers {X-Lyn-Admin 1 Sec-Fetch-Site same-origin Origin http://127.0.0.1:8080 Content-Type application/json}
-        ::lyn::testing::request $t POST /_lyn/admin/api/dev-login $headers {{"id":"1"}}
-        assert_eq [dict get [::lyn::testing::request $t GET /_lyn/admin/api/schema $headers] status] 200
+        _admin $t POST dev-login {{"id":"1"}}
+        assert_eq [dict get [_admin $t GET schema] status] 200
         assert_contains [body_text [::lyn::testing::get $t /me]] <b>Ann</b> "on the app's pages too"
-        ::lyn::db::query {PRAGMA wal_checkpoint(TRUNCATE)}
-        ::lyn::db::reset
-        file rename $dir/database/app.sqlite $dir/database/good
-        foreach f [glob -nocomplain $dir/database/app.sqlite-*] { file delete $f }
-        put_file $dir database/app.sqlite [string repeat "this is no database\n" 200]
-        ::lyn::db::connect sqlite:$dir/database/app.sqlite
+        _damage $dir
         foreach who [list $t [::lyn::testing::tester_new $app]] {
             foreach {method action body} {GET schema "" GET docs "" GET rbac "" GET rbac/inspect?userId=1 "" POST rbac/roles {{"name":"Boss","permissions":["*"]}} POST rbac/groups {{"name":"G"}} POST rbac/permissions {{"key":"a.b"}}
                 POST invoke {{"id":"admin_rpc:x"}} POST dev-login {{"id":"1"}} POST login {{"email":"ann@x.io","password":"x"}}} {
-                set res [::lyn::testing::request $who $method /_lyn/admin/api/$action $headers $body]
-                assert_eq [dict get $res status] 500 $action
-                assert_eq [lsort [dict keys [::lyn::json::unwrap [typed_body $res]]]] {error ok} $action
+                set res [_admin $who $method $action $body]
+                assert_eq [dict get $res status] 503 $action
+                assert_eq [::lyn::json::unwrap [typed_body $res]] [list ok 0 error $::lyn::admin::no_accounts] $action
             }
-            foreach page {/_lyn/admin /_lyn/admin/login} {
-                set res [::lyn::testing::request $who GET $page {}]
-                assert_true {[dict get $res status] == 500 || [string match *<html* [dict get $res body]]} $page
-                assert_not_contains [body_text $res] "ann@x.io" $page
+            set res [::lyn::testing::request $who GET /_lyn/admin {}]
+            assert_eq [dict get $res status] 403
+            assert_contains [::lyn::http::get_header $res Content-Type] text/html
+            assert_contains [body_text $res] "The database can&#39;t be reached"
+            assert_not_contains [body_text $res] "not a database"
+            foreach headers {{} {Host myapp.test}} {
+                set res [::lyn::testing::request $who GET /_lyn/admin/login $headers]
+                assert_not_contains [body_text $res] "ann@x.io"
+                assert_not_contains [body_text $res] "not a database"
             }
         }
         assert_contains [body_text [::lyn::testing::get $t /me]] <b>nobody</b> "nor on the app's pages: whether the account is still there can't be said"
-        file rename -force $dir/database/good $dir/database/app.sqlite
-        assert_eq [dict get [::lyn::testing::request $t GET /_lyn/admin/api/schema $headers] status] 200 "still signed in"
+        _repair $dir
+        assert_eq [dict get [_admin $t GET schema] status] 200 "still signed in"
         assert_contains [body_text [::lyn::testing::get $t /me]] <b>Ann</b>
+        _studio_end $dir
+    }
+
+    proc _guard_yes {req} { return 1 }
+    proc _guard_users {req} { return [expr {[llength [::lyn::db::query {SELECT id FROM users}]] > 0}] }
+    proc _guard_broken {req} { error "no such thing" }
+    proc _knows {name password req} { return [expr {$password eq "right" ? [list id 9 name $name email $name role admin] : ""}] }
+    proc _resolver {} { return {id 1 name Ann role admin} }
+
+    test_case "The database can't be read: who gets into the console without the accounts has it, with no roles, and no panel whose ability can't be looked up" {
+        lassign [_studio_app {ui/api/panels.lynt {
+namespace eval app::api {
+    # @Admin(group: "Desk", type: "action")
+    proc admin_open {} { return "opened" }
+    # @Admin(group: "Desk", type: "action", ability: "desk.close")
+    proc admin_close {} { return "closed" }
+}
+}}] app t dir
+        ::lyn::permissions::create_role Desk desk "" {desk.close}
+        set all [::lyn::json::unwrap [typed_body [_admin [lindex [list $t [::lyn::app::enable_admin $app {guard ::lyntest::_guard_yes}]] 0] GET schema]]]
+        assert_true {[dict get $all rbacSummary roles] > 0 && [dict get $all rbacSummary permissions] > 0} "with the database there are some"
+        _damage $dir
+        foreach {how closes} {{guard ::lyntest::_guard_yes} 0 {requireLogin 0} 1 {authenticate ::lyntest::_knows} 0 password 1} {
+            if {$how eq "password"} { ::lyn::env::set_var LYN_ADMIN_PASSWORD "a long password"; set how {} }
+            ::lyn::app::enable_admin $app $how
+            set who [::lyn::testing::tester_new $app]
+            if {$how eq "" || [dict exists $how authenticate]} {
+                assert_eq [dict get [_admin $who GET schema] status] 401 $how
+                assert_eq [dict get [_admin $who POST login {{"email":"admin","password":"wrong"}}] status] 401 $how
+                assert_eq [dict get [_admin $who POST login "{\"email\":\"admin\",\"password\":\"[expr {$how eq "" ? "a long password" : "right"}]\"}"] status] 200 $how
+            }
+            assert_eq [dict get [::lyn::testing::request $who GET /_lyn/admin {}] status] 200 $how
+            set res [_admin $who GET schema]
+            assert_eq [dict get $res status] 200 $how
+            set schema [::lyn::json::unwrap [typed_body $res]]
+            assert_eq [dict get $schema rbacSummary] {permissions 0 roles 0 groups 0} $how
+            set ids [list]
+            foreach it [dict get $schema items] { lappend ids [dict get $it id] }
+            assert_eq [list [expr {"admin_rpc:admin_open" in $ids}] [expr {"admin_rpc:admin_close" in $ids}]] [list 1 $closes] $how
+            assert_eq [dict get [_admin $who POST invoke {{"id":"admin_rpc:admin_open"}}] status] 200 $how
+            assert_eq [dict get [_admin $who POST invoke {{"id":"admin_rpc:admin_close"}}] status] [expr {$closes ? 200 : 403}] $how
+            set res [_admin $who POST rbac/roles {{"name":"Boss","permissions":["*"]}}]
+            assert_true {[dict get $res status] in {403 503}} "$how: never kept in memory only"
+            assert_not_contains [body_text $res] "not a database"
+        }
+        ::lyn::env::unset_var LYN_ADMIN_PASSWORD
+        # A guard that asks the database, one that is broken, and an ability of somebody whom the app itself knows
+        ::lyn::auth::configure -sessionUserResolver ::lyntest::_resolver
+        foreach {how api page reason} {
+            {guard ::lyntest::_guard_users} 503 403 "The database can"
+            {guard ::lyntest::_guard_broken} 403 403 "own rule for who may use this console ended with an error"
+            {ability desk.close} 503 403 "The database can"
+        } {
+            ::lyn::app::enable_admin $app $how
+            foreach {res status} [list [_admin $t GET schema] $api [::lyn::testing::request $t GET /_lyn/admin {}] $page] {
+                assert_eq [dict get $res status] $status $how
+                assert_contains [body_text $res] $reason $how
+                foreach word {"not a database" "no such thing"} { assert_not_contains [body_text $res] $word $how }
+            }
+        }
+        ::lyn::auth::configure -sessionUserResolver ""
+        _repair $dir
+        _studio_end $dir
+    }
+
+    test_case "The database can't be read: only a file that isn't there yet is an app without accounts" {
+        clean_slate
+        ::lyn::db::reset
+        set dir [make_project {ui/pages/index.lynt "proc Home {} { return (<p>x</p>) }" database/a.txt x}]
+        exec ln -s nowhere/app.sqlite $dir/database/link.sqlite
+        file mkdir $dir/shut
+        file attributes $dir/shut -permissions 0000
+        foreach {path open} {database/new.sqlite 1 later/new.sqlite 1 database/a.txt/app.sqlite 0 database/link.sqlite 0 shut/app.sqlite 0} {
+            # (root looks into every folder)
+            if {$path eq "shut/app.sqlite" && $::tcl_platform(user) eq "root"} { continue }
+            put_file $dir lyn.json "{\"database\": \"$path\"}"
+            ::lyn::db::reset
+            set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
+            ::lyn::db::connect_later sqlite:$dir/$path
+            ::lyn::app::enable_admin $app
+            set res [_admin [::lyn::testing::tester_new $app] GET schema]
+            assert_eq [dict get $res status] [expr {$open ? 200 : 503}] $path
+            assert_eq [file exists $dir/$path] 0 "$path: asking makes no file"
+        }
+        file attributes $dir/shut -permissions 0700
+        ::lyn::db::reset
+        file delete -force $dir
+        clean_slate
+    }
+
+    test_case "The database can't be read: pages that need none are served without permissions, and the log says so once a minute" {
+        lassign [_studio_app {ui/pages/desk.lynt {
+namespace eval app::pages {
+    proc Desk {} { return (<main><p>open</p><i permission="desk.close">close</i></main>) }
+}
+}}] app t dir
+        ::lyn::permissions::create_role Desk desk "" {desk.close}
+        ::lyn::auth::configure -sessionUserResolver {apply {{} { return {id 1 name Ann role desk} }}}
+        assert_contains [body_text [::lyn::testing::get $t /desk]] close</i>
+        _damage $dir
+        set errors $dir/errors.txt
+        set script "source [list [::lyn::root_dir]/lib/lyn/lyn.tcl]
+            cd [list $dir]
+            set app \[::lyn::app::new \[dict create project \[::lyn::project::new .\]\]\]
+            ::lyn::auth::configure -sessionUserResolver {apply {{} { return {id 1 name Ann role desk} }}}
+            set t \[::lyn::testing::tester_new \$app\]
+            foreach n {1 2 3} { set res \[::lyn::testing::get \$t /desk\] }
+            puts \"\[dict get \$res status\] \[dict get \$res body\]\""
+        set out [exec [info nameofexecutable] << $script 2> $errors]
+        assert_eq [string range $out 0 3] "200 "
+        assert_contains $out <p>open</p>
+        assert_not_contains $out close</i>
+        assert_eq [regexp -all "Roles and permissions can't be read" [get_file $errors]] 1 [get_file $errors]
+        assert_eq [dict get [::lyn::testing::get $t /desk] status] 200
+        _repair $dir
+        assert_contains [body_text [::lyn::testing::get $t /desk]] close</i> "back by itself"
+        ::lyn::auth::configure -sessionUserResolver ""
         _studio_end $dir
     }
 

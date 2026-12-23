@@ -123,8 +123,7 @@ namespace eval ::lyn::project {
         set cfg [load_config $norm]
         foreach line [dict get $cfg notices] { _tell $line }
         foreach {key line message} [dict get $cfg problems] { _tell "[file join $norm lyn.json]: $message (the default is used)" }
-        set envPath [file join $norm .env]
-        if {[file isfile $envPath]} { ::lyn::env::load $envPath }
+        ::lyn::env::load [file join $norm .env]
         foreach {field key} {publicDir public cacheDir cache bootstrapFile bootstrap} {
             set $field [expr {[dict get $cfg $key] ne "" ? [file normalize [file join $norm [dict get $cfg $key]]] : ""}]
         }
@@ -267,7 +266,8 @@ namespace eval ::lyn::project {
     }
 
     proc _tcl_files {dir skip {depth 0}} {
-        set out [glob -nocomplain -types f -directory $dir *.tcl]
+        # (a folder that only another user may look into, such as a database server's, has no code of the app)
+        if {[catch {glob -nocomplain -types f -directory $dir *.tcl} out]} { return [list] }
         if {$depth < 6} {
             foreach d [glob -nocomplain -types d -directory $dir *] {
                 if {[file tail $d] in {node_modules tests test vendor} || $d eq $skip} { continue }

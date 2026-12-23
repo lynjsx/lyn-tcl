@@ -11,6 +11,8 @@ namespace eval ::lyn::db {
     variable query_listener ""
     variable opened 0                 ;# how many were opened, for the names of their commands
     variable waiting [dict create]    ;# name -> dsn of a database that is opened by the first query
+    variable files [dict create]      ;# name -> {path device inode} of an open file
+    variable gone [dict create]       ;# name -> path of a file that was removed while it was open
     variable allowed_ops {= != <> < <= > >= LIKE {NOT LIKE} IS {IS NOT}}
 
     proc reset {} {
@@ -25,6 +27,8 @@ namespace eval ::lyn::db {
         set connections [dict create]
         set conn_dsn [dict create]
         variable waiting [dict create]
+        variable files [dict create]
+        variable gone [dict create]
         set in_tx [dict create]
         set after_commit_cbs [dict create]
         set query_listener ""
@@ -64,7 +68,8 @@ namespace eval ::lyn::db {
 
     # Names a database without opening it: the first query does, and creates the file then
     proc connect_later {dsn {name "default"}} {
-        variable waiting; variable connections; variable conn_dsn
+        variable waiting; variable connections; variable conn_dsn; variable gone
+        dict unset gone $name
         if {[dict exists $connections $name]} {
             catch {[dict get $connections $name] close}
             dict unset connections $name
@@ -73,13 +78,61 @@ namespace eval ::lyn::db {
         dict set conn_dsn $name $dsn
     }
 
-    # Whether the file of a database that waits isn't there yet: asking it for its tables shouldn't create it
+    # Whether the file of a database that waits isn't there yet: asking it for its tables shouldn't create it. Only a clear "no
+    # such file" says so. A folder that can't be looked into, a link to nothing and a file that was there before don't: an app
+    # without accounts lets the developer into its console
     proc _untouched {name} {
-        variable waiting; variable connections
-        if {[dict exists $connections $name] || ![dict exists $waiting $name]} { return 0 }
+        variable waiting; variable connections; variable gone
+        if {[dict exists $connections $name] || ![dict exists $waiting $name] || [dict exists $gone $name]} { return 0 }
         set path [dict get $waiting $name]
         if {[string match "sqlite:*" $path]} { set path [string range $path 7 end] }
-        return [expr {$path ne ":memory:" && ![file exists $path]}]
+        return [expr {$path ne ":memory:" && [catch {file lstat $path about} why opts] && [lindex [dict get $opts -errorcode] 1] eq "ENOENT"}]
+    }
+
+    # Which file a path is now: {device inode}, "" when there is none
+    proc _which {path} { return [if {![catch {file stat $path about}]} {list $about(dev) $about(ino)}] }
+
+    # Before a request: a database whose file was replaced since it was opened is opened again, or the app would go on reading and
+    # writing the old one, which nobody sees any more. When the file was removed every query is an error until there is one
+    # again, never an empty database in its place
+    proc check_files {} {
+        variable files; variable waiting; variable connections; variable conn_dsn; variable gone; variable in_tx
+        dict for {name opened} $files {
+            foreach {path was} $opened {}
+            set now [_which $path]
+            if {$now eq $was || ![dict exists $connections $name] || [dict get $in_tx $name] > 0} { continue }
+            set cmd [dict get $connections $name]
+            # (what its journal still holds belongs to the old file: the new one would take it for its own)
+            catch {$cmd eval {PRAGMA wal_checkpoint(TRUNCATE)}}
+            connect_later [dict get $conn_dsn $name] $name
+            dict unset files $name
+            if {$now eq ""} { dict set gone $name $path }
+            catch {puts stderr "The database file $path was [expr {$now eq "" ? "removed" : "replaced"}] while the app was running[expr {$now eq "" ? ": put it back, or start the app again" : ": it is opened again"}]"}
+        }
+    }
+
+    # An error of a statement says so in its code: {LYN_DB 26}, with SQLite's number
+    proc _failed {cmd opts} {
+        set number 1
+        catch {set number [$cmd errorcode]}
+        return [dict replace $opts -errorcode [list LYN_DB $number]]
+    }
+
+    # Whether an error (the options that `catch` gives) is the database's; `down`: only one that can't be opened or read at all
+    proc is_error {opts {down 0}} {
+        foreach {kind number} [dict get $opts -errorcode] break
+        if {$kind eq "LYN_DB_UNREADABLE"} { return 1 }
+        # (busy, locked, a failure of the disk, damaged, can't be opened, not permitted, no database)
+        return [expr {$kind eq "LYN_DB" && (!$down || $number in {5 6 10 11 14 23 26})}]
+    }
+
+    # In a `transaction` SQLite may have ended it by itself, as when the disk is full: what is written after that would stay,
+    # although the transaction fails
+    proc _still_in_transaction {cmd name} {
+        variable in_tx
+        if {[dict get $in_tx $name] < 1 || [catch {$cmd eval BEGIN}]} { return }
+        $cmd eval ROLLBACK
+        return -code error -errorcode {LYN_DB 1} "The transaction has ended already, by an error of the database or a ROLLBACK, and nothing of it was kept: no more can be done in it"
     }
 
     # Opens a database. One that can't be read (its file is something else) is tried again by each query, which says why
@@ -119,6 +172,10 @@ namespace eval ::lyn::db {
         }
         dict set connections $name $cmd
         dict unset waiting $name
+        variable files; variable gone
+        dict unset files $name
+        dict unset gone $name
+        if {$path ne ":memory:"} { dict set files $name [list $path [_which $path]] }
         dict set in_tx $name 0
         dict set after_commit_cbs $name [list]
         return $cmd
@@ -144,8 +201,13 @@ namespace eval ::lyn::db {
     }
 
     proc _cmd {{name "default"}} {
-        variable connections; variable waiting
-        if {![dict exists $connections $name] && [dict exists $waiting $name]} { _open [dict get $waiting $name] $name }
+        variable connections; variable waiting; variable gone
+        if {![dict exists $connections $name] && [dict exists $waiting $name]} {
+            if {[dict exists $gone $name] && ![file exists [dict get $gone $name]]} {
+                return -code error -errorcode LYN_DB_UNREADABLE "The database file [dict get $gone $name] was removed while the app was running. Put it back, or start the app again"
+            }
+            if {[catch {_open [dict get $waiting $name] $name} why opts]} { return -options [dict replace $opts -errorcode LYN_DB_UNREADABLE] $why }
+        }
         if {![dict exists $connections $name]} {
             return -code error "Database connection '$name' is not connected"
         }
@@ -269,6 +331,7 @@ namespace eval ::lyn::db {
     # Execute SELECT returning list of dicts (NULL values stored as empty string; use query_typed for null distinction)
     proc query {sql {bindings {}} {name "default"}} {
         set cmd [_cmd $name]
+        _still_in_transaction $cmd $name
         set rewritten [_native $cmd [_rewrite_sql $sql [llength $bindings]]]
         set idx 0
         foreach b $bindings {
@@ -289,19 +352,22 @@ namespace eval ::lyn::db {
         }
         set t0 [clock microseconds]
         set rows [list]
-        $cmd eval $rewritten rowArr {
-            set d [dict create]
-            foreach col $rowArr(*) {
-                dict set d [_text $col] [_text $rowArr($col)]
+        if {[catch {
+            $cmd eval $rewritten rowArr {
+                set d [dict create]
+                foreach col $rowArr(*) {
+                    dict set d [_text $col] [_text $rowArr($col)]
+                }
+                lappend rows $d
             }
-            lappend rows $d
-        }
+        } why opts]} { return -options [_failed $cmd $opts] $why }
         _log_query $sql $t0 [llength $rows] $bindings $name
         return $rows
     }
 
     proc execute {sql {bindings {}} {name "default"}} {
         set cmd [_cmd $name]
+        _still_in_transaction $cmd $name
         set rewritten [_native $cmd [_rewrite_sql $sql [llength $bindings]]]
         set idx 0
         foreach b $bindings {
@@ -319,7 +385,7 @@ namespace eval ::lyn::db {
             incr idx
         }
         set t0 [clock microseconds]
-        $cmd eval $rewritten
+        if {[catch {$cmd eval $rewritten} why opts]} { return -options [_failed $cmd $opts] $why }
         set changes [$cmd changes]
         _log_query $sql $t0 $changes $bindings $name
         return $changes
@@ -329,6 +395,7 @@ namespace eval ::lyn::db {
     # changed
     proc execute_text {_lyn_sql {_lyn_name "default"}} {
         set _lyn_cmd [_cmd $_lyn_name]
+        _still_in_transaction $_lyn_cmd $_lyn_name
         set _lyn_from [clock microseconds]
         set _lyn_before [$_lyn_cmd total_changes]
         $_lyn_cmd eval [_native $_lyn_cmd $_lyn_sql]
@@ -384,7 +451,7 @@ namespace eval ::lyn::db {
             if {$rc == 2} { return -options $opts $res }
             return $res
         }
-        $cmd eval [expr {$immediate ? "BEGIN IMMEDIATE" : "BEGIN"}]
+        if {[catch {$cmd eval [expr {$immediate ? "BEGIN IMMEDIATE" : "BEGIN"}]} why opts]} { return -options [_failed $cmd $opts] $why }
         dict set in_tx $name 1
         dict set after_commit_cbs $name [list]
         lappend open_in $name

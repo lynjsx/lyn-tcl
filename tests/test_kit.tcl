@@ -578,6 +578,14 @@ namespace eval ::lyntest {
         assert_eq "$status [dict get $got id]" "200 1"
         assert_eq [lindex [::lyn::db::query {SELECT title, plays, price, live FROM songs WHERE id = 1}] 0] {title new plays 7 price {} live 0}
         assert_eq "[_call $t delete_song [::lyn::json::jint 1]] [_call $t delete_song [::lyn::json::jint 1]]" "200 1 200 0"
+        # What is typed stays as it is: postal codes, phone and article numbers are texts, whatever they look like
+        foreach typed {007 0123 08 1.50 1e5 0x10 0b11 +63917 1_000 -0 " 5 " true inf} {
+            foreach {status got} [_call $t save_song [::lyn::json::obj title [_js $typed] plays [::lyn::json::jint 1] notes [_js $typed]]] {}
+            assert_eq $status 200 "$typed: $got"
+            set row [lindex [::lyn::db::query {SELECT title, notes, typeof(title) AS type FROM songs WHERE id = ?} [list [dict get $got id]]] 0]
+            assert_eq $row [list title $typed notes $typed type text] $typed
+            assert_eq [dict get [lindex [dict get [lindex [_call $t list_songs] 1] items] 0] notes] $typed "$typed on the page"
+        }
         _studio_end $dir
     }
 

@@ -51,9 +51,14 @@ namespace eval ::lyn::admin {
         dict set registered $id [dict create spec [item_spec $id $spec] handler $handlerCmd sourceFile $file line $line]
     }
 
-    # The panel of an endpoint that Tcl code made (::lyn::routing::add_endpoint). In a .lynt file it is # @Admin(…) above the proc
-    proc register_endpoint {method path spec} {
+    # The panel of an endpoint that Tcl code made (::lyn::routing::add_endpoint): GET /api/orders {group Orders …}. In a .lynt
+    # file it is # @Admin(…) above the proc
+    proc register_endpoint {args} {
         variable endpoints
+        # Up to 0.2.3 it was called with {id method path name spec ?file?}: the panel has its id and name from the endpoint now
+        if {[llength $args] in {5 6}} { set args [list [lindex $args 1] [lindex $args 2] [lindex $args 4]] }
+        if {[llength $args] != 3} { error "wrong # args: should be \"::lyn::admin::register_endpoint method path spec\"" }
+        foreach {method path spec} $args break
         set key "[string toupper $method] [::lyn::routing::normalize_pattern $path]"
         dict set endpoints $key [item_spec $key $spec]
     }
@@ -450,13 +455,22 @@ namespace eval ::lyn::admin {
     }
 
     # Whether the visitor may see and use a panel. The account of the settings may use all of them; the guards of the function
-    # itself are asked when it runs
+    # itself are asked when it runs. Not one whose ability can't be looked up
     proc may_use {adm item} {
         set ability [dict get $item ability]
         if {$ability eq "" || [_is_env $adm]} { return 1 }
-        set u [_person $adm]
-        if {$u eq ""} { return [_loopback $adm] }
-        return [::lyn::auth::can $ability {} $u]
+        return [_or_down {
+            set u [_person $adm]
+            expr {$u eq "" ? [_loopback $adm] : [::lyn::auth::can $ability {} $u]}
+        } 0]
+    }
+
+    # What a script gives, or the other value when the database can't say; with a request, the log has the error
+    proc _or_down {script otherwise {req ""}} {
+        if {![catch {uplevel 1 $script} value opts]} { return $value }
+        if {![::lyn::db::is_error $opts]} { return -options $opts $value }
+        if {$req ne ""} { ::lyn::app::_log_error $req $value [dict get $opts -errorinfo] 200 }
+        return $otherwise
     }
 
     # The app's own rule says who may come in; roles and groups say who may do what in the app. Only administrators change those,
@@ -513,14 +527,14 @@ namespace eval ::lyn::admin {
             lappend accounts [::lyn::json::obj id [::lyn::json::jstr [_get $a id]] name [::lyn::json::jmaybe [_get $a name]] email [::lyn::json::jmaybe [_get $a email]] role [::lyn::json::jmaybe [_get $a role]]]
         }
         # The developer at a name such as myapp.test: the page says where the quick sign-in works
-        set hint [expr {[_is_developer $adm $req] && ![::lyn::visitor::asks_for_this_computer $req] && [_has_users] ? [list openAtLocalhost [::lyn::json::jbool 1]] : {}}]
+        set hint [list]
+        if {[_is_developer $adm $req] && ![::lyn::visitor::asks_for_this_computer $req] && ![catch {_has_users} there] && $there} { set hint [list openAtLocalhost [::lyn::json::jbool 1]] }
         set login [::lyn::json::obj studioUrl [::lyn::json::jmaybe [_studio_url $adm]] devAccounts [::lyn::json::jarr $accounts] {*}$hint]
         return [_page $adm $req admin-login.html [list __LOGIN_JSON__ [::lyn::json::encode_script $login]]]
     }
 
     # ------------------------------------------------------------------ requests
 
-    # (who may come in is a question to the database too: when it fails, the answer is that, and nobody is let in)
     proc handle {adm req} { return [_headers [_try [list _answer $adm $req]]] }
 
     proc _answer {adm req} {
@@ -542,9 +556,11 @@ namespace eval ::lyn::admin {
             set refused [_refuse_call $req]
             if {$refused ne ""} { return $refused }
             if {$method ne "POST"} { return [_not_allowed POST] }
-            return [_try [list [dict get {login _api_login logout _api_logout dev-login _api_dev_login} $action] $adm $req]]
+            return [_try [list [dict get {login _api_login logout _api_logout dev-login _api_dev_login} $action] $adm $req] 1]
         }
-        set refused [_refuse_access $adm $req $isApi]
+        # Who may come in is a question to the database too. When that can't be answered nobody does, the developer included: an app
+        # whose accounts can't be read isn't one without accounts
+        if {[catch {_refuse_access $adm $req $isApi} refused opts]} { set refused [_closed $adm $req $isApi $refused $opts] }
         if {$refused ne ""} { return $refused }
         if {$sub in {"" /}} {
             if {$method ni {GET HEAD}} { return [_not_allowed "GET, HEAD"] }
@@ -564,15 +580,29 @@ namespace eval ::lyn::admin {
         return [_try [list $command $adm $req]]
     }
 
-    proc _try {command} {
+    # signIn: every error of the database is about the accounts, and its words are for the log only
+    proc _try {command {signIn 0}} {
         if {![catch {{*}$command} res opts]} { return $res }
         set code [dict get $opts -errorcode]
         switch -- [lindex $code 0] {
             LYN_HTTP { return [_no $res [lindex $code 1]] }
             LYN_VALIDATION { return [_no $res 422] }
         }
+        if {[::lyn::db::is_error $opts [expr {!$signIn}]]} { return [_closed "" [lindex $command 2] 1 $res $opts] }
         ::lyn::app::_log_error [lindex $command 2] $res [dict get $opts -errorinfo]
         return [_no [_told [lindex $command 2] $res [dict get $opts -errorinfo]] 500]
+    }
+
+    variable no_accounts "The database can't be reached, so accounts, roles and permissions can't be checked. The server's terminal or log has the details."
+
+    # The answer while nobody can say who may come in: without the words of the error, which go to the log
+    proc _closed {adm req isApi why opts} {
+        variable no_accounts
+        set down [::lyn::db::is_error $opts]
+        set status [expr {$isApi && $down ? 503 : 403}]
+        ::lyn::app::_log_error $req $why [dict get $opts -errorinfo] $status
+        set reason [expr {$down ? $no_accounts : "The app's own rule for who may use this console ended with an error. The server's terminal or log has the details."}]
+        return [expr {$isApi ? [_no $reason $status] : [_forbidden_page $adm $req $reason]}]
     }
 
     # The text of an unexpected error for this visitor
@@ -607,7 +637,8 @@ namespace eval ::lyn::admin {
         set guard [dict get $adm guard]
         if {$guard ne ""} {
             # Only a clear yes lets somebody in
-            if {![catch {uplevel #0 [list {*}$guard $req]} yes] && $yes in {1 true}} { return "" }
+            if {[catch {uplevel #0 [list {*}$guard $req]} yes opts]} { return [_closed $adm $req $isApi $yes $opts] }
+            if {$yes in {1 true}} { return "" }
             return [expr {$isApi ? [_no Forbidden 403] : [_forbidden_page $adm $req "Your request was rejected by the configured admin guard."]}]
         }
         set ability [dict get $adm ability]
@@ -616,11 +647,15 @@ namespace eval ::lyn::admin {
             return [expr {[_loopback $adm] ? "" : [_no Forbidden 403]}]
         }
         if {$ability eq "" ? [_signed_in $adm] eq "" : [_person $adm] eq ""} {
+            # (a page for signing in helps nobody while what checks the password can't be read)
+            if {[dict get $adm builtInLogin]} { _backend $adm }
             if {$isApi || [::lyn::http::expects_json $req]} { return [_no Unauthenticated 401] }
             if {[dict get $adm builtInLogin]} { return [_login_page $adm $req] }
             return [::lyn::http::response_redirect [::lyn::auth::login_redirect]]
         }
         if {$ability ne "" && ![_is_env $adm] && ![::lyn::auth::can $ability {} [_person $adm]]} {
+            # ("no" is also the answer while roles can't be read)
+            ::lyn::permissions::has_tables
             return [expr {$isApi ? [_no Forbidden 403] : [_forbidden_page $adm $req "Signed-in account lacks the required '$ability' permission."]}]
         }
         return ""
@@ -816,12 +851,17 @@ namespace eval ::lyn::admin {
             lappend groups [::lyn::json::obj name [::lyn::json::jstr [dict get $g name]] slug [::lyn::json::jstr [dict get $g slug]] icon [::lyn::json::jstr [dict get $g icon]] \
                 order [::lyn::json::jint [dict get $g order]] description [::lyn::json::jstr [dict get $g description]] count [::lyn::json::jint [dict get $g count]] types [_counts [dict get $g types]]]
         }
-        set u [_person $adm]
+        # Whoever got in without the accounts (a guard, the account of the settings) has the console while they can't be read, too
+        set u [_or_down {_person $adm} ""]
+        set login [_or_down {expr {[_backend $adm] ne ""}} 0]
+        set rbac [_or_down {
+            list permissions [llength [_permissions $adm]] roles [llength [::lyn::permissions::all_roles]] groups [llength [::lyn::permissions::all_groups]]
+        } {permissions 0 roles 0 groups 0} $req]
         return [_ok title [::lyn::json::jstr [title_of $adm]] prefix [::lyn::json::jstr [dict get $adm prefix]] rpcPath [::lyn::json::jstr [dict get [::lyn::app::get [dict get $adm appId]] rpcPath]] \
             studioUrl [::lyn::json::jmaybe [_studio_url $adm]] mode [::lyn::json::jstr [expr {[_loopback $adm] ? "dev-loopback" : "guarded"}]] \
-            loggedIn [::lyn::json::jbool [expr {$u ne ""}]] loginAvailable [::lyn::json::jbool [expr {[_backend $adm] ne ""}]] user [expr {$u eq "" ? [::lyn::json::jnull] : [_shown $u]}] \
+            loggedIn [::lyn::json::jbool [expr {$u ne ""}]] loginAvailable [::lyn::json::jbool $login] user [expr {$u eq "" ? [::lyn::json::jnull] : [_shown $u]}] \
             framework [::lyn::portinfo::framework [dict get [::lyn::app::get [dict get $adm appId]] project]] features [::lyn::portinfo::admin_features_json] text [::lyn::portinfo::text_json [::lyn::portinfo::admin_text]] \
-            rbacSummary [_counts [list permissions [llength [_permissions $adm]] roles [llength [::lyn::permissions::all_roles]] groups [llength [::lyn::permissions::all_groups]]]] \
+            rbacSummary [_counts $rbac] \
             counts [::lyn::json::obj total [::lyn::json::jint [llength $items]] groups [::lyn::json::jint [llength $groups]] endpoints [::lyn::json::jint [dict get $kinds endpoint]] \
                 rpcs [::lyn::json::jint [dict get $kinds rpc]] adminRpcs [::lyn::json::jint [dict get $kinds admin_rpc]] byType [_counts $types]] \
             groups [::lyn::json::jarr $groups] items [::lyn::json::jarr $items]]

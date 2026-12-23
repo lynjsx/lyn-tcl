@@ -8,7 +8,7 @@ namespace eval ::app::coop {
         set r [_q1 $sql $binds]
         if {$r eq ""} { return $def }
         set v [lindex [dict values $r] 0]
-        return [expr {$v eq "" ? $def : $v}]
+        return [if {$v eq ""} {set def} else {set v}]
     }
     proc _cnt {tbl {where {}}} {
         set q [::lyn::db::qb $tbl]

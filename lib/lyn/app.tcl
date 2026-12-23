@@ -162,6 +162,7 @@ namespace eval ::lyn::app {
     # transaction) is cleared before it starts and again after it ends.
     proc handle {appId req} {
         _reset_request_state
+        ::lyn::db::check_files
         set grant [::lyn::permissions::grant_state]
         set rc [catch {_handle $appId $req} res opts]
         _reset_request_state

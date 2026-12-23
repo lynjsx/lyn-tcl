@@ -100,6 +100,21 @@ namespace eval app::pages {
     proc _kaputt {args req} { error "kaputt" }
 
     variable sesame ""
+    test_case "Endpoints of Tcl code: the call of 0.2.3 makes the same panel as today's, and any other is an error" {
+        ::lyn::admin::reset
+        set spec {group Dashboard type stats title "Workspace Health" order 1}
+        ::lyn::admin::register_endpoint GET /api/health $spec
+        set now $::lyn::admin::endpoints
+        foreach file {{} bootstrap.tcl} {
+            ::lyn::admin::reset
+            ::lyn::admin::register_endpoint endpoint:GET:/api/health get /api/health health $spec {*}$file
+            assert_eq $::lyn::admin::endpoints $now $file
+        }
+        foreach wrong {{} {GET /a} {GET /a {} {}} {GET /a {} {} {} {} {}}} { assert_throws {::lyn::admin::register_endpoint {*}$wrong} "method path spec" }
+        assert_throws {::lyn::admin::register_endpoint id GET /a a {colour red}} "there is no option 'colour'"
+        ::lyn::admin::reset
+    }
+
     # {app tester folder}: signed in as Ann, who is an administrator, unless `as` is ""
     proc _admin_app {{more {}} {cfg {}} {as ann@x.io}} {
         variable admin_files
