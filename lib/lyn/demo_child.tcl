@@ -1,10 +1,11 @@
 # lib/lyn/demo_child.tcl — The process that draws one demo of Studio's Online Explorer: see lib/lyn/demo.tcl.
 #
-#   tclsh demo_child.tcl <folder with component.lynt, demo.lynt and title.txt> <most bytes>
+#   tclsh demo_child.tcl <folder with component.lynt, demo.lynt and title.txt> <seconds> <most bytes>
 #
-# It prints the page, and makes the file `done` when that is all of it.
+# It prints `lyn-demo ok` and the page, or `lyn-demo no` and why there is none.
 
-lassign $argv dir max_bytes
+foreach {dir seconds max_bytes} $argv break
+source [file join [file dirname [info script]] core.tcl]
 if {[catch {
     foreach name {component.lynt demo.lynt title.txt} {
         set fh [open [file join $dir $name] r]
@@ -21,13 +22,15 @@ if {[catch {
     # (these two are the outer interpreter's: a safe one of Tcl 8.6 keeps most of what they do for itself)
     foreach command {file encoding} { interp alias $box $command {} $command }
     interp eval $box {package provide sqlite3 3}
-    # (it has no environment but this)
-    interp eval $box [list set ::env(TMPDIR) [file join $dir tmp]]
+    # (it has no environment)
+    interp eval $box {array set ::env {}}
     set here [file dirname [file normalize [info script]]]
-    foreach module {core json crypto env http middleware db auth permissions validation batteries runtime js jsx flow ssr compiler routing rpc admin} {
+    foreach module {core json crypto env http mask middleware db auth permissions validation filelock activity batteries runtime js jsx flow ssr compiler routing rpc admin} {
         interp invokehidden $box source [file join $here $module.tcl]
     }
     interp eval $box {
+        # (no other program and no file to help with long texts)
+        set ::lyn::crypto::sha_openssl_from Inf
         ::lyn::browser_runtime::_ensure_loaded
         proc draw {files title} {
             set parsed [list]
@@ -50,6 +53,8 @@ if {[catch {
     interp alias $box encoding {} only {convertto convertfrom} encoding
     interp alias $box ::lyn::crypto::random_bytes {} random_bytes
     interp recursionlimit $box 400
+    # (the server stops the process a moment later, whatever it does)
+    interp limit $box time -seconds [expr {[clock seconds] + $seconds}]
 
     proc only {allowed command what args} {
         if {$what ni $allowed} { error "A demo can't use `$command $what`" }
@@ -64,13 +69,7 @@ if {[catch {
 
     set page [interp eval $box [list draw [list component.lynt $given(component.lynt) demo.lynt $given(demo.lynt)] $given(title.txt)]]
     if {[string length $page] > $max_bytes} { error "it made more than $max_bytes bytes" }
-} why]} {
-    fconfigure stderr -encoding utf-8
-    puts stderr $why
-    exit 1
-}
-fconfigure stdout -encoding utf-8 -translation lf
-puts -nonewline $page
-flush stdout
-close [open [file join $dir done] w]
-exit 0
+    set answer "lyn-demo ok\n$page"
+} why]} { set answer "lyn-demo no\n[expr {$why eq {time limit exceeded} ? "it took longer than $seconds seconds" : $why}]" }
+fconfigure stdout -translation binary
+puts -nonewline stdout [::lyn::util::utf8 $answer]

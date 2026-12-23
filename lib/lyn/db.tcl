@@ -8,6 +8,7 @@ namespace eval ::lyn::db {
     variable in_tx [dict create]
     variable after_commit_cbs [dict create]
     variable query_listener ""
+    variable opened 0                 ;# how many were opened, for the names of their commands
     variable waiting [dict create]    ;# name -> dsn of a database that is opened by the first query
     variable allowed_ops {= != <> < <= > >= LIKE {NOT LIKE} IS {IS NOT}}
 
@@ -80,16 +81,21 @@ namespace eval ::lyn::db {
         return [expr {$path ne ":memory:" && ![file exists $path]}]
     }
 
+    # Opens a database. One that can't be read (its file is something else) is tried again by each query, which says why
     proc connect {dsn {name "default"}} {
-        variable connections
-        variable conn_dsn
-        variable in_tx
-        variable after_commit_cbs
-        variable waiting
-
-        if {[dict exists $connections $name]} {
-            catch {[dict get $connections $name] close}
+        connect_later $dsn $name
+        if {[catch {_open $dsn $name} cmd opts]} {
+            if {[lindex [dict get $opts -errorcode] 0] eq "LYN_DB_UNREADABLE"} { return "" }
+            variable waiting; variable conn_dsn
+            dict unset waiting $name
+            dict unset conn_dsn $name
+            return -options $opts $cmd
         }
+        return $cmd
+    }
+
+    proc _open {dsn name} {
+        variable connections; variable waiting; variable in_tx; variable after_commit_cbs; variable opened
         set path $dsn
         if {[string match "sqlite:*" $dsn]} {
             set path [string range $dsn 7 end]
@@ -97,20 +103,32 @@ namespace eval ::lyn::db {
         if {$path ne ":memory:" && [file dirname $path] ne "."} {
             file mkdir [file dirname $path]
         }
-        set cmd "::lyn::db::_conn_${name}"
-        catch {$cmd close}
+        # (a number: a connection's name may have spaces or colons in it)
+        set cmd "::lyn::db::_conn_[incr opened]"
         sqlite3 $cmd [_native_path $path]
         $cmd timeout 5000
         if {$path ne ":memory:"} {
             catch {$cmd eval {PRAGMA journal_mode=WAL;}}
         }
         catch {$cmd eval {PRAGMA foreign_keys=ON;}}
+        # A file that is no database is only known when it is read. Kept open, it would stay that one when somebody puts it right
+        if {[catch {$cmd eval {SELECT COUNT(*) FROM sqlite_master}} why] && [$cmd errorcode] in {11 14 26}} {
+            $cmd close
+            return -code error -errorcode LYN_DB_UNREADABLE $why
+        }
         dict set connections $name $cmd
         dict unset waiting $name
-        dict set conn_dsn $name $dsn
         dict set in_tx $name 0
         dict set after_commit_cbs $name [list]
         return $cmd
+    }
+
+    # The connections of the app, the default one first, then as they were made. Nothing is opened for this
+    proc connection_names {} {
+        variable conn_dsn
+        set names [dict keys $conn_dsn]
+        set at [lsearch -exact $names default]
+        return [if {$at > 0} {concat default [lreplace $names $at $at]} else {set names}]
     }
 
     proc is_connected {{name "default"}} {
@@ -126,36 +144,30 @@ namespace eval ::lyn::db {
 
     proc _cmd {{name "default"}} {
         variable connections; variable waiting
-        if {![dict exists $connections $name] && [dict exists $waiting $name]} { connect [dict get $waiting $name] $name }
+        if {![dict exists $connections $name] && [dict exists $waiting $name]} { _open [dict get $waiting $name] $name }
         if {![dict exists $connections $name]} {
             return -code error "Database connection '$name' is not connected"
         }
         return [dict get $connections $name]
     }
 
-    # Rewrite positional `?` placeholders outside quotes into SQLite `:__p0`, `:__p1`, ...
+    # `?` and `?2` outside texts, names in quotes and comments, as :__p0, :__p1, ... for the values: ?2 is the second one, and a
+    # `?` the one after the highest before it, as SQLite counts them
     proc _rewrite_sql {sql numBindings} {
+        if {[string first ? $sql] < 0} { return $sql }
         set out ""
-        set len [string length $sql]
-        set inSingle 0
-        set inDouble 0
-        set idx 0
-        for {set i 0} {$i < $len} {incr i} {
-            set ch [string index $sql $i]
-            if {$ch eq "'" && !$inDouble} {
-                set inSingle [expr {!$inSingle}]
-                append out $ch
-            } elseif {$ch eq "\"" && !$inSingle} {
-                set inDouble [expr {!$inDouble}]
-                append out $ch
-            } elseif {$ch eq "?" && !$inSingle && !$inDouble} {
-                append out ":__p${idx}"
-                incr idx
-            } else {
-                append out $ch
-            }
+        set at 0
+        set highest 0
+        foreach span [regexp -all -inline -indices {'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*(?:[^*]|\*+[^*/])*\*+/|\?[0-9]*} $sql] {
+            foreach {from to} $span {}
+            if {[string index $sql $from] ne "?"} { continue }
+            set number [expr {$highest + 1}]
+            if {$to > $from} { scan [string range $sql [expr {$from + 1}] $to] %lld number }
+            if {$number > $highest} { set highest $number }
+            append out [string range $sql $at [expr {$from - 1}]] ":__p[expr {$number - 1}]"
+            set at [expr {$to + 1}]
         }
-        return $out
+        return [append out [string range $sql $at end]]
     }
 
     # Text as the database keeps it, UTF-8. Tcl 8.5 has characters beyond \uffff in two forms of its own (see ::lyn::util::utf8),
@@ -371,7 +383,13 @@ namespace eval ::lyn::db {
             dict set after_commit_cbs $name [list]
             return -options $opts $res
         }
-        $cmd eval "COMMIT"
+        if {[catch {$cmd eval "COMMIT"} why commit]} {
+            # (a foreign key that is checked at the end): nothing of it is written, and nothing stays open
+            catch {$cmd eval "ROLLBACK"}
+            dict set in_tx $name 0
+            dict set after_commit_cbs $name [list]
+            return -options $commit $why
+        }
         dict set in_tx $name 0
         set cbs [dict get $after_commit_cbs $name]
         dict set after_commit_cbs $name [list]
@@ -380,14 +398,26 @@ namespace eval ::lyn::db {
         return $res
     }
 
-    # Ends what a request left open: a transaction must not reach the next request.
-    proc rollback_open {} {
+    # Ends what a request left open: a transaction must not reach the next request. Not those of the connections in `except`
+    proc rollback_open {{except {}}} {
         variable connections; variable in_tx; variable after_commit_cbs
         dict for {name cmd} $connections {
+            if {$name in $except} { continue }
             catch {$cmd eval ROLLBACK}
             dict set in_tx $name 0
             dict set after_commit_cbs $name [list]
         }
+    }
+
+    # The connections with an open transaction, also one that was begun with a statement
+    proc open_transactions {} {
+        variable connections
+        set out [list]
+        dict for {name cmd} $connections {
+            # (a transaction can't begin in another one)
+            if {[catch {$cmd eval BEGIN}]} { lappend out $name } else { catch {$cmd eval ROLLBACK} }
+        }
+        return $out
     }
 
     proc tables {{name "default"}} {
@@ -503,15 +533,16 @@ namespace eval ::lyn::db {
 
 # --- Migrations ---
 namespace eval ::lyn::migrations {
-    proc ensure_table {} {
-        ::lyn::db::execute {
+    # `name` is the connection, everywhere here
+    proc ensure_table {{name "default"}} {
+        ::lyn::db::execute_text {
             CREATE TABLE IF NOT EXISTS _lyn_migrations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
                 batch INTEGER NOT NULL,
                 applied_at INTEGER NOT NULL
             )
-        }
+        } $name
     }
 
     proc _parse_sql_file {path} {
@@ -528,10 +559,10 @@ namespace eval ::lyn::migrations {
     }
 
     # {name status batch appliedAt} of each file. Looking doesn't make the table, nor the database
-    proc status {dir} {
+    proc status {dir {conn "default"}} {
         set applied [dict create]
-        if {"_lyn_migrations" in [::lyn::db::tables]} {
-            foreach r [::lyn::db::query {SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id ASC}] {
+        if {"_lyn_migrations" in [::lyn::db::tables $conn]} {
+            foreach r [::lyn::db::query {SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id ASC} {} $conn] {
                 dict set applied [dict get $r name] $r
             }
         }
@@ -548,36 +579,36 @@ namespace eval ::lyn::migrations {
         return $out
     }
 
-    proc migrate {dir} {
-        ensure_table
-        set maxBatchRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(batch), 0) AS b FROM _lyn_migrations}] 0]
+    proc migrate {dir {conn "default"}} {
+        ensure_table $conn
+        set maxBatchRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(batch), 0) AS b FROM _lyn_migrations} {} $conn] 0]
         set nextBatch [expr {[dict get $maxBatchRow b] + 1}]
         set ran [list]
-        foreach item [status $dir] {
+        foreach item [status $dir $conn] {
             if {[dict get $item status] ne "pending"} { continue }
             set name [dict get $item name]
             foreach {upSql _} [_parse_sql_file [file join $dir $name]] {}
             set mine 1
             ::lyn::db::transaction {
                 # Another process may have run it since the list was made
-                if {[llength [::lyn::db::query {SELECT 1 AS n FROM _lyn_migrations WHERE name = ?} [list $name]]]} {
+                if {[llength [::lyn::db::query {SELECT 1 AS n FROM _lyn_migrations WHERE name = ?} [list $name] $conn]]} {
                     set mine 0
                 } else {
-                    if {$upSql ne ""} { ::lyn::db::execute $upSql }
-                    ::lyn::db::execute {INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)} [list $name $nextBatch [clock seconds]]
+                    if {$upSql ne ""} { ::lyn::db::execute_text $upSql $conn }
+                    ::lyn::db::execute {INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)} [list $name $nextBatch [clock seconds]] $conn
                 }
-            }
+            } $conn
             if {$mine} { lappend ran $name }
         }
         return $ran
     }
 
-    proc rollback {dir} {
-        ensure_table
-        set maxBatchRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(batch), 0) AS b FROM _lyn_migrations}] 0]
+    proc rollback {dir {conn "default"}} {
+        ensure_table $conn
+        set maxBatchRow [lindex [::lyn::db::query {SELECT COALESCE(MAX(batch), 0) AS b FROM _lyn_migrations} {} $conn] 0]
         set batch [dict get $maxBatchRow b]
         if {$batch <= 0} { return [list] }
-        set rows [::lyn::db::query {SELECT name FROM _lyn_migrations WHERE batch = ? ORDER BY id DESC} [list $batch]]
+        set rows [::lyn::db::query {SELECT name FROM _lyn_migrations WHERE batch = ? ORDER BY id DESC} [list $batch] $conn]
         set rolled [list]
         foreach r $rows {
             set name [dict get $r name]
@@ -589,11 +620,11 @@ namespace eval ::lyn::migrations {
             set mine 0
             ::lyn::db::transaction {
                 # Another process may have undone it since the list was made
-                if {[::lyn::db::execute {DELETE FROM _lyn_migrations WHERE name = ?} [list $name]]} {
+                if {[::lyn::db::execute {DELETE FROM _lyn_migrations WHERE name = ?} [list $name] $conn]} {
                     set mine 1
-                    if {$downSql ne ""} { ::lyn::db::execute $downSql }
+                    if {$downSql ne ""} { ::lyn::db::execute_text $downSql $conn }
                 }
-            }
+            } $conn
             if {$mine} { lappend rolled $name }
         }
         return $rolled

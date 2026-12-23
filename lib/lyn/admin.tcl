@@ -371,9 +371,8 @@ namespace eval ::lyn::admin {
     # Open to the developer at this computer: in development, while nothing says who may come in
     proc _loopback {adm} { return [expr {![::lyn::env::is_production] && ![_configured $adm]}] }
 
-    proc _has_users {} {
-        return [expr {[::lyn::db::is_connected] && ![catch {::lyn::db::tables} all] && [::lyn::auth::table_name] in $all}]
-    }
+    # A database that can't be read is an error here, never "no users": then nobody would need a login
+    proc _has_users {} { return [expr {[::lyn::db::is_connected] && [::lyn::auth::table_name] in [::lyn::db::tables]}] }
     proc _needs_login {adm} {
         if {[dict get $adm requireLogin] ne ""} { return [expr {[dict get $adm requireLogin] ? 1 : 0}] }
         return [expr {[dict get $adm ability] ne "" || [dict get $adm authenticate] ne "" || [env_account] ne "" || [::lyn::env::is_production] || [_has_users]}]
@@ -489,7 +488,7 @@ namespace eval ::lyn::admin {
     }
     proc _ok {args} { return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 1] {*}$args]] }
     proc _no {message {status 400} {headers {}}} {
-        return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $message]] $status $headers]
+        return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr [::lyn::mask::message $message]]] $status $headers]
     }
     proc _not_allowed {methods} { return [_no "Method Not Allowed" 405 [list [list Allow $methods]]] }
     proc _strings {list} {
@@ -508,7 +507,9 @@ namespace eval ::lyn::admin {
     proc _forbidden_page {adm req reason} { return [_page $adm $req admin-forbidden.html [list __REASON__ [::lyn::html::escape $reason]] 403] }
     proc _login_page {adm req} {
         set accounts [list]
-        foreach a [_quick_accounts $adm $req] {
+        # (without a list of accounts there is still the form)
+        if {[catch {_quick_accounts $adm $req} found]} { set found [list] }
+        foreach a $found {
             lappend accounts [::lyn::json::obj id [::lyn::json::jstr [_get $a id]] name [::lyn::json::jmaybe [_get $a name]] email [::lyn::json::jmaybe [_get $a email]] role [::lyn::json::jmaybe [_get $a role]]]
         }
         # The developer at a name such as myapp.test: the page says where the quick sign-in works
@@ -519,7 +520,8 @@ namespace eval ::lyn::admin {
 
     # ------------------------------------------------------------------ requests
 
-    proc handle {adm req} { return [_headers [_answer $adm $req]] }
+    # (who may come in is a question to the database too: when it fails, the answer is that, and nobody is let in)
+    proc handle {adm req} { return [_headers [_try [list _answer $adm $req]]] }
 
     proc _answer {adm req} {
         set sub [string range [dict get $req path] [string length [dict get $adm prefix]] end]
@@ -728,7 +730,10 @@ namespace eval ::lyn::admin {
     # app asks for a password, and when its account changes
     proc check_quick_session {adm req} {
         if {[lindex [::lyn::session::get _lyn_admin ""] 0] ne "quick"} { return }
-        if {$adm eq "" || ![_loopback $adm] || [_signed_in [dict replace $adm quick 1]] eq ""} {
+        if {[catch {expr {$adm eq "" || ![_loopback $adm] || [_signed_in [dict replace $adm quick 1]] eq ""}} ended]} {
+            # The database can't say whether the account is still there: nobody is signed in for this request
+            set ::lyn::session::active_id ""
+        } elseif {$ended} {
             ::lyn::session::invalidate $req
         } elseif {![_is_quick $adm $req]} {
             set ::lyn::session::active_id ""
@@ -741,7 +746,8 @@ namespace eval ::lyn::admin {
     proc _is_developer {adm req} { return [expr {[_loopback $adm] && [::lyn::visitor::is_local $req]}] }
     proc _quick_accounts {adm req} {
         variable administrator_roles
-        if {![_is_quick $adm $req] || [catch {::lyn::auth::impersonatable_accounts 50} all]} { return [list] }
+        if {![_is_quick $adm $req]} { return [list] }
+        set all [::lyn::auth::impersonatable_accounts 50]
         set out [list]
         foreach a [lrange $all 0 49] {
             if {[string tolower [::lyn::util::trim [_get $a role]]] in $administrator_roles && [_get $a id] ne "" && [is_administrator $a]} { lappend out $a }
@@ -856,7 +862,11 @@ namespace eval ::lyn::admin {
 
     proc _errors_json {errors} {
         set out [dict create]
-        dict for {k v} $errors { dict set out $k [_strings $v] }
+        dict for {k messages} $errors {
+            set shown [list]
+            foreach m $messages { lappend shown [::lyn::mask::message $m] }
+            dict set out $k [_strings $shown]
+        }
         return [::lyn::json::jobj $out]
     }
 
@@ -864,7 +874,7 @@ namespace eval ::lyn::admin {
     proc _outcome {from status text {more {}} {headers {}}} {
         set ok [expr {$status < 400}]
         set out [list ok [::lyn::json::jbool $ok] status [::lyn::json::jint $status]]
-        if {!$ok} { lappend out error [::lyn::json::jstr $text] }
+        if {!$ok} { lappend out error [::lyn::json::jstr [::lyn::mask::message $text]] }
         lappend out {*}$more durationMs [::lyn::json::jdouble [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]]
         return [::lyn::http::response_json [::lyn::json::obj {*}$out] [expr {$ok ? 200 : $status}] $headers]
     }
@@ -879,7 +889,7 @@ namespace eval ::lyn::admin {
         set data [::lyn::json::jval [::lyn::json::jget $answer data [::lyn::json::jobj {}]]]
         set text [::lyn::json::jget_str $answer error "HTTP $status"]
         if {$status == 500 && $text eq "Internal server error"} { set text "Internal Server Error" }
-        return [_outcome $from $status $text [expr {[dict exists $data errors] ? [dict create errors [dict get $data errors]] : {}}] $headers]
+        return [_outcome $from $status $text [expr {[dict exists $data errors] ? [dict create errors [_errors_json [::lyn::json::unwrap [dict get $data errors]]]] : {}}] $headers]
     }
 
     proc _run_function {spec id given req from} {
@@ -1032,9 +1042,8 @@ namespace eval ::lyn::admin {
 
     # The first 200 accounts, with no more than their name, address and role
     proc _users {} {
-        if {[catch {::lyn::auth::impersonatable_accounts 200} accounts]} { return [list] }
         set out [list]
-        foreach a [lrange $accounts 0 199] {
+        foreach a [lrange [::lyn::auth::impersonatable_accounts 200] 0 199] {
             set id [_get $a id]
             set name [_get $a name]
             if {$name eq ""} { set name [_get $a email "#$id"] }
@@ -1090,13 +1099,13 @@ namespace eval ::lyn::admin {
     proc _api_roles {adm req} {
         _need_store
         if {[dict get $req method] eq "DELETE"} {
-            set id [::lyn::body::row_id [_deleted $req id] id]
+            set id [::lyn::body::id [_deleted $req id] id]
             if {$id eq ""} { return [_no "Role id is required" 400] }
             _need_held $adm [_get [::lyn::permissions::role $id] permissions]
             return [_ok deleted [::lyn::json::jbool [::lyn::permissions::delete_role $id]]]
         }
         set b [_body $req]
-        set id [::lyn::body::row_id $b id]
+        set id [::lyn::body::id $b id]
         foreach k {name slug description} { set $k [::lyn::util::trim [::lyn::body::text $b $k]] }
         set perms [::lyn::body::texts $b permissions]
         foreach p $perms { if {[::lyn::util::trim $p] ne "*"} { _need_key $p } }
@@ -1114,15 +1123,15 @@ namespace eval ::lyn::admin {
     proc _api_groups {adm req} {
         _need_store
         if {[dict get $req method] eq "DELETE"} {
-            set id [::lyn::body::row_id [_deleted $req id] id]
+            set id [::lyn::body::id [_deleted $req id] id]
             if {$id eq ""} { return [_no "User group id is required" 400] }
             _need_held $adm [_permissions_of [_get [::lyn::permissions::group $id] roleIds]]
             return [_ok deleted [::lyn::json::jbool [::lyn::permissions::delete_group $id]]]
         }
         set b [_body $req]
-        set id [::lyn::body::row_id $b id]
+        set id [::lyn::body::id $b id]
         foreach k {name slug description} { set $k [::lyn::util::trim [::lyn::body::text $b $k]] }
-        set roleIds [::lyn::body::row_ids $b roleIds]
+        set roleIds [::lyn::body::ids $b roleIds]
         set members [::lyn::body::ids $b memberIds]
         _need_held $adm [_permissions_of [concat $roleIds [expr {$id eq "" ? {} : [_get [::lyn::permissions::group $id] roleIds]}]]]
         set group [expr {$id eq "" ? [::lyn::permissions::create_group $name $slug $description $roleIds $members] : [::lyn::permissions::update_group $id $name $description $roleIds $members $slug]}]

@@ -9,13 +9,17 @@ foreach _mod {
     http.tcl
     body.tcl
     visitor.tcl
+    mask.tcl
     redact.tcl
+    sqlvalues.tcl
     middleware.tcl
     db.tcl
     sqlguard.tcl
     auth.tcl
     permissions.tcl
     validation.tcl
+    filelock.tcl
+    activity.tcl
     batteries.tcl
     runtime.tcl
     js.tcl
@@ -33,6 +37,7 @@ foreach _mod {
     registry.tcl
     scaffold.tcl
     demo.tcl
+    taskruns.tcl
     studio.tcl
     admin.tcl
     server.tcl

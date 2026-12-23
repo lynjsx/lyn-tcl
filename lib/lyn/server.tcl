@@ -7,6 +7,8 @@ namespace eval ::lyn::server {
     variable request_timeout_ms 30000   ;# to send the whole request head, and then between parts of the body
     variable write_timeout_ms 30000     ;# without the visitor taking any of the answer
     variable max_connections 1000
+    variable waiting [list]             ;# whole requests that weren't answered yet
+    variable answering 0
 
     # H-10: Hardened static file resolver (blocks .., double-encoded traversal, dotfiles except .well-known, escaping symlinks)
     proc serve_static_file {rawPath publicDir {headOnly 0}} {
@@ -273,12 +275,27 @@ namespace eval ::lyn::server {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
             return
         }
-        set handler [dict get $srv handler]
+        variable waiting
+        lappend waiting [list $chan [dict get $srv handler] $req]
+        _answer_next
+    }
+
+    # Answers the requests one after another. Who is signed in, the session and an open transaction are the process's: when a
+    # handler waits for something with `vwait`, another visitor's request has to wait too, or it would run in the middle of it
+    proc _answer_next {} {
+        variable waiting; variable answering
+        if {$answering || ![llength $waiting]} { return }
+        foreach {chan handler req} [lindex $waiting 0] break
+        set waiting [lrange $waiting 1 end]
+        set answering 1
+        set method [dict get $req method]
         if {[catch {uplevel #0 [list {*}$handler $req]} res]} {
             catch {puts stderr "[::lyn::util::datetime_iso] 500 $method [dict get $req path]: $res"}
             set res [::lyn::http::response_text "Internal Server Error" 500]
         }
+        set answering 0
         _write_and_close $chan $res [expr {$method eq "HEAD"}]
+        if {[llength $waiting]} { after 0 ::lyn::server::_answer_next }
     }
 
     proc _write_and_close {chan res {headOnly 0}} {
@@ -294,7 +311,8 @@ namespace eval ::lyn::server {
         foreach pair [dict get $res headers] {
             set k [lindex $pair 0]; set v [lindex $pair 1]
             if {[string tolower $k] eq "content-length"} { set hasLen 1 }
-            append resp "${k}: ${v}\r\n"
+            # As bytes: a channel would write only the last byte of \u012f, which is a slash, and of \u010a, which ends the line
+            append resp "[::lyn::util::utf8 "$k: $v"]\r\n"
         }
         if {!$hasLen} {
             append resp "Content-Length: [string length $bodyBytes]\r\n"

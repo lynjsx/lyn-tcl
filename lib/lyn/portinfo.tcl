@@ -3,8 +3,8 @@
 
 namespace eval ::lyn::portinfo {
     variable studio_features {overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc routes.services routes.playground graph
-        auth.impersonation auth.matrix auth.global auth.builtin db.tables db.sql db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install
-        profiler diagnostics}
+        auth.impersonation auth.matrix auth.global auth.builtin activity.live activity.schedules activity.mail db.tables db.sql db.migrations db.connections db.queue ui.catalog ui.remote ui.crud ui.export ui.install
+        profiler diagnostics diagnostics.files}
     variable admin_features {groups login devLogin rbac rbac.inspect docs csv.import csv.export}
     # The repository of components that the Online Explorer opens
     variable components_repo "lynjsx/tcl-components"
@@ -54,6 +54,11 @@ namespace eval ::lyn::portinfo {
             dbNotConnected {No database connected. Name one in lyn.json (<code>"database": "database/app.sqlite"</code>), or call <code>::lyn::db::connect sqlite:path</code> in app/boot.tcl.} \
             queueEmpty {No jobs are waiting. Put one in the queue with <code>::lyn::queue::dispatch job_name $payload</code>.} \
             queueProgressEmpty {No progress yet. Call <code>::lyn::queue::update_progress $id running $percent $message</code> in a job's handler.} \
+            liveEmpty {No channels. Say who may follow one in app/boot.tcl with <code>::lyn::live::channel "orders:{id}" command</code>.} \
+            liveEventsEmpty {No events yet. The app sends one with <code>::lyn::live::publish orders:7 change $payload</code>.} \
+            schedulesEmpty {No scheduled tasks. Register one in app/boot.tcl with <code>::lyn::schedule::call clean-up "0 3 * * *" command</code>.} \
+            schedulesNote {Due tasks run when cron calls <code>lynt schedule:run</code> every minute. The dev server doesn't start them. A task that still runs when it is due again starts a second time.} \
+            mailEmpty {No mail yet. Mail sent with <code>::lyn::mailer::send $message</code> shows here; with <code>::lyn::mailer::queue</code> it does once <code>lynt queue:work --queue=mail</code> has sent it.} \
             crudAuthLabel {Protect with <code># @Auth</code>} \
             bundlePlaceholder "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"namespace eval app::components \{ ... \}\"}"]
     }
@@ -66,8 +71,8 @@ namespace eval ::lyn::portinfo {
 namespace eval app::api {
     # @Admin(group: "Users", type: "table", title: "All Users")
     # @Route("GET", "/api/admin/users")
-    proc list_admin_users {{search:string ""}} {
-        return [::lyn::json::from_rows [::lyn::db::query {SELECT id, name, email, role FROM users WHERE name LIKE ?} [list "%$search%"]] {id}]
+    proc list_admin_users {{search:string ""} {limit:int 50}} {
+        return [::lyn::json::from_rows [::lyn::db::query {SELECT id, name, email, role FROM users WHERE name LIKE ? LIMIT ?} [list "%$search%" $limit]] {id}]
     }
 
     # @Admin(group: "Users", type: "import", title: "Import Users CSV", columns: "name,email,role")

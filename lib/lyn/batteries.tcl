@@ -41,7 +41,7 @@ namespace eval ::lyn::cache {
         set exp [expr {$ttlSeconds > 0 ? [clock seconds] + $ttlSeconds : 0}]
         dict set mem $key [list $val $exp]
         foreach t $tagList {
-            set ks [expr {[dict exists $tags $t] ? [dict get $tags $t] : [list]}]
+            set ks [if {[dict exists $tags $t]} {dict get $tags $t}]
             if {$key ni $ks} { lappend ks $key }
             dict set tags $t $ks
         }
@@ -474,14 +474,15 @@ namespace eval ::lyn::mailer {
     variable default_from "noreply@lyn-tcl.local"
     variable default_from_name "Lyn-Tcl"
     variable sent_messages [list]
+    variable faked 0            ;# a test took over: nothing is kept for Studio
 
     proc reset {} {
-        variable driver ""; variable log_path ""; variable sent_messages [list]; variable smtp [dict create]
+        variable driver ""; variable log_path ""; variable sent_messages [list]; variable smtp [dict create]; variable faked 0
         variable default_from "noreply@lyn-tcl.local"; variable default_from_name "Lyn-Tcl"
     }
 
-    proc fake {} { variable driver; variable sent_messages; set driver "array"; set sent_messages [list] }
-    proc use_log {path} { variable driver; variable log_path; set driver "log"; set log_path $path }
+    proc fake {} { variable driver "array"; variable sent_messages [list]; variable faked 1 }
+    proc use_log {path} { variable driver "log"; variable log_path $path; variable faked 0 }
 
     # Sends through an SMTP server, with curl: this Tcl's own TLS is too old.
     #   ::lyn::mailer::use_smtp mail.example.com 587 {user me password secret}
@@ -498,6 +499,7 @@ namespace eval ::lyn::mailer {
         if {[auto_execok curl] eq ""} { error "Sending mail through SMTP needs curl" }
         set smtp [dict merge $o [dict create host $host port $port]]
         set driver smtp
+        variable faked 0
     }
 
     proc default_from {email {name ""}} {
@@ -535,7 +537,8 @@ namespace eval ::lyn::mailer {
         if {[regexp {^[\u0020-\u007e]*$} $s] && [string first "=?" $s] < 0} { return $s }
         set words [list]
         set part ""
-        foreach c [split $s ""] {
+        # (Tcl 8 keeps a character beyond \uffff as two: they stay together)
+        foreach c [regexp -all -inline {[\ud800-\udbff][\udc00-\udfff]|.} $s] {
             if {[string length [::lyn::util::utf8 $part$c]] > 45} { lappend words $part; set part "" }
             append part $c
         }
@@ -589,33 +592,58 @@ namespace eval ::lyn::mailer {
     }
 
     proc send {msg} {
-        variable driver; variable log_path; variable sent_messages
         set mime [build_mime $msg]
+        set rc [catch {_deliver $msg $mime} status opts]
+        _keep $msg $mime [if {$rc} {format %s failed} else {set status}] [if {$rc} {set status}]
+        if {$rc} { return -options $opts $status }
+        return 1
+    }
+
+    # Hands a message to the driver: `sent`, or `logged` when it was only written down
+    proc _deliver {msg mime} {
+        variable driver; variable log_path; variable sent_messages
         if {$driver eq "" && [::lyn::env::is_production]} {
             error "Mail isn't set up, so nothing was sent: call ::lyn::mailer::use_smtp (or use_log, to only write it down)"
         }
         switch -- $driver {
             array {}
-            smtp { _send_smtp $msg $mime }
+            smtp { _send_smtp $msg $mime; return sent }
             default {
                 set p [expr {$log_path ne "" ? $log_path : [file join [::lyn::util::temp_dir] lyn-tcl-mail-[pid].log]}]
                 file mkdir [file dirname $p]
                 # Mail holds links that sign people in: only for this user
                 set fh [open $p {WRONLY CREAT APPEND} 0600]
-                fconfigure $fh -encoding utf-8
+                fconfigure $fh -translation binary
                 set to [list]
                 foreach r [_recipients $msg] { lappend to [lindex $r 1] }
-                puts $fh "--- [::lyn::util::datetime_iso] ---\nFrom: [lindex [_sender $msg] 1]\nTo: [join $to {, }]\nSubject: [dict get $msg subject]\n"
-                foreach k {text html} { if {[dict exists $msg $k] && [dict get $msg $k] ne ""} { puts $fh "[dict get $msg $k]\n" } }
+                set text "--- [::lyn::util::datetime_iso] ---\nFrom: [lindex [_sender $msg] 1]\nTo: [join $to {, }]\nSubject: [dict get $msg subject]\n\n"
+                foreach k {text html} { if {[dict exists $msg $k] && [dict get $msg $k] ne ""} { append text "[dict get $msg $k]\n\n" } }
+                puts -nonewline $fh [::lyn::util::utf8 $text]
                 close $fh
             }
         }
-        if {$driver ne "smtp"} {
-            lappend sent_messages [dict merge $msg [dict create mime $mime]]
-            set sent_messages [lrange $sent_messages end-199 end]
-        }
-        return 1
+        lappend sent_messages [dict merge $msg [dict create mime $mime]]
+        set sent_messages [lrange $sent_messages end-199 end]
+        return logged
     }
+
+    # Notes the message for Lyn Studio, if this process may (lib/lyn/activity.tcl). Its headers are those of what was handed over
+    proc _keep {msg mime status error} {
+        variable driver; variable faked
+        if {$faked || [::lyn::activity::keeping] eq ""} { return }
+        catch {
+            set to [list]
+            foreach r [_recipients $msg] { lappend to [_shown $r] }
+            set headers [list]
+            foreach line [split [regsub -all {\r\n[ \t]+} [string range $mime 0 [expr {[string first "\r\n\r\n" $mime] - 1}]] " "] "\n"] {
+                if {[regexp {^([^:]+):\s*(.*?)\s*$} $line -> name value] && [string tolower $name] ni {from to subject}} { lappend headers [list $name $value] }
+            }
+            ::lyn::activity::add_mail [dict create from [_shown [_sender $msg]] to $to subject [dict get $msg subject] \
+                text [if {[dict exists $msg text]} {dict get $msg text}] html [if {[dict exists $msg html]} {dict get $msg html}] \
+                headers $headers transport [dict get {"" log log log array memory smtp smtp} $driver] status $status error $error]
+        }
+    }
+    proc _shown {pair} { return [if {[lindex $pair 0] eq ""} {lindex $pair 1} else {format %s "[lindex $pair 0] <[lindex $pair 1]>"}] }
 
     # curl gets no argument that depends on the mail: server, password, addresses and text are in private files
     proc _send_smtp {msg mime} {
@@ -640,7 +668,6 @@ namespace eval ::lyn::mailer {
     }
 
     proc queue {msg {queueName "mail"}} {
-        ::lyn::queue::register "_lyn_mail_send" ::lyn::mailer::_queue_handler
         return [::lyn::queue::dispatch "_lyn_mail_send" $msg $queueName]
     }
 
@@ -824,6 +851,8 @@ namespace eval ::lyn::queue {
             set jname [dict get $claimed name]
             set payload [::lyn::json::parse_plain [dict get $claimed payload]]
             set jobCtx [dict create id $jid queue $queueName name $jname attempts [dict get $claimed attempts] owner [dict get $claimed owner]]
+            # (mail was mostly queued by another process, which registered this one for itself only)
+            if {$jname eq "_lyn_mail_send"} { register $jname ::lyn::mailer::_queue_handler }
             if {![dict exists $handlers $jname]} {
                 _record_failure $claimed "No handler registered for job '$jname'"
                 continue
@@ -919,7 +948,7 @@ namespace eval ::lyn::queue {
     proc failed {{limit 50}} {
         if {![::lyn::db::is_connected]} { return [list] }
         ensure_tables
-        return [::lyn::db::query {SELECT * FROM _lyn_failed_jobs ORDER BY failed_at DESC LIMIT ?} [list $limit]]
+        return [::lyn::db::query {SELECT * FROM _lyn_failed_jobs ORDER BY failed_at DESC, id DESC LIMIT ?} [list $limit]]
     }
 
     # Jobs that wait, run later or run now
@@ -983,34 +1012,56 @@ namespace eval ::lyn::schedule {
         return 0
     }
 
+    # The five fields of an expression, with the names such as @daily written out
+    proc _fields {expression} {
+        set name [string tolower [::lyn::util::trim $expression]]
+        set names {@hourly {0 * * * *} @daily {0 0 * * *} @midnight {0 0 * * *} @weekly {0 0 * * 0} @monthly {0 0 1 * *}
+            @yearly {0 0 1 1 *} @annually {0 0 1 1 *} @every_minute {* * * * *}}
+        return [expr {[dict exists $names $name] ? [dict get $names $name] : [regexp -all -inline {\S+} $expression]}]
+    }
+
+    # Expressions are read in UTC
     proc is_due {cronExpr {ts ""}} {
         if {$ts eq ""} { set ts [clock seconds] }
-        switch -- [string tolower [::lyn::util::trim $cronExpr]] {
-            @hourly  { set cronExpr "0 * * * *" }
-            @daily - @midnight { set cronExpr "0 0 * * *" }
-            @weekly  { set cronExpr "0 0 * * 0" }
-            @monthly { set cronExpr "0 0 1 * *" }
-            @yearly - @annually { set cronExpr "0 0 1 1 *" }
-            @every_minute { set cronExpr "* * * * *" }
-        }
-        set fields [regexp -all -inline {\S+} $cronExpr]
+        set fields [_fields $cronExpr]
         if {[llength $fields] != 5} { return 0 }
-        scan [clock format $ts -format "%M %H %d %m %w" -gmt 1] "%d %d %d %d %d" mi hr dom mon dow
-        if {![_match_field [lindex $fields 0] $mi 0 59]} { return 0 }
-        if {![_match_field [lindex $fields 1] $hr 0 23]} { return 0 }
-        if {![_match_field [lindex $fields 3] $mon 1 12]} { return 0 }
-        set domMatch [_match_field [lindex $fields 2] $dom 1 31]
+        scan [clock format $ts -format "%M %H" -gmt 1] "%d %d" mi hr
+        return [expr {[_match_field [lindex $fields 0] $mi 0 59] && [_match_field [lindex $fields 1] $hr 0 23] && [_is_day $fields $ts]}]
+    }
+
+    # Whether the day, month and weekday fields match
+    proc _is_day {fields ts} {
+        foreach {_ _ day month weekday} $fields break
+        scan [clock format $ts -format "%d %m %w" -gmt 1] "%d %d %d" dom mon dow
+        if {![_match_field $month $mon 1 12]} { return 0 }
+        set domMatch [_match_field $day $dom 1 31]
         # Sunday is 0 and 7
-        set dowMatch [expr {[_match_field [lindex $fields 4] $dow 0 6] || ($dow == 0 && [_match_field [lindex $fields 4] 7 1 7])}]
-        if {[lindex $fields 2] ne "*" && [lindex $fields 4] ne "*"} {
-            return [expr {$domMatch || $dowMatch}]
-        }
+        set dowMatch [expr {[_match_field $weekday $dow 0 6] || ($dow == 0 && [_match_field $weekday 7 1 7])}]
+        if {$day ne "*" && $weekday ne "*"} { return [expr {$domMatch || $dowMatch}] }
         return [expr {$domMatch && $dowMatch}]
     }
 
+    # The next minute that an expression matches, or "" when there is none within four years (29 February is that far)
+    proc next_run {expression {from ""}} {
+        if {[problem $expression] ne ""} { return "" }
+        set fields [_fields $expression]
+        set from [expr {([if {$from eq ""} {clock seconds} else {set from}] / 60 + 1) * 60}]
+        set day [expr {$from / 86400 * 86400}]
+        set first [expr {($from - $day) / 60}]
+        for {set i 0} {$i <= 1462} {incr i; incr day 86400; set first 0} {
+            if {![_is_day $fields $day]} { continue }
+            for {set at $first} {$at < 1440} {incr at} {
+                if {[_match_field [lindex $fields 1] [expr {$at / 60}] 0 23] && [_match_field [lindex $fields 0] [expr {$at % 60}] 0 59]} { return [expr {$day + $at * 60}] }
+            }
+        }
+        return ""
+    }
+
+    # Why an expression can't be read, or ""
+    proc problem {expression} { return [if {[catch {_check $expression} why]} {set why}] }
+
     proc _check {expression} {
-        if {[string tolower [::lyn::util::trim $expression]] in {@hourly @daily @midnight @weekly @monthly @yearly @annually @every_minute}} { return }
-        set fields [regexp -all -inline {\S+} $expression]
+        set fields [_fields $expression]
         set ok [expr {[llength $fields] == 5}]
         foreach f $fields {min max} {0 59 0 23 1 31 1 12 0 7} {
             if {!$ok} { break }
@@ -1031,16 +1082,38 @@ namespace eval ::lyn::schedule {
 
     proc list_tasks {} { variable tasks; return $tasks }
 
+    # Runs the tasks that are due (or all). One that fails, or whose time can't be read any more, doesn't hold up the others
     proc run_due {{forceAll 0} {ts ""}} {
         variable tasks
         set results [list]
-        foreach t $tasks {
-            if {$forceAll || [is_due [dict get $t expression] $ts]} {
-                set rc [catch {uplevel #0 [dict get $t cmd]} err]
-                lappend results [dict create name [dict get $t name] status [expr {$rc == 0 ? "ran" : "failed"}] error [expr {$rc == 0 ? "" : $err}]]
+        foreach t $tasks key [::lyn::activity::task_keys $tasks] {
+            set problem [problem [dict get $t expression]]
+            if {!$forceAll && $problem ne ""} {
+                lappend results [dict create name [dict get $t name] status failed error $problem]
+            } elseif {$forceAll || [is_due [dict get $t expression] $ts]} {
+                lappend results [dict remove [_run $t $key] durationMs]
             }
         }
         return $results
+    }
+
+    # Runs a task once: {name status error durationMs}
+    proc run_now {task key} { return [_run $task $key] }
+
+    proc _run {t key} {
+        variable tasks
+        set run [::lyn::activity::run_started $key]
+        set open [::lyn::db::open_transactions]
+        set from [clock microseconds]
+        set rc [catch {uplevel #0 [dict get $t cmd]} err]
+        set ms [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]
+        # A transaction that it left open would hold what the next task writes
+        ::lyn::db::rollback_open $open
+        # (a script may end with `return`)
+        set status [expr {$rc in {0 2} ? "ran" : "failed"}]
+        if {$status eq "ran"} { set err "" } elseif {[string trim $err] eq ""} { set err "The task failed" }
+        ::lyn::activity::run_ended $run $status $ms $err [::lyn::activity::task_keys $tasks]
+        return [dict create name [dict get $t name] status $status error $err durationMs $ms]
     }
 }
 
@@ -1095,6 +1168,33 @@ namespace eval ::lyn::live {
         }
         append rx "$"
         lappend rules [dict create pattern $pattern regex $rx params $pNames guard $guardCmd]
+    }
+
+    # A name with {part} or * stands for many channels
+    proc is_pattern {channel} { return [regexp {\*|\{[^\}]*\}} $channel] }
+
+    # Whether the app registered a channel that this name belongs to
+    proc is_registered {ch} {
+        variable rules
+        foreach r $rules { if {[regexp -- [dict get $r regex] $ch]} { return 1 } }
+        return 0
+    }
+
+    # What Lyn Studio shows: the newest kept events, newest first, and the channels of the newest 1,000. It makes no table
+    proc kept {limit {scanned 1000}} {
+        variable mem_events
+        if {![::lyn::db::is_connected]} {
+            set events [lreverse [lrange $mem_events end-[expr {$scanned - 1}] end]]
+            set names [list]
+            foreach e $events { if {[dict get $e channel] ni $names} { lappend names [dict get $e channel] } }
+            return [list [lrange $events 0 [expr {$limit - 1}]] $names]
+        }
+        if {"_lyn_live_events" ni [::lyn::db::tables]} { return {{} {}} }
+        set names [list]
+        foreach r [::lyn::db::query {SELECT channel, MAX(id) AS last FROM (SELECT id, channel FROM _lyn_live_events ORDER BY id DESC LIMIT ?) GROUP BY channel ORDER BY last DESC} [list $scanned]] {
+            lappend names [dict get $r channel]
+        }
+        return [list [::lyn::db::query {SELECT * FROM _lyn_live_events ORDER BY id DESC LIMIT ?} [list $limit]] $names]
     }
 
     proc can_subscribe {ch userDict} {

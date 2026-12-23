@@ -64,14 +64,6 @@ namespace eval ::lyn::body {
         return $v
     }
 
-    # The number of a row; "" when there is none
-    proc row_id {b key} {
-        set v [id $b $key]
-        if {$v in {"" 0}} { return "" }
-        if {![regexp {^[1-9][0-9]{0,17}$} $v]} { _wrong $key "the number of a row" }
-        return $v
-    }
-
     proc _list {b key types what} {
         foreach {type v} [_field $b $key] {}
         if {$type eq "null"} { return [list] }
@@ -85,9 +77,4 @@ namespace eval ::lyn::body {
     }
     proc texts {b key} { return [_list $b $key {string} "a list of texts"] }
     proc ids {b key} { return [_list $b $key {int string} "a list of ids"] }
-    proc row_ids {b key} {
-        set out [ids $b $key]
-        foreach v $out { if {![regexp {^[1-9][0-9]{0,17}$} $v]} { _wrong $key "a list of the numbers of rows" } }
-        return $out
-    }
 }

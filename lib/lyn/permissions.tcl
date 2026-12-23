@@ -299,6 +299,8 @@ namespace eval ::lyn::permissions {
         }
         ensure_tables
         return [::lyn::db::transaction {
+            # (SQLite takes "7.0" for 7 where it compares it with a number)
+            if {[role $id] eq ""} { return 0 }
             foreach t {_lyn_role_permissions _lyn_group_roles _lyn_user_roles} { ::lyn::db::execute "DELETE FROM $t WHERE role_id = ?" [list $id] }
             expr {[::lyn::db::execute {DELETE FROM _lyn_roles WHERE id = ?} [list $id]] > 0}
         }]
@@ -315,7 +317,7 @@ namespace eval ::lyn::permissions {
         foreach r [::lyn::db::query {SELECT id, name, slug, description, is_system FROM _lyn_roles ORDER BY id ASC}] {
             set id [dict get $r id]
             lappend out [dict create id $id name [dict get $r name] slug [dict get $r slug] description [dict get $r description] isSystem [expr {[dict get $r is_system] != 0}] \
-                permissions [expr {[dict exists $perms $id] ? [dict get $perms $id] : [list]}]]
+                permissions [if {[dict exists $perms $id]} {dict get $perms $id}]]
         }
         return [lsort -command ::lyn::permissions::_by_name $out]
     }
@@ -402,6 +404,8 @@ namespace eval ::lyn::permissions {
         }
         ensure_tables
         return [::lyn::db::transaction {
+            # (SQLite takes "7.0" for 7 where it compares it with a number)
+            if {[group $id] eq ""} { return 0 }
             foreach t {_lyn_group_roles _lyn_group_members} { ::lyn::db::execute "DELETE FROM $t WHERE group_id = ?" [list $id] }
             expr {[::lyn::db::execute {DELETE FROM _lyn_user_groups WHERE id = ?} [list $id]] > 0}
         }]
@@ -415,21 +419,27 @@ namespace eval ::lyn::permissions {
         set roles [dict create]; set members [dict create]
         foreach r [::lyn::db::query {SELECT group_id, role_id FROM _lyn_group_roles ORDER BY role_id}] { dict lappend roles [dict get $r group_id] [dict get $r role_id] }
         foreach r [::lyn::db::query {SELECT group_id, user_id FROM _lyn_group_members ORDER BY rowid}] { dict lappend members [dict get $r group_id] [dict get $r user_id] }
+        # (not with `expr`: it would make 7 of the one member 007)
         set out [list]
         foreach g [::lyn::db::query {SELECT id, name, slug, description FROM _lyn_user_groups ORDER BY id ASC}] {
             set id [dict get $g id]
-            lappend out [dict merge $g [dict create roleIds [expr {[dict exists $roles $id] ? [dict get $roles $id] : [list]}] memberIds [expr {[dict exists $members $id] ? [dict get $members $id] : [list]}]]]
+            lappend out [dict merge $g [dict create roleIds [if {[dict exists $roles $id]} {dict get $roles $id}] memberIds [if {[dict exists $members $id]} {dict get $members $id}]]]
         }
         return [lsort -command ::lyn::permissions::_by_name $out]
     }
 
     proc assign_role_to_user {userId roleId} {
         # create_role gives the whole role, not its id
-        if {![string is integer -strict $roleId]} { return -code error "A role is given by its id: \[dict get \$role id\]" }
-        if {[::lyn::db::is_connected]} {
-            ensure_tables
-            ::lyn::db::execute {INSERT OR IGNORE INTO _lyn_user_roles (user_id, role_id) VALUES (?, ?)} [list "$userId" $roleId]
+        if {[::lyn::util::whole $roleId] eq ""} { return -code error "A role is given by its id: \[dict get \$role id\]" }
+        if {![::lyn::db::is_connected]} { return }
+        ensure_tables
+        ::lyn::db::transaction {
+            # An id that no role has would give this user whatever role gets it later
+            foreach id [_roles_named [list [::lyn::util::whole $roleId]]] {
+                ::lyn::db::execute {INSERT OR IGNORE INTO _lyn_user_roles (user_id, role_id) VALUES (?, ?)} [list "$userId" $id]
+            }
         }
+        return
     }
 
     # Where a user's roles come from: role id -> {"direct assignment" "group: Desk" "user.role (lead)"}. A role whose slug is what

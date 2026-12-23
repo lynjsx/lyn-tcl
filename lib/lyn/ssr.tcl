@@ -1373,7 +1373,9 @@ namespace eval ::lyn::ssr {
                     return "<$tag$attrs data-pe-html=\"\">[if {[lindex $v 1] in {null undefined} || $v eq [::lyn::json::jbool 0]} {} else {shown $v}]</$tag>"
                 }
                 if {$name eq "value" && $lower eq "textarea"} {
-                    return "<$tag$attrs>[::lyn::html::escape [shown [attr_value $a $sc]]]</$tag>"
+                    set text [shown [attr_value $a $sc]]
+                    # (a browser leaves out the first line break after <textarea>)
+                    return "<$tag$attrs>[expr {[string index $text 0] in [list \n \r] ? "\n" : ""}][::lyn::html::escape $text]</$tag>"
                 }
                 if {$name eq "value" && $lower eq "select"} {
                     lappend select_values [shown [attr_value $a $sc]]

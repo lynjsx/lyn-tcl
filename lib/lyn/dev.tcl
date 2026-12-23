@@ -111,7 +111,7 @@ namespace eval ::lyn::dev {
             set ms [expr {$ms + [dict get $q durationMs]}]
             if {[llength $list] >= 50} { continue }
             set sql [string trim [dict get $q sql]]
-            lappend list [::lyn::json::obj connection [::lyn::json::jstr [dict get $q connection]] sql [::lyn::json::jstr [::lyn::redact::forget $sql]] \
+            lappend list [::lyn::json::obj connection [::lyn::json::jstr [dict get $q connection]] sql [::lyn::json::jstr [::lyn::redact::sql $sql]] \
                 bindings [::lyn::redact::bindings $sql [dict get $q bindings]] durationMs [::lyn::json::jdouble [dict get $q durationMs]] \
                 rows [::lyn::json::jint [dict get $q rows]] time [::lyn::json::jdouble [dict get $q time]]]
         }

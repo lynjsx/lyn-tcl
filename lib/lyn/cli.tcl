@@ -2,13 +2,13 @@
 
 namespace eval ::lyn::cli {
     # Options with a value; the others are on or off
-    variable valued {host port format queue max-jobs fields name out version author description}
+    variable valued {host port format queue max-jobs fields name out version author description task result}
     # What each command takes: {command {most words} {options}}
     variable commands {
         new {1 {name}} check {1 {format}} build {1 {format}} list {1 {json}} routes {1 {json}}
         serve {1 {host port admin no-hot}} dev {1 {host port admin no-hot}}
         migrate {1 {}} migrate:rollback {1 {}} migrate:status {1 {}}
-        queue:work {1 {queue max-jobs}} queue:status {1 {}} queue:failed {1 {}} queue:retry {2 {}} schedule:list {1 {}} schedule:run {1 {}}
+        queue:work {1 {queue max-jobs}} queue:status {1 {}} queue:failed {1 {}} queue:retry {2 {}} schedule:list {1 {}} schedule:run {1 {task result}}
         make {2 {force}} make:component {2 {force}} make:model {2 {migration fields force}} make:crud {2 {fields virtual auth force}} make:migration {2 {}}
         ui:list {0 {}} ui:add {2 {force}} ui:export {2 {out name version author description}} ui:install {2 {force}} ui:verify {1 {}}
         split:plan {1 {}} service:keygen {1 {}} lsp {99 {stdio}}
@@ -51,8 +51,11 @@ namespace eval ::lyn::cli {
     proc _connect {proj} { ::lyn::db::connect_later [::lyn::project::database_dsn $proj] }
 
     # The project with its bootstrap file, as {project app}. Commands that need a database have the one of lyn.json at least
-    proc load_app {dir} {
-        set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
+    # keep: whether its mails and tasks are for Lyn Studio's Activity pages too
+    proc load_app {dir {keep 0}} {
+        set proj [::lyn::project::new $dir]
+        if {$keep} { ::lyn::activity::keep [dict get $proj cacheDir] }
+        set app [::lyn::app::new [dict create project $proj]]
         set proj [dict get [::lyn::app::get $app] project]
         if {![::lyn::db::is_connected]} { _connect $proj }
         return [list $proj $app]
@@ -213,7 +216,7 @@ More:
             say "Put [::lyn::queue::retry_failed [expr {$id eq "all" ? "" : $id}]] job(s) back in the queue."
             return 0
         }
-        load_app [_dir $words]
+        load_app [_dir $words] 1
         switch -- $command {
             queue:work { say "Processed [::lyn::queue::work [_option $options queue default] [_option $options max-jobs 0]] job(s)." }
             queue:status { say [::lyn::json::encode [::lyn::json::from_dict [::lyn::queue::stats] {pending delayed reserved failed}] 0 1] }
@@ -303,10 +306,20 @@ More:
         return 0
     }
 
-    proc cmd_schedule {command words} {
-        load_app [_dir $words]
+    proc cmd_schedule {command words options} {
+        set dir [_dir $words]
+        # One task, for Run now in Lyn Studio (lib/lyn/taskruns.tcl)
+        if {[_option $options task] ne ""} {
+            set proj [::lyn::project::new $dir]
+            ::lyn::activity::keep [dict get $proj cacheDir]
+            ::lyn::taskruns::run_here [dict get $proj cacheDir] [_option $options task] [_option $options result] [list ::lyn::cli::load_app $dir]
+            return 0
+        }
+        load_app $dir 1
         if {$command eq "schedule:run"} {
-            foreach r [::lyn::schedule::run_due] { say "  [dict get $r name]: [dict get $r status]" }
+            foreach r [::lyn::schedule::run_due] {
+                say "  [dict get $r name]: [dict get $r status][expr {[dict get $r status] eq "failed" ? " ([dict get $r error])" : ""}]"
+            }
         } else {
             foreach t [::lyn::schedule::list_tasks] { say "  [dict get $t expression]  [dict get $t name] — [dict get $t description]" }
         }
@@ -332,7 +345,7 @@ More:
             serve - dev { serve $words $options; vwait ::lyn::server::_forever; return 0 }
             migrate* { return [cmd_migrate $command $words] }
             queue:* { return [cmd_queue $command $words $options] }
-            schedule:* { return [cmd_schedule $command $words] }
+            schedule:* { return [cmd_schedule $command $words $options] }
             make* { return [cmd_make $command $words $options] }
             ui:* { return [cmd_ui $command $words $options] }
             lsp { ::lyn::lsp::serve stdin stdout; return 0 }

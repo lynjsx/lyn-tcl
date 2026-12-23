@@ -378,6 +378,7 @@ namespace eval ::lyn::app {
         set proj [dict get $app project]
         set pub [expr {$proj ne "" ? [dict get $proj publicDir] : ""}]
         set srv [::lyn::server::start $host $port [list ::lyn::app::handle $appId] $pub]
+        if {[dict get $app studio] ne "" && $proj ne ""} { ::lyn::activity::start [dict get $proj cacheDir] }
         if {$blocking} {
             vwait ::lyn::server::_forever
         }

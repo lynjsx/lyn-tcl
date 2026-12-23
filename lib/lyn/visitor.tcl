@@ -49,6 +49,12 @@ namespace eval ::lyn::visitor {
         return $out
     }
 
+    # Whether the text is pairs such as for=192.0.2.1;host="a.example:80", with ; or , between them, and nothing else
+    proc _is_forwarded {value} {
+        set pair {[ \t]*(?:[!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]*=[ \t]*(?:"[^"\\]*"|[^\s",;=]+)[ \t]*)?}
+        return [regexp "^${pair}(?:\[;,\]${pair})*\$" $value]
+    }
+
     # Why this request isn't the developer's at this computer, or "". It starts from the address that connected (peerAddr),
     # never from the one that trusted_proxies_mw takes from a header, and reads the headers as they were sent, each of them
     proc elsewhere {req} {
@@ -64,6 +70,8 @@ namespace eval ::lyn::visitor {
             set key [regsub -all {[^a-z0-9]} [string tolower $name] -]
             set addresses [list]; set names [list]
             if {$key eq "forwarded"} {
+                # Read to its end: a text after a value, an open quote or a name with a space is read in another way elsewhere
+                if {![_is_forwarded $value]} { set remote [string range "$name: $value" 0 119] }
                 foreach pair [split [string map {; ,} $value] ,] {
                     if {[regexp -nocase {^\s*for\s*=(.*)$} $pair -> hop]} { lappend addresses {*}[_parts $hop] }
                     if {[regexp -nocase {^\s*host\s*=(.*)$} $pair -> asked]} { lappend names {*}[_parts $asked] }

@@ -6,8 +6,13 @@ namespace eval ::lyn::redact {
     variable names {password passwd pwd passphrase secret token apikey privatekey credential authorization creditcard cardnumber cvv}
     variable whole_names {ssn pin otp cookie setcookie session sessionid jwt}
     variable secrets [dict create]   ;# values that were redacted in this request
+    variable settings [list "" ""]   ;# the secret settings, see ::lyn::mask::settings
+    variable longest_sql 100000
 
-    proc begin {} { variable secrets [dict create] }
+    proc begin {} {
+        variable secrets [dict create]
+        variable settings [concat [list "" ""] [::lyn::mask::settings]]
+    }
 
     # Whether what a name holds is a secret: apiKey, API-Key and x_api_key are the same
     proc is_sensitive {name} {
@@ -45,6 +50,9 @@ namespace eval ::lyn::redact {
         return [string map $map $text]
     }
 
+    # A text without the passwords of addresses and the secret settings in it
+    proc _addresses {text} { variable settings; return [::lyn::mask::secrets $text $settings] }
+
     # Masks what follows the key in each match of a pattern with two groups: what stays, and the key in it
     proc _values {text pattern} {
         variable mask
@@ -58,10 +66,13 @@ namespace eval ::lyn::redact {
         return [append out [string range $text $at end]]
     }
 
+    # What a job or its worker said: whole, without the secrets of an address and those that were in a payload
+    proc message {text} { return [_addresses [forget $text]] }
+
     # The secrets in text that nothing reads
     proc text {text} {
         variable mask
-        set text [forget $text]
+        set text [_addresses [forget $text]]
         # "password": "abc, the end may be missing
         set text [_values $text {("((?:[^"\\]|\\.)*)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,\}\]"\[\{]+)}]
         # "tokens": [... or "args": [...: nobody knows where it ends, and arguments go by position, so all that follows goes
@@ -103,7 +114,7 @@ namespace eval ::lyn::redact {
             }
             string {
                 set text [::lyn::json::jval $v]
-                return [::lyn::json::jstr [if {[string length $text] > 1024} {format %s "[string range $text 0 1023]\u2026"} else {set text}]]
+                return [::lyn::json::jstr [_addresses [::lyn::mask::cut $text 1024]]]
             }
         }
         return $v
@@ -146,64 +157,34 @@ namespace eval ::lyn::redact {
         return [::lyn::json::jobj $out]
     }
 
-    # Which column each ? of a statement goes to, "" when nobody can tell
-    proc _columns {sql} {
-        # Texts and comments may have anything in them
-        regsub -all {'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/} $sql '' plain
-        set inserted [list]
-        set values -1
-        set name {(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[^\s("`\[.]+)}
-        if {[regexp -nocase "^\\s*(?:INSERT|REPLACE)\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+(?:$name\\s*\\.\\s*)?($name)\\s*(?:\\(((?:$name|\[\\s,\])*)\\)\\s*)?VALUES" $plain all table list]} {
-            set values [string length $all]
-            foreach c [regexp -all -inline -- $name [string map {, " "} $list]] { lappend inserted [string trim $c "\"`\[\]"] }
-            # Without a list of them: all that the table has
-            if {$list eq "" && ![catch {::lyn::db::columns [string trim $table "\"`\[\]"]} columns]} {
-                foreach c $columns { lappend inserted [dict get $c name] }
-            }
-            if {[regexp -nocase -indices -start $values {\m(?:ON\s+CONFLICT|RETURNING)\M} $plain after]} { set rest [lindex $after 0] } else { set rest [string length $plain] }
-        }
-        set out [list]
-        set at [expr {max(0, $values)}]
-        set depth 0; set place 0
-        while {[regexp -indices -start $at {"[^"]*"|[?(),]} $plain m]} {
-            set from [lindex $m 0]
-            set at [expr {[lindex $m 1] + 1}]
-            switch -- [string index $plain $from] {
-                ( { if {[incr depth] == 1} { set place 0 } }
-                ) { incr depth -1 }
-                , { if {$depth == 1} { incr place } }
-                ? {
-                    set column ""
-                    if {$values >= 0 && $from < $rest} {
-                        # (1, ?, lower(?)): the third value is the third column's, whatever the others are
-                        set column [lindex $inserted $place]
-                    } elseif {$depth > 0 && [llength $out] && [regexp {^\s*,\s*$} [string range $plain $last $from-1]]} {
-                        # The next one of the same list: IN (?, ?), max(?, ?)
-                        set column [lindex $out end]
-                    } else {
-                        regexp -nocase {([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(?:=|<>|!=|<=|>=|<|>|\mLIKE|\mIN\s*\()\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\(\s*)*$} \
-                            [string range $plain [expr {max(0, $from - 160)}] [expr {$from - 1}]] -> column
-                    }
-                    lappend out $column
-                    set last $at
-                }
-            }
-        }
-        return $out
+    # The text of a statement as the profiler keeps it, with what a person needs to know when it is cut
+    proc sql {sql} {
+        variable longest_sql
+        set text [forget $sql]
+        if {[string length $text] <= $longest_sql} { return $text }
+        return "[::lyn::mask::cut $text $longest_sql] (cut at 100,000 characters)"
     }
 
-    # The values of a statement as typed ones, without those of a secret column and those that are secrets elsewhere
+    # The values of a statement as typed ones, without those of a secret column and those that are secrets elsewhere. Of a
+    # value whose column can't be told no text is left
     proc bindings {sql bindings} {
         variable mask
-        set columns [_columns $sql]
+        if {![llength $bindings]} { return [::lyn::json::jarr [list]] }
         set out [list]
+        set places [list]
+        foreach p [::lyn::sqlvalues::columns $sql [llength $bindings]] { if {[lindex $p 0] eq ""} { lappend places [lindex $p 1] } }
         set i -1
         foreach b $bindings {
             incr i
-            set v [expr {[::lyn::json::is_jval $b] ? $b : $b eq "__LYN_NULL__" ? [::lyn::json::jnull] : [::lyn::json::jstr $b]}]
+            set typed [expr {[::lyn::json::is_jval $b] && [::lyn::json::jtype $b] ne "string"}]
+            set v [if {[::lyn::json::is_jval $b]} {set b} elseif {$b eq "__LYN_NULL__"} {::lyn::json::jnull} else {::lyn::json::jstr $b}]
             set text [::lyn::json::unwrap $v]
-            set column [lindex $columns $i]
-            if {($column ne "" && [is_sensitive $column]) || [is_known $text] || [regexp {^\$(?:2[abxy]|argon2|lyn_pbkdf2)} $text]} {
+            set secret [expr {$i >= [llength $places]}]
+            foreach column [lindex $places $i] {
+                if {![info exists known($column)]} { set known($column) [expr {$column ne "?" && [is_sensitive $column]}] }
+                if {$known($column) || ($column eq "?" && !$typed && $b ne "__LYN_NULL__")} { set secret 1 }
+            }
+            if {$secret || [is_known $text] || [regexp {^\$(?:2[abxy]|argon2|lyn_pbkdf2)} $text]} {
                 lappend out [::lyn::json::jstr $mask]
             } else { lappend out [value $v] }
         }

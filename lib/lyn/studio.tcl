@@ -19,6 +19,7 @@ namespace eval ::lyn::studio {
         db/tables {read _db_tables}
         db/rows {read _db_rows}
         db/query {change _db_query}
+        db/connections {read _db_connections}
         migrations {read _migrations}
         migrations/run {change _migrations_run}
         migrations/rollback {change _migrations_rollback}
@@ -26,6 +27,13 @@ namespace eval ::lyn::studio {
         queue/work {change _queue_work}
         queue/retry {change _queue_retry}
         queue/forget {change _queue_forget}
+        live {call _live}
+        live/send {change _live_send}
+        schedules {read _schedules}
+        schedules/run {change _schedules_run}
+        mail {call _mail}
+        mail/message {call _mail_message}
+        mail/clear {change _mail_clear}
         cache {read _cache}
         cache/forget {change _cache_forget}
         cache/flush {change _cache_flush}
@@ -49,7 +57,8 @@ namespace eval ::lyn::studio {
 
     proc _json {jval {status 200}} { return [::lyn::http::response_json $jval $status] }
     proc _ok {args} { return [_json [::lyn::json::obj ok [::lyn::json::jbool 1] {*}$args]] }
-    proc _no {message {status 400}} { return [_json [::lyn::json::obj error [::lyn::json::jstr $message]] $status] }
+    # (whatever the message is, a secret in it isn't shown)
+    proc _no {message {status 400}} { return [_json [::lyn::json::obj error [::lyn::json::jstr [::lyn::mask::message $message]]] $status] }
 
     proc _headers {res} {
         foreach {name value} {Cache-Control no-store X-Content-Type-Options nosniff X-Frame-Options DENY Referrer-Policy no-referrer} {
@@ -113,6 +122,7 @@ namespace eval ::lyn::studio {
         if {![dict exists $actions $action]} { return [_headers [_no "Unknown studio endpoint" 404]] }
         foreach {kind command} [dict get $actions $action] {}
         set res [_refuse_action $kind $req]
+        if {$res eq ""} { ::lyn::activity::renew [_activity $st] }
         if {$res eq "" && [catch {$command $st $req} res opts]} { set res [_failure $res $opts] }
         return [_headers $res]
     }
@@ -139,12 +149,25 @@ namespace eval ::lyn::studio {
     # Studio works on when a file has a mistake: Diagnostics shows it, and the rest is as it was before
     proc _refresh {st} { catch {::lyn::app::refresh [dict get $st appId]} }
     proc _driver {} { return [expr {[::lyn::db::is_connected] ? "sqlite" : ""}] }
+    # The folder of what Studio keeps, "" in an app without a project
+    proc _activity {st} { return [::lyn::activity::dir_of [_field [_project $st] cacheDir]] }
     proc _strings {list} {
         set out [list]
         foreach v $list { lappend out [::lyn::json::jstr $v] }
         return [::lyn::json::jarr $out]
     }
-    proc _need_db {} { if {![::lyn::db::is_connected]} { ::lyn::throw_http 400 "Database is not connected" } }
+    proc _need_db {{conn default}} { if {![::lyn::db::is_connected $conn]} { ::lyn::throw_http 400 "Database is not connected" } }
+
+    # The connection that a request names, exactly; without a name the default one
+    proc _connection {name} {
+        if {$name eq ""} { return default }
+        if {$name ni [::lyn::db::connection_names]} { ::lyn::throw_http 404 "No connection is called \"[::lyn::mask::cut $name 100]\"" }
+        return $name
+    }
+    proc _asked_connection {req} {
+        set q [dict get $req query]
+        return [_connection [if {[dict exists $q connection]} {dict get $q connection}]]
+    }
 
     proc _overview {st req} {
         _refresh $st
@@ -175,7 +198,7 @@ namespace eval ::lyn::studio {
             interactiveComponentsCount [::lyn::json::jint $interactive] staticComponentsCount [::lyn::json::jint [expr {$total - $interactive}]] \
             pagesCount [::lyn::json::jint [llength [dict get $tbl pages]]] endpointsCount [::lyn::json::jint [llength [dict get $tbl endpoints]]] \
             serverFunctionsCount [::lyn::json::jint [llength [::lyn::rpc::all]]] \
-            dbConnected [::lyn::json::jbool $connected] dbDriver [::lyn::json::jmaybe [expr {$connected ? [_driver] : ""}]] \
+            dbConnected [::lyn::json::jbool $connected] dbDriver [::lyn::json::jmaybe [_driver]] \
             tablesCount [::lyn::json::jint [expr {$connected ? $tables : 0}]] \
             recentRequests [::lyn::json::jint [llength $entries]] recentErrors [::lyn::json::jint $errors] \
             lastCompile [expr {$last eq "" ? [::lyn::json::jnull] : [::lyn::json::from_dict $last {durationMs compiledFiles totalFiles timestamp}]}] \
@@ -360,29 +383,37 @@ namespace eval ::lyn::studio {
 
     # ------------------------------------------------------------------ the database
 
-    proc _columns {table} {
+    proc _db_connections {st req} {
         set out [list]
-        foreach c [::lyn::db::columns $table] {
+        foreach name [::lyn::db::connection_names] { lappend out [::lyn::json::obj name [::lyn::json::jstr $name] driver [::lyn::json::jstr sqlite]] }
+        return [_json [::lyn::json::obj default [if {[::lyn::db::is_connected]} {::lyn::json::jstr default} else {::lyn::json::jnull}] connections [::lyn::json::jarr $out]]]
+    }
+
+    proc _columns {table conn} {
+        set out [list]
+        foreach c [::lyn::db::columns $table $conn] {
             lappend out [::lyn::json::obj name [::lyn::json::jstr [dict get $c name]] type [::lyn::json::jstr [dict get $c type]] \
                 nullable [::lyn::json::jbool [expr {![dict get $c notnull] && ![dict get $c pk]}]] \
                 default [::lyn::json::jmaybe [dict get $c dflt_value]] pk [::lyn::json::jbool [expr {[dict get $c pk] > 0}]]]
         }
         return [::lyn::json::jarr $out]
     }
-    proc _count {table} { return [dict get [lindex [::lyn::db::query "SELECT COUNT(*) AS n FROM [::lyn::db::quote_any $table]"] 0] n] }
+    proc _count {table conn} { return [dict get [lindex [::lyn::db::query "SELECT COUNT(*) AS n FROM [::lyn::db::quote_any $table]" {} $conn] 0] n] }
 
     proc _db_tables {st req} {
-        if {![::lyn::db::is_connected]} { return [_json [::lyn::json::obj connected [::lyn::json::jbool 0] tables [::lyn::json::jarr [list]]]] }
+        set conn [_asked_connection $req]
+        if {![::lyn::db::is_connected $conn]} { return [_json [::lyn::json::obj connected [::lyn::json::jbool 0] tables [::lyn::json::jarr [list]]]] }
         set out [list]
-        foreach t [::lyn::db::tables] {
-            # One table that can't be read (a virtual one whose module is missing) doesn't hide the others
-            if {[catch {list [::lyn::json::jint [_count $t]] [_columns $t]} got]} {
-                lappend out [::lyn::json::obj name [::lyn::json::jstr $t] rows [::lyn::json::jnull] columns [::lyn::json::jarr [list]] error [::lyn::json::jstr $got]]
+        foreach t [::lyn::db::tables $conn] {
+            # One table that can't be read (a virtual one whose module is missing) doesn't hide the others. Those of another
+            # connection aren't counted: a database for reports can have tables of billions of rows
+            if {[catch {list [if {$conn eq "default"} {::lyn::json::jint [_count $t $conn]} else {::lyn::json::jnull}] [_columns $t $conn]} got]} {
+                lappend out [::lyn::json::obj name [::lyn::json::jstr $t] rows [::lyn::json::jnull] columns [::lyn::json::jarr [list]] error [::lyn::json::jstr [::lyn::mask::message $got]]]
             } else {
                 lappend out [::lyn::json::obj name [::lyn::json::jstr $t] rows [lindex $got 0] columns [lindex $got 1]]
             }
         }
-        return [_json [::lyn::json::obj connected [::lyn::json::jbool 1] driver [::lyn::json::jstr [_driver]] tables [::lyn::json::jarr $out]]]
+        return [_json [::lyn::json::obj connected [::lyn::json::jbool 1] driver [::lyn::json::jstr sqlite] tables [::lyn::json::jarr $out]]]
     }
 
     proc _query {req name {default ""}} {
@@ -397,16 +428,17 @@ namespace eval ::lyn::studio {
     }
 
     proc _db_rows {st req} {
-        _need_db
+        set conn [_asked_connection $req]
+        _need_db $conn
         # Not trimmed: a table's name may start with a space
         set q [dict get $req query]
-        set table [::lyn::db::find_table [if {[dict exists $q table]} {dict get $q table}]]
+        set table [::lyn::db::find_table [if {[dict exists $q table]} {dict get $q table}] $conn]
         if {$table eq ""} { ::lyn::throw_http 404 "Unknown table" }
         set perPage [_query_number $req perPage 25 1 100]
         set page [_query_number $req page 1 1 1000000000]
-        set total [_count $table]
+        set total [_count $table $conn]
         set items [list]
-        foreach row [lindex [::lyn::db::typed_rows "SELECT * FROM [::lyn::db::quote_any $table] LIMIT $perPage OFFSET [expr {($page - 1) * $perPage}]" $perPage] 0] {
+        foreach row [lindex [::lyn::db::typed_rows "SELECT * FROM [::lyn::db::quote_any $table] LIMIT $perPage OFFSET [expr {($page - 1) * $perPage}]" $perPage $conn] 0] {
             # Password hashes and keys aren't for the screen
             set cells [::lyn::json::jval $row]
             dict for {k v} $cells {
@@ -416,12 +448,13 @@ namespace eval ::lyn::studio {
         }
         set last [expr {max(1, ($total + $perPage - 1) / $perPage)}]
         return [_json [::lyn::json::obj items [::lyn::json::jarr $items] total [::lyn::json::jint $total] page [::lyn::json::jint $page] \
-            perPage [::lyn::json::jint $perPage] lastPage [::lyn::json::jint $last] hasMore [::lyn::json::jbool [expr {$page < $last}]] columns [_columns $table]]]
+            perPage [::lyn::json::jint $perPage] lastPage [::lyn::json::jint $last] hasMore [::lyn::json::jbool [expr {$page < $last}]] columns [_columns $table $conn]]]
     }
 
     proc _db_query {st req} {
-        _need_db
         set b [::lyn::body::read $req]
+        set conn [_connection [::lyn::body::text $b connection]]
+        _need_db $conn
         set sql [::lyn::util::trim [::lyn::body::text $b sql]]
         set write [::lyn::body::flag $b allowWrite]
         if {$sql eq ""} { ::lyn::throw_http 400 "SQL query is required" }
@@ -429,19 +462,19 @@ namespace eval ::lyn::studio {
         if {$why ne "" && !$write} { ::lyn::throw_http 403 "Not run, because $why. To run it anyway, enable \"Allow write queries\"" }
         set from [clock microseconds]
         if {$why eq ""} {
-            foreach {rows count columns} [::lyn::sqlguard::read $sql 200] {}
+            foreach {rows count columns} [::lyn::sqlguard::read $sql 200 $conn] {}
             return [_json [::lyn::json::obj type [::lyn::json::jstr select] rows [::lyn::json::jarr $rows] count [::lyn::json::jint $count] durationMs [_ms $from]]]
         }
         # `:name`, `$x` and `@x` would be variables of this procedure
-        set changed [::lyn::db::execute_text $sql]
+        set changed [::lyn::db::execute_text $sql $conn]
         return [_json [::lyn::json::obj type [::lyn::json::jstr statement] affected [::lyn::json::jint $changed] durationMs [_ms $from]]]
     }
     proc _ms {from} { return [::lyn::json::jdouble [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]] }
 
     proc _migrations_dir {st} { return [::lyn::project::path_of [_need_project $st] migrations] }
-    proc _migration_list {st} {
+    proc _migration_list {st conn} {
         set out [list]
-        foreach m [::lyn::migrations::status [_migrations_dir $st]] {
+        foreach m [::lyn::migrations::status [_migrations_dir $st] $conn] {
             set ran [expr {[dict get $m status] eq "applied"}]
             lappend out [::lyn::json::obj migration [::lyn::json::jstr [dict get $m name]] status [::lyn::json::jstr [expr {$ran ? "ran" : "pending"}]] \
                 batch [expr {$ran ? [::lyn::json::jint [dict get $m batch]] : [::lyn::json::jnull]}] \
@@ -450,21 +483,24 @@ namespace eval ::lyn::studio {
         return [::lyn::json::jarr $out]
     }
     proc _migrations {st req} {
-        if {![::lyn::db::is_connected] || [_project $st] eq ""} { return [_json [::lyn::json::obj connected [::lyn::json::jbool 0] migrations [::lyn::json::jarr [list]]]] }
-        return [_json [::lyn::json::obj connected [::lyn::json::jbool 1] directory [::lyn::json::jstr [_migrations_dir $st]] migrations [_migration_list $st]]]
+        set conn [_asked_connection $req]
+        if {![::lyn::db::is_connected $conn] || [_project $st] eq ""} { return [_json [::lyn::json::obj connected [::lyn::json::jbool 0] migrations [::lyn::json::jarr [list]]]] }
+        return [_json [::lyn::json::obj connected [::lyn::json::jbool 1] directory [::lyn::json::jstr [_migrations_dir $st]] migrations [_migration_list $st $conn]]]
     }
     proc _migrations_run {st req} {
-        _need_db
-        set applied [::lyn::migrations::migrate [_migrations_dir $st]]
-        return [_ok applied [_strings $applied] migrations [_migration_list $st]]
+        set conn [_connection [::lyn::body::text [::lyn::body::read $req] connection]]
+        _need_db $conn
+        set applied [::lyn::migrations::migrate [_migrations_dir $st] $conn]
+        return [_ok applied [_strings $applied] migrations [_migration_list $st $conn]]
     }
     proc _migrations_rollback {st req} {
-        _need_db
-        set rolled [::lyn::migrations::rollback [_migrations_dir $st]]
-        return [_ok rolledBack [_strings $rolled] migrations [_migration_list $st]]
+        set conn [_connection [::lyn::body::text [::lyn::body::read $req] connection]]
+        _need_db $conn
+        set rolled [::lyn::migrations::rollback [_migrations_dir $st] $conn]
+        return [_ok rolledBack [_strings $rolled] migrations [_migration_list $st $conn]]
     }
 
-    # ------------------------------------------------------------------ the queue and the cache
+    # ------------------------------------------------------------------ the queue
 
     proc _stats {} {
         set queues [dict create]
@@ -497,18 +533,18 @@ namespace eval ::lyn::studio {
                 payload [_payload [dict get $j payload]] attempts [::lyn::json::jint [dict get $j attempts]] maxAttempts [::lyn::json::jint [dict get $j max_attempts]] \
                 priority [::lyn::json::jint [dict get $j priority]] availableAt [::lyn::json::jint [dict get $j available_at]] \
                 reservedAt [_number_or_null [dict get $j reserved_at]] reservedBy [::lyn::json::jmaybe [dict get $j reserved_by]] \
-                uniqueKey [::lyn::json::jmaybe [dict get $j unique_key]] lastError [::lyn::json::jmaybe [dict get $j last_error]] createdAt [::lyn::json::jint [dict get $j created_at]]]
+                uniqueKey [::lyn::json::jmaybe [dict get $j unique_key]] lastError [::lyn::json::jmaybe [::lyn::redact::message [dict get $j last_error]]] createdAt [::lyn::json::jint [dict get $j created_at]]]
         }
         foreach f [::lyn::queue::failed 50] {
             lappend failed [::lyn::json::obj id [::lyn::json::jid [dict get $f id]] queue [::lyn::json::jstr [dict get $f queue]] name [::lyn::json::jstr [dict get $f name]] \
                 payload [::lyn::json::jstr [::lyn::json::encode [_payload [dict get $f payload]]]] attempts [::lyn::json::jint [dict get $f attempts]] \
-                exception_class [::lyn::json::jstr [dict get $f exception_class]] error_message [::lyn::json::jstr [dict get $f error_message]] \
-                trace [::lyn::json::jmaybe [dict get $f trace]] failed_at [::lyn::json::jint [dict get $f failed_at]]]
+                exception_class [::lyn::json::jstr [dict get $f exception_class]] error_message [::lyn::json::jstr [::lyn::redact::message [dict get $f error_message]]] \
+                trace [::lyn::json::jmaybe [::lyn::redact::message [dict get $f trace]]] failed_at [::lyn::json::jint [dict get $f failed_at]]]
         }
         foreach p [::lyn::queue::recent_progress 25] {
             lappend progress [::lyn::json::obj jobId [::lyn::json::jid [dict get $p job_id]] queue [::lyn::json::jstr [dict get $p queue]] name [::lyn::json::jstr [dict get $p name]] \
-                status [::lyn::json::jstr [dict get $p status]] progress [::lyn::json::jint [dict get $p progress]] message [::lyn::json::jstr [dict get $p message]] \
-                result [expr {[dict get $p result] eq "" ? [::lyn::json::jnull] : [_payload [dict get $p result]]}] error [::lyn::json::jmaybe [dict get $p error]] \
+                status [::lyn::json::jstr [dict get $p status]] progress [::lyn::json::jint [dict get $p progress]] message [::lyn::json::jstr [::lyn::redact::message [dict get $p message]]] \
+                result [expr {[dict get $p result] eq "" ? [::lyn::json::jnull] : [_payload [dict get $p result]]}] error [::lyn::json::jmaybe [::lyn::redact::message [dict get $p error]]] \
                 updatedAt [::lyn::json::jint [dict get $p updated_at]]]
         }
         return [_json [::lyn::json::obj connected [::lyn::json::jbool 1] initialized [::lyn::json::jbool 1] stats [_stats] \
@@ -531,7 +567,7 @@ namespace eval ::lyn::studio {
     # {all: true} or {id: 7}: "" means all of them
     proc _failed_id {b} {
         if {[::lyn::body::flag $b all]} { return "" }
-        set id [::lyn::body::row_id $b id]
+        set id [::lyn::body::id $b id]
         if {$id eq ""} { ::lyn::throw_http 400 "Specify a failed job id or all=true" }
         return $id
     }
@@ -554,11 +590,99 @@ namespace eval ::lyn::studio {
         return [_ok removed [::lyn::json::jint $n] stats [_stats]]
     }
 
+    # ------------------------------------------------------------------ live events, scheduled tasks and mail
+
+    # A kept payload as the text it is: null when the event has none
+    proc _live_payload {text} { return [::lyn::json::jstr [::lyn::mask::cut_bytes [if {$text eq ""} {format %s null} else {set text}] 8192]] }
+
+    proc _live {st req} {
+        set database [::lyn::db::is_connected]
+        foreach {kept recent} [::lyn::live::kept 50] break
+        set names [list]
+        foreach r $::lyn::live::rules { if {[dict get $r pattern] ni $names} { lappend names [dict get $r pattern] } }
+        foreach name $recent { if {$name ni $names} { lappend names $name } }
+        set channels [list]
+        foreach name [lrange $names 0 199] {
+            # (pages ask for new events again and again, no connection stays open: nobody to count)
+            lappend channels [::lyn::json::obj name [::lyn::json::jstr $name] pattern [::lyn::json::jbool [::lyn::live::is_pattern $name]] subscribers [::lyn::json::jnull]]
+        }
+        set events [list]
+        foreach e $kept {
+            lappend events [::lyn::json::obj id [::lyn::json::jid [dict get $e id]] channel [::lyn::json::jstr [dict get $e channel]] \
+                event [::lyn::json::jstr [dict get $e event]] payload [_live_payload [dict get $e payload]] createdAt [_number_or_null [dict get $e created_at]]]
+        }
+        # (an SQLite database in memory is this process's own)
+        set shared [expr {$database && ![regexp {^(?:sqlite:)?:memory:$} [::lyn::db::dsn]]}]
+        return [_json [::lyn::json::obj transport [::lyn::json::jstr [expr {$database ? "database" : "memory"}]] scope [::lyn::json::jstr [expr {$shared ? "shared" : "process"}]] \
+            history [::lyn::json::jstr all] payloads [::lyn::json::jbool 1] error [::lyn::json::jnull] channels [::lyn::json::jarr $channels] events [::lyn::json::jarr $events]]]
+    }
+
+    proc _live_send {st req} {
+        set b [::lyn::body::read $req]
+        set channel [::lyn::util::trim [::lyn::body::text $b channel]]
+        set text [::lyn::body::text $b payload]
+        if {$channel eq ""} { ::lyn::throw_http 400 "A channel is required" }
+        if {[::lyn::live::is_pattern $channel]} { ::lyn::throw_http 422 "\"[::lyn::mask::cut $channel 100]\" stands for many channels: write the name of one" }
+        if {[string length [::lyn::util::utf8 $text]] > 65536} { ::lyn::throw_http 422 "\"payload\" is longer than 64 KiB" }
+        set payload [::lyn::json::jnull]
+        # (what can be read but not sent on isn't valid either: 1e400 is no number that JSON has)
+        if {[string trim $text " \t\r\n"] ne "" && ([catch {::lyn::json::parse $text} payload] || ![_is_finite $payload])} { ::lyn::throw_http 422 "\"payload\" isn't valid JSON" }
+        ::lyn::live::publish $channel change $payload
+        return [_ok registered [::lyn::json::jbool [::lyn::live::is_registered $channel]]]
+    }
+
+    proc _is_finite {v} {
+        switch -- [::lyn::json::jtype $v] {
+            double { return [expr {[::lyn::json::encode $v] ne "null"}] }
+            array { foreach it [::lyn::json::jval $v] { if {![_is_finite $it]} { return 0 } } }
+            object { foreach {_ it} [::lyn::json::jval $v] { if {![_is_finite $it]} { return 0 } } }
+        }
+        return 1
+    }
+
+    proc _schedules {st req} { return [_json [::lyn::json::obj scope [::lyn::json::jstr shared] tasks [::lyn::taskruns::listing [_activity $st]]]] }
+
+    proc _schedules_run {st req} {
+        set id [::lyn::body::id [::lyn::body::read $req] id]
+        if {$id eq ""} { ::lyn::throw_http 400 "An id is required" }
+        if {[::lyn::taskruns::find $id] < 0} { ::lyn::throw_http 404 "No task has this id" }
+        return [_json [::lyn::taskruns::run [_project $st] $id]]
+    }
+
+    proc _kept_mails {st} { return [if {[_activity $st] ne ""} {::lyn::activity::mails [_activity $st]}] }
+
+    proc _mail {st req} {
+        set out [list]
+        foreach mail [_kept_mails $st] {
+            set shown [list]
+            foreach field {id sentAt to recipients subject transport status error} { lappend shown $field [::lyn::json::jget $mail $field] }
+            lappend out [::lyn::json::jobj $shown]
+        }
+        return [_json [::lyn::json::obj scope [::lyn::json::jstr shared] messages [::lyn::json::jarr $out]]]
+    }
+
+    proc _mail_message {st req} {
+        set q [dict get $req query]
+        set id [if {[dict exists $q id]} {dict get $q id}]
+        if {$id eq ""} { ::lyn::throw_http 400 "An id is required" }
+        # Looked up among the kept ones: what a request sends is never part of a path
+        foreach mail [_kept_mails $st] { if {[::lyn::json::jget_str $mail id] eq $id} { return [_json $mail] } }
+        ::lyn::throw_http 404 "This mail is no longer kept"
+    }
+
+    proc _mail_clear {st req} {
+        ::lyn::body::read $req
+        if {[_activity $st] ne ""} { ::lyn::activity::clear_mails [_activity $st] }
+        return [_ok]
+    }
+
+    # ------------------------------------------------------------------ the cache
+
     # The keys of the cache, not the values: those may be what one visitor saw
     proc _cache {st req} {
         set error [::lyn::json::jnull]
         if {[catch {::lyn::cache::listing 200} got]} {
-            set error [::lyn::json::jstr $got]
+            set error [::lyn::json::jstr [::lyn::mask::message $got]]
             set got [dict create store redis entries [list]]
         }
         set out [list]
@@ -590,15 +714,24 @@ namespace eval ::lyn::studio {
 
     proc _diagnostics {st req} {
         set proj [_project $st]
-        set problems [list]; set files 0
+        set problems [list]; set files [list]; set errors [dict create]
         if {$proj ne ""} {
-            set files [llength [::lyn::project::discover_source_files $proj]]
+            foreach f [::lyn::project::discover_source_files $proj] { lappend files $f; dict set errors [::lyn::project::short_path $proj $f] 0 }
             foreach e [::lyn::project::check $proj] {
-                lappend problems [::lyn::json::obj message [::lyn::json::jstr [dict get $e message]] file [::lyn::json::jstr [::lyn::project::short_path $proj [dict get $e file]]] \
+                set file [::lyn::project::short_path $proj [dict get $e file]]
+                dict incr errors $file
+                lappend problems [::lyn::json::obj message [::lyn::json::jstr [dict get $e message]] file [::lyn::json::jstr $file] \
                     line [::lyn::json::jint [dict get $e line]] column [::lyn::json::jint [dict get $e column]]]
             }
         }
-        return [_json [::lyn::json::obj files [::lyn::json::jint $files] problems [::lyn::json::jarr $problems]]]
+        # Most errors first, then by file. (There are no warnings in this language)
+        set order [list]
+        foreach file [lsort [dict keys $errors]] { lappend order [list $file [dict get $errors $file]] }
+        set checked [list]
+        foreach row [lsort -integer -decreasing -index 1 $order] {
+            lappend checked [::lyn::json::obj file [::lyn::json::jstr [lindex $row 0]] errors [::lyn::json::jint [lindex $row 1]] warnings [::lyn::json::jint 0]]
+        }
+        return [_json [::lyn::json::obj files [::lyn::json::jint [llength $files]] checked [::lyn::json::jarr $checked] problems [::lyn::json::jarr $problems]]]
     }
 
     # ------------------------------------------------------------------ components and pages that it writes
@@ -663,7 +796,7 @@ namespace eval ::lyn::studio {
             set component [::lyn::registry::preview $file $repo [_branch [_query $req branch]]]
             set page [::lyn::registry::preview $demo $repo [dict get $component commit]]
             ::lyn::demo::render [dict get $component source] [dict get $page source] "[file rootname [file tail $file]] Demo"
-        } html]} { return [::lyn::demo::answer 500 $html] }
+        } html]} { return [::lyn::demo::answer 500 [::lyn::mask::message $html]] }
         return [::lyn::demo::answer 200 $html]
     }
 
