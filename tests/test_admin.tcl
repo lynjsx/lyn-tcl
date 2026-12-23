@@ -735,6 +735,14 @@ namespace eval app::cache {
         ::lyn::db::execute {CREATE TABLE users (id INTEGER PRIMARY KEY, nick TEXT)}
         ::lyn::db::execute {INSERT INTO users VALUES (1, 'x')}
         assert_eq [_login $t x x] 401
+        # Its name in other letters is still its name
+        ::lyn::db::reset
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::app::enable_admin $app
+        ::lyn::db::execute {CREATE TABLE Users (id INTEGER PRIMARY KEY, email TEXT, password TEXT, role TEXT)}
+        ::lyn::db::execute {INSERT INTO Users VALUES (1, 'a@x.io', ?, 'admin')} [list [::lyn::auth::hash pin-4711]]
+        assert_eq [_access $t] "200 401"
+        assert_eq "[_login $t a@x.io wrong] [_login $t a@x.io pin-4711]" "401 200"
         ::lyn::db::reset
     }
 

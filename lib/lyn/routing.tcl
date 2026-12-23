@@ -389,6 +389,8 @@ namespace eval ::lyn::routing {
             foreach {ok pathParams} [match_segments [dict get $p segments] $canonical] {}
             if {!$ok} { continue }
             ::lyn::app::note_route page [dict get $p pattern] [dict get $p componentName] $pathParams
+            # (a form without an address of its own comes back to its page)
+            if {[dict get $req method] ni {GET HEAD POST}} { return [::lyn::http::with_header [::lyn::http::response_text "Method Not Allowed" 405] Allow "GET, HEAD, POST"] }
             # The path counts before the query. What the query says has to be of the parameter's type, else the default counts
             set given [dict create]
             dict for {k v} [dict get $req query] { dict set given $k [::lyn::json::jstr $v] }

@@ -377,7 +377,7 @@ namespace eval ::lyn::admin {
     proc _loopback {adm} { return [expr {![::lyn::env::is_production] && ![_configured $adm]}] }
 
     # A database that can't be read is an error here, never "no users": then nobody would need a login
-    proc _has_users {} { return [expr {[::lyn::db::is_connected] && [::lyn::auth::table_name] in [::lyn::db::tables]}] }
+    proc _has_users {} { return [expr {[::lyn::db::is_connected] && [::lyn::db::has_table [::lyn::auth::table_name]]}] }
     proc _needs_login {adm} {
         if {[dict get $adm requireLogin] ne ""} { return [expr {[dict get $adm requireLogin] ? 1 : 0}] }
         return [expr {[dict get $adm ability] ne "" || [dict get $adm authenticate] ne "" || [env_account] ne "" || [::lyn::env::is_production] || [_has_users]}]

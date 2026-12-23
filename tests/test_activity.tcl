@@ -231,6 +231,12 @@ namespace eval ::lyntest {
         put_file $dir on.json "{\"machine\":\"[info hostname]\",\"until\":1}"
         ::lyn::activity::renew $dir
         assert_eq [::lyn::activity::keeping] $dir
+        # Nor is another user's, whatever its permissions
+        proc ::lyn::activity::file {args} { return [if {[lindex $args 0] eq "owned"} {format 0} else {uplevel 1 [list ::file {*}$args]}] }
+        set used [list [::lyn::activity::keeping] [catch {::lyn::activity::_make_private $dir} why] [string match "*isn't a folder of this user's only" $why]]
+        rename ::lyn::activity::file ""
+        assert_eq $used {{} 1 1}
+        assert_eq [::lyn::activity::keeping] $dir
         # A process that nobody told to keep
         ::lyn::activity::reset
         _sent
@@ -516,6 +522,16 @@ namespace eval app {
             assert_eq "[dict get $r ok] [dict get $r status] [dict get $r error]" "0 failed $want"
             assert_eq "[dict get [_task $t $id] lastRun status] [dict get [_task $t $id] lastRun error]" "failed $want"
         }
+        # One that answers between the last look at its answer and the end of its process has answered
+        proc ::lyn::taskruns::gets {pipe lineVar} {
+            upvar 1 $lineVar line result result
+            ::lyntest::put_file [file dirname $result] [file tail $result] "ran 7.5 {}\n"
+            set line 0
+            return 1
+        }
+        set r [_run_now $t 0:notes]
+        rename ::lyn::taskruns::gets ""
+        assert_eq "[dict get $r status] [dict get $r durationMs] [dict get $r error]" "ran 7.5 "
         # A program that it started goes on: it can run again
         foreach _ {1 2} { assert_eq [dict get [_run_now $t 6:leaves] error] "The task ended its process (exit code 4)" }
         # (it doesn't have what the server waits at)

@@ -64,6 +64,11 @@ namespace eval ::lyntest {
         unset -nocomplain ::env(SSH_AUTH_SOCK) ::env(AUTH_DIR) ::env(AUTH_FILE)
         array set ::env $was
         assert_eq $said "$dir/app/boot.tcl: /tmp/agent.42 $m"
+        # One that begins with another
+        array set ::env {A_SECRET pin-4711 B_SECRET pin-4711-long C_SECRET pin-4711-lo}
+        set said [::lyn::mask::message "pin-4711 pin-4711-long pin-4711-lo"]
+        unset -nocomplain ::env(A_SECRET) ::env(B_SECRET) ::env(C_SECRET)
+        assert_eq $said "$m $m $m"
         file delete -force $dir
         ::lyn::env::reset
     }

@@ -396,7 +396,7 @@ namespace eval ::lyn::auth {
     proc check_credentials {identifier password} {
         variable table_name; variable identifier_col
         set row ""
-        if {[::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
+        if {[::lyn::db::is_connected] && [::lyn::db::has_table $table_name]} {
             set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_ident $table_name] WHERE LOWER([::lyn::db::quote_ident $identifier_col]) = LOWER(?) LIMIT 1" [list $identifier]]
             if {[llength $rows] > 0} { set row [lindex $rows 0] }
         }
@@ -526,7 +526,7 @@ namespace eval ::lyn::auth {
     proc find_account {id {email ""}} {
         variable user_loader; variable accounts_loader; variable table_name; variable identifier_col
         if {$user_loader ne ""} { return [strip_password [uplevel #0 [list {*}$user_loader [if {$id ne ""} {set id} else {set email}]]]] }
-        if {$accounts_loader eq "" && [::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
+        if {$accounts_loader eq "" && [::lyn::db::is_connected] && [::lyn::db::has_table $table_name]} {
             set have [list]
             foreach c [::lyn::db::columns $table_name] { lappend have [dict get $c name] }
             foreach {col value} [list id $id email $email $identifier_col $email] {

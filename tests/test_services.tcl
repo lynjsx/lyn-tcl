@@ -203,6 +203,9 @@ namespace eval ::lyntest {
             assert_eq [dict get [::oauth_round $tester google $profile] status] 502 $profile
             assert_eq $::oauth_got "" $profile
         }
+        # An id has an end
+        assert_eq [dict get [::oauth_round $tester google "{\"sub\":\"[string repeat 7 256]\"}"] status] 502
+        assert_eq [dict get [::oauth_round $tester google "{\"sub\":\"[string repeat 7 255]\"}"] status] 200
         foreach profile {{{"id":42}} {{"sub":null,"id":"42"}} {{"sub":"42","id":7}}} {
             assert_eq [dict get [::oauth_round $tester google $profile] status] 200 $profile
             assert_eq [dict get $::oauth_got id] 42 $profile

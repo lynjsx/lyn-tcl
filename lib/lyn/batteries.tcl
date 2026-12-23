@@ -1356,6 +1356,8 @@ namespace eval ::lyn::live {
             }
         }
         set since [::lyn::util::whole [if {[dict exists $q since]} {dict get $q since}]]
+        # (an EventSource that connects again asks at the same address, and names the last event in a header)
+        if {[set last [::lyn::util::whole [::lyn::http::header $req last-event-id ""]]] ne ""} { set since $last }
         if {$since eq ""} { set since 0 }
         # gone: events up to this number are no longer kept
         if {[::lyn::db::is_connected]} {

@@ -714,7 +714,7 @@ namespace eval ::lyn::ssr {
                 set out ""
                 foreach w [regexp -all -inline {\S+} [if {[truthy $a]} {str $a}]] { append out [string index $w 0] }
                 set out [string toupper [string range $out 0 1]]
-                return [::lyn::json::jstr [expr {$out eq "" ? "??" : $out}]]
+                return [::lyn::json::jstr [if {$out eq ""} {format ??} else {set out}]]
             }
             fmt - fmtPhp - fmtMoney {
                 set x [if {[truthy $a]} {number $a} else {set k 0}]

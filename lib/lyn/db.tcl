@@ -542,6 +542,9 @@ namespace eval ::lyn::db {
         return $out
     }
 
+    # Whether there is a table of this name. SQLite takes Users for users
+    proc has_table {table {name "default"}} { return [expr {[string tolower $table] in [string tolower [tables $name]]}] }
+
     proc columns {tableName {name "default"}} {
         return [query "PRAGMA table_info([quote_any $tableName])" {} $name]
     }

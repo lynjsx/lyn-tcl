@@ -330,6 +330,20 @@ namespace eval app::api {
         assert_contains $errors "One page is enough"
     }
 
+    test_case "Pages: read, or sent a form, and nothing else" {
+        lassign [make_app {ui/pages/index.lynt {proc Home {} {
+            set name [state "0 7"]
+            return (<main><b>{initials($name)}</b></main>)
+        }}}] app t
+        foreach {method path status} {GET / 200 HEAD / 200 POST / 200 PUT / 405 DELETE / 405 FOO / 405 FOO /none 404} {
+            set res [::lyn::testing::request $t $method $path]
+            assert_eq [dict get $res status] $status "$method $path"
+            assert_eq [::lyn::http::get_header $res Allow] [if {$status == 405} {format "GET, HEAD, POST"}] "$method $path"
+        }
+        # (07 is no number here)
+        assert_contains [regsub -all {<!--.*?-->} [dict get [::lyn::testing::get $t /] body] ""] ">07</b>"
+    }
+
     test_case "Validation: between counts text and lists, and compares numbers" {
         foreach {value rules ok} {5 integer|between:1,9 1 12 integer|between:1,9 0 2.5 numeric|between:1,9 1 x numeric|between:1,9 0 abc between:1,3 1 abcd between:1,3 0} {
             assert_eq [expr {![catch {::lyn::validator::validate [dict create n $value] [dict create n $rules]}]}] $ok "$value $rules"

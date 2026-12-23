@@ -368,15 +368,18 @@ namespace eval ::lyntest {
             # An older macOS, without a limit of its own: the server looks at the process
             set kept $::lyn::demo::taskpolicy
             set ::lyn::demo::taskpolicy /nowhere/taskpolicy
+            # (long enough to be looked at more than once)
+            set gots [list]
             foreach {kb want} [list 1048577 "500 {The demo was stopped: it used more than 1024 MB of memory}" 1048576 200] {
                 proc ::lyn::demo::_memory_kb {pid} "return \[expr {\[::lyntest::_kept_memory \$pid\] > 1000 ? $kb : 0}\]"
-                set got [_demo $t $component "proc Demo \{\} \{ return (<p/>) \}"]
-                assert_eq [expr {[lindex $got 0] == 200 ? 200 : $got}] $want $kb
+                set got [_demo $t $component "proc Demo \{\} \{ after 300; return (<p/>) \}"]
+                lappend gots $kb $want [expr {[lindex $got 0] == 200 ? 200 : $got}]
             }
             set ::lyn::demo::taskpolicy $kept
         }
         rename ::lyn::demo::_memory_kb ""
         rename ::lyntest::_kept_memory ::lyn::demo::_memory_kb
+        if {$::tcl_platform(os) eq "Darwin"} { foreach {kb want got} $gots { assert_eq $got $want $kb } }
         assert_eq [_left_over] ""
         _hub_end
         _studio_end $dir

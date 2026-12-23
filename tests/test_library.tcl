@@ -1351,6 +1351,10 @@ proc inner {} { return secret }
             set stream [{*}$ask channels=news {Accept text/event-stream}]
             assert_eq [::lyn::http::get_header $stream Content-Type] "text/event-stream; charset=utf-8"
             assert_eq [regexp -all {(?n)^id: [0-9]+\ndata: \{.*\}$} [dict get $stream body]] 2 $store
+            # A page that connects again asks at the same address, and says what it has
+            foreach {had left} [list $first 1 $last 0 x 2] {
+                assert_eq [regexp -all {(?n)^id: } [dict get [{*}$ask channels=news&since=0 [list Accept text/event-stream Last-Event-ID $had]] body]] $left "$store: Last-Event-ID $had"
+            }
             set tag [::lyn::http::get_header [{*}$ask channels=news&since=$last] ETag]
             assert_eq [dict get [{*}$ask channels=news&since=$last [list If-None-Match $tag]] status] 304 $store
             assert_eq [dict get [{*}$ask channels=news&since=0 [list If-None-Match $tag]] status] 200 "$store: there is something new"
