@@ -405,6 +405,28 @@ namespace eval app::pages {
         _studio_end $dir
     }
 
+    test_case "Studio, SQL runner: a statement that never ends is stopped, and what the app writes next is there" {
+        lassign [_studio_app] app t dir
+        ::lyn::db::execute {CREATE TABLE n (id INTEGER)}
+        set before $::lyn::sqlguard::limit_ms
+        set ::lyn::sqlguard::limit_ms 100
+        set endless "WITH RECURSIVE e(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM e) SELECT i FROM e WHERE i < 0"
+        set rc [catch {
+            foreach sql [list $endless "INSERT INTO n $endless" "BEGIN; INSERT INTO n VALUES (7); INSERT INTO n $endless"] {
+                assert_contains [_studio_no $t 422 db/query [::lyn::json::encode [::lyn::json::obj sql [::lyn::json::jstr $sql] allowWrite [::lyn::json::jbool 1]]]] "it took longer than 0.1 seconds" $sql
+                ::lyn::db::execute {INSERT INTO n VALUES (1)}
+            }
+            # Another program sees what was written since, and can write itself
+            sqlite3 ::_another [lindex [[::lyn::db::_cmd] eval {PRAGMA database_list}] 2]
+            assert_eq [::_another eval {SELECT COUNT(*), SUM(id) FROM n}] {3 3}
+            ::_another eval {INSERT INTO n VALUES (1)}
+        } res opts]
+        set ::lyn::sqlguard::limit_ms $before
+        catch {::_another close}
+        if {$rc} { return -options $opts $res }
+        _studio_end $dir
+    }
+
     test_case "Studio, queue: ids come back as they were sent, and the same retry twice is one" {
         lassign [_studio_app] app t dir
         foreach _ {1 2 3} { ::lyn::queue::dispatch broken {} }

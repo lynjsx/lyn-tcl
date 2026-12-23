@@ -121,6 +121,25 @@ namespace eval ::lyn::sqlguard {
         return "PRAGMA $name would set a value"
     }
 
+    # How long a statement in Studio may take. One that never ends would hold up the server, and the file for every program
+    variable limit_ms 30000
+
+    # Runs `body` where it is called. A statement of connection `conn` that is still running after limit_ms is stopped, and
+    # SQLite takes back what it had written
+    proc limited {conn body} {
+        variable limit_ms
+        set cmd [::lyn::db::_cmd $conn]
+        set until [expr {[clock milliseconds] + $limit_ms}]
+        $cmd progress 10000 [list ::lyn::sqlguard::_late $until]
+        set rc [catch {uplevel 1 $body} res opts]
+        $cmd progress 0 {}
+        if {$rc == 1 && [clock milliseconds] >= $until && [string match -nocase *interrupt* $res]} {
+            ::lyn::throw_http 422 "The statement was stopped: it took longer than [expr {$limit_ms / 1000.0}] seconds. Nothing of it was kept"
+        }
+        return -options $opts $res
+    }
+    proc _late {until} { return [expr {[clock milliseconds] >= $until}] }
+
     # Runs a statement that `problem` found nothing in: {rows count}, with the first `keep` rows as typed objects. The
     # connection writes nothing meanwhile, and is as it was afterwards, also when the statement fails
     proc read {sql keep {conn default}} {

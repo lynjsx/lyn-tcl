@@ -462,11 +462,11 @@ namespace eval ::lyn::studio {
         if {$why ne "" && !$write} { ::lyn::throw_http 403 "Not run, because $why. To run it anyway, enable \"Allow write queries\"" }
         set from [clock microseconds]
         if {$why eq ""} {
-            foreach {rows count columns} [::lyn::sqlguard::read $sql 200 $conn] {}
+            foreach {rows count columns} [::lyn::sqlguard::limited $conn {::lyn::sqlguard::read $sql 200 $conn}] {}
             return [_json [::lyn::json::obj type [::lyn::json::jstr select] rows [::lyn::json::jarr $rows] count [::lyn::json::jint $count] durationMs [_ms $from]]]
         }
         # `:name`, `$x` and `@x` would be variables of this procedure
-        set changed [::lyn::db::execute_text $sql $conn]
+        set changed [::lyn::sqlguard::limited $conn {::lyn::db::execute_text $sql $conn}]
         return [_json [::lyn::json::obj type [::lyn::json::jstr statement] affected [::lyn::json::jint $changed] durationMs [_ms $from]]]
     }
     proc _ms {from} { return [::lyn::json::jdouble [::lyn::util::round2 [expr {([clock microseconds] - $from) / 1000.0}]]] }
