@@ -10,15 +10,21 @@
 | Auth & Middleware | Who is signed in, sign in as somebody else without a password, the middlewares, which routes are guarded |
 | Database | Tables and their rows, SQL, migrations, and the jobs: waiting and failed ones, run, try again, remove |
 | UI & Generator | [Components to add](#the-ui-kit-and-the-online-explorer), a generator of pages for a table, bundles to pass on |
+| Activity | [What the app does when nobody looks](#activity): live channels and events, schedules, sent mail |
 | Profiler | The last 100 requests: status, time, SQL statements, errors |
 | Diagnostics | What `lynt check` says |
 
 - **SQL** runs one statement that only reads, in a connection that can't write. Tick **Allow write queries** for others. It shows the first
   200 rows.
+- **Several databases**: with more than one [connection](database.md#more-than-one-database) a menu chooses the one that tables, SQL and
+  migrations work on. Rows are counted only in the default one. A file that can't be opened says why, and the others go on working.
 - **`.env`**: values of names such as `APP_KEY` or `DB_PASSWORD` come without their middle (`sk_l••••••••3f9a`). **Unmask** and **Copy** fetch
   the whole value, and only of what `.env` set.
 - **Sign in as** is an account of your users table, and **Stop** brings your own session back. When a `-sessionUserResolver` doesn't follow
   the session, Studio says so instead.
+- **Secrets in messages**: errors that Studio and the Admin Console show come without the passwords of addresses (`redis://:•••@cache`) and
+  without the values of secret settings. The profiler hides values that a statement stores in, or compares with, a column such as `password` or
+  `api_token`. What it can't read with certainty it hides whole.
 
 ## Who gets in
 
@@ -64,9 +70,29 @@ the notes and a demo before you add one.
 - What you look at is what you get: a listing is of one commit, and installing takes the file of that commit.
 - `lyn-ui.lock.json` in your project says where each file came from, with its SHA-256. Commit it. Installing the same commit again must give
   the same file, or nothing is written. `lynt ui:verify` lists the files that were edited or deleted since.
-- A demo runs in a process of its own and there in a safe interpreter of Tcl, without your files, `.env` and database, for ten seconds at most,
-  and is shown in a frame that can't reach the page around it. What you add to your project is code of somebody else: read it first.
+- **A demo is somebody else's code.** It runs in a process of its own that the system confines, `sandbox-exec` on macOS and bubblewrap on Linux
+  (`apt install bubblewrap`), and there in a safe interpreter of Tcl. It gets no file of yours, no `.env`, no database, no network and no other
+  program; ten seconds, 1 GB of memory and 5 MB of output at most. The page is shown in a frame that can't reach the one around it. **Without
+  such a program, and on Windows, demos don't run**, and Studio says why; source and notes still show. On Ubuntu 24.04 and later the system
+  itself may refuse bubblewrap (`kernel.apparmor_restrict_unprivileged_userns`): the message is the program's own.
+- What you add to your project is code of somebody else too, and nothing confines it there: read it first.
 - GitHub allows 60 questions in an hour to those who don't sign in. A list is kept in `.lyn-cache` for five minutes; **Refresh** asks again.
+
+## Activity
+
+- **Live Hub**: the channels that `::lyn::live::channel` opened, those of recent events, and the last 50 events with the start of what they
+  carry. **Send** publishes one, as `::lyn::live::publish` does. Pages ask for news and keep no connection, so nobody can say how many listen.
+- **Schedules**: the tasks of `::lyn::schedule::call` with their next time, how the last run went, and why one never runs. **Run now** runs
+  one, due or not, in a process of its own (`lynt schedule:run`): nobody is signed in there, and a task that calls `exit` doesn't stop the
+  server. One that runs already isn't started again. Studio waits 3 seconds, and all other visitors with it; a longer task goes on, and the page
+  says so. A task that your `boot.tcl` registers only in the server can't be run. `lynt serve` runs no due tasks by itself.
+- **Sent Mail**: what [`::lyn::mailer`](mail.md) sent, also from `lynt queue:work`: sent, failed with the reason, or logged. Links in a mail
+  can't be clicked there; copy them.
+
+**What is kept for this.** The last 50 mails (8 MB in all, 256 KB of each text) for a day, and each task's last run, in `.lyn-cache/studio`,
+which only your user can read. Nothing is kept in production, in tests (`APP_ENV=test`), by programs other than the server and `lynt`, with
+Studio off, or on a computer where nobody started the server or opened Studio in the last 24 hours. When something can't be kept, the mail goes
+out and the task runs all the same.
 
 ## Components: the component graph
 
@@ -117,7 +143,8 @@ curl http://127.0.0.1:8080/_lyn/studio/api/routes
 curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' -X POST -d '{"all":true}' http://127.0.0.1:8080/_lyn/studio/api/queue/retry
 ```
 
-Every Lyn port answers in the same shapes: [the whole contract](studio-api.md#2-studio).
+Every Lyn port answers in the same shapes: [the whole contract](studio-api.md#2-studio). `GET …/api/info` lists what this port has. There are no
+workflows and no traces in Lyn Tcl, so their tabs are missing and their actions answer 404.
 
 ## The console of your app
 

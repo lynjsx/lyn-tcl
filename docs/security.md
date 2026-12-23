@@ -24,9 +24,10 @@
 | SQL | Values go separately from the text; names of tables and columns are checked |
 | Files | Paths can't leave `public` or a disk's folder. Files that start with a dot aren't served |
 | Mail | No line breaks in addresses and subjects; certificates are checked |
-| Redirects | Stay on the site, unless you say otherwise |
-| Errors | In production the visitor reads "Internal Server Error" |
-| Studio, hot reloading | For [this computer](#your-development-server), never in production |
+| Redirects | Stay on the site, unless you say otherwise. An address with a control character is refused in every case |
+| Errors | In production the visitor reads "Internal Server Error". What Studio and the Admin Console show has no passwords of addresses and no secret settings |
+| Studio, hot reloading | For [this computer](#your-development-server), never in production. [What Studio keeps](studio.md#activity) of mails is for your user only |
+| Demos of others' components | Run only [where the system confines them](studio.md#the-ui-kit-and-the-online-explorer) |
 | Admin console | In production always with a sign-in; ten tries a minute, new session at each one, out at once when the account changes |
 
 ## Headers

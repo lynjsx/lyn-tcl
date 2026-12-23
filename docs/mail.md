@@ -43,6 +43,12 @@ namespace eval shop::pages {
 Addresses and subjects with a line break are errors, so nobody adds recipients of their own. Escape what visitors wrote with
 `::lyn::html::escape` before it goes into `html`.
 
+`to` and `from` may have a name: `Maya Lin <maya@example.com>`. One with a quote, `<` or `>` in it is refused. Text may have any character. There
+are no copies (cc, bcc) and no attachments.
+
+While you develop, [Lyn Studio](studio.md#activity) → **Activity → Sent Mail** shows the last 50 mails that the app sent, logged or failed to
+send, also those of `lynt queue:work`.
+
 ## The server
 
 ```tcl

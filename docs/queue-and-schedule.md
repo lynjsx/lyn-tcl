@@ -100,3 +100,9 @@ lynt schedule:list
 Minute, hour, day, month, weekday (0 and 7 are Sunday), with `*/15`, `9-17` and `1,15`; or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The
 times are UTC. A time that can't be read stops the app at the start. `schedule:run` runs what is due in this minute, so it has to be called
 every minute; what was missed isn't made up for.
+
+- Names such as `MON` aren't read. A time that never comes, such as 31 February, has no next run.
+- A task that fails is named on the error output, and the others of that minute still run; `schedule:run` then ends with 1. A database
+  transaction that a task leaves open is undone.
+- A task that still runs isn't started a second time. When its process ends, however it ends, the next one may start.
+- [Lyn Studio](studio.md#activity) → **Activity → Schedules** lists the tasks with their last run, and **Run now** runs one, due or not.

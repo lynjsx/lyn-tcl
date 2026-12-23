@@ -111,7 +111,7 @@ namespace eval app::pages {
 - [Jobs and Schedules](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/queue-and-schedule.md): `::lyn::queue`, `::lyn::schedule`
 - [Microservices](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/microservices.md): `@Service`, signed calls
 - [Hot Reloading](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/hot-reloading.md): what is picked up
-- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio.md): `/_lyn/studio`, who gets in, the Online Explorer
+- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio.md): `/_lyn/studio`, who gets in, live events, schedules and sent mail, the Online Explorer
 - [Studio and Admin API](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/studio-api.md): what both answer
 - [Editors](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/editors.md): `lynt lsp`, Neovim, Helix
 - [Testing](https://raw.githubusercontent.com/lynjsx/lyn-tcl/main/docs/testing.md): `::lyn::testing`

@@ -83,6 +83,10 @@ namespace eval board::pages {
 
 The function that fetches the data has to ask for itself who may read it: the channel only says that something changed.
 
+## Seeing the events
+
+[Lyn Studio](studio.md#activity) → **Activity → Live Hub** lists the channels and the last 50 events, and sends one to try a page.
+
 ## Good to know
 
 - `[live "tasks,columns" …]` listens to several channels, 32 at most.

@@ -151,6 +151,9 @@ namespace eval shop::components {
 An `input`, `textarea` or `select` takes `value={$name} onInput={e => $name = e.target.value}`, a checkbox
 `checked={$on} onChange={e => $on = e.target.checked}`.
 
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts; the next re-render of
+that markup shows the state again, so give the field a handler that stores what it holds. A `<select>` shows the state from the start.
+
 ## `if` that follows the state
 
 ```tcl

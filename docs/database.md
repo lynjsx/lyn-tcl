@@ -43,6 +43,20 @@ Values always go through `?`, never into the text.
 
 `[::lyn::json::jnull]` as a value is `NULL`. A `NULL` in a row reads as an empty text.
 
+## More than one database
+
+```tcl
+# app/reports.tcl
+::lyn::db::connect_later sqlite:[file join [file dirname [file dirname [file normalize [info script]]]] database reports.sqlite] reports
+
+namespace eval shop {
+    proc yearly {} { return [::lyn::db::query {SELECT year, total FROM years ORDER BY year} {} reports] }
+}
+```
+
+`connect_later` opens the file at the first question, `connect` at once. Lyn Studio [shows every one](studio.md) of them; `lynt migrate` works on
+the default one.
+
 ## Without writing SQL
 
 ```tcl

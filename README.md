@@ -151,7 +151,8 @@ All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.t
 
 ```bash
 bin/lynt test                     # needs Node.js, curl and openssl; also runs the code in the guides
-npm ci && npm run build           # only after changing runtime/
+npm ci --ignore-scripts           # jsdom, for the tests of the pages; without it they use the small DOM only
+npm run build                     # only after changing runtime/
 ```
 
 Report security problems as described in [SECURITY.md](SECURITY.md). Lyn Tcl is under the license in [LICENSE](LICENSE).

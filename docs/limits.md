@@ -9,6 +9,8 @@ What version 0.2.1 doesn't do, or does differently than you may expect.
   [jobs](queue-and-schedule.md), which run in a process of their own.
 - Sessions, rate limits, ended tokens and the memory cache are in its memory. A restart signs everybody out, and two servers don't share them.
   Only the cache can move to [Redis](cache.md#redis).
+- Requests are answered one after another. A handler that waits with `vwait` keeps the next ones waiting, and one that waits for an answer of
+  its own server never gets it.
 - Uploads are held in memory while they arrive.
 
 ## Accounts
@@ -34,6 +36,7 @@ What version 0.2.1 doesn't do, or does differently than you may expect.
 - Failed jobs aren't tried again by themselves. `lynt queue:work` and `lynt schedule:run` stop when they are done: cron has to start them.
 - Scheduled times are UTC.
 - Mail has no attachments and no copies (cc, bcc).
+- There are no workflows and no traces, so Studio doesn't have their tabs.
 - Links to files on a local disk need [an endpoint of yours](uploads-and-storage.md#an-upload).
 - The connection to Redis isn't encrypted.
 
@@ -46,5 +49,5 @@ What version 0.2.1 doesn't do, or does differently than you may expect.
 
 ## Not tested
 
-The tests run with Tcl 8.5.9 and 8.6 on macOS, and with Tcl 8.6 on Ubuntu in CI. Tcl 9 and Windows aren't tested, nor real S3, SMTP, Redis and
+The tests run in CI with Tcl 8.6 on Ubuntu (x86-64 and ARM64) and with Tcl 8.5.9 on macOS. Tcl 9 and Windows aren't tested, nor real S3, SMTP, Redis and
 OAuth services: the tests use stand-ins on the same computer.
