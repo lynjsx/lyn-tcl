@@ -215,6 +215,7 @@ set _suites {
     test_components.tcl
     test_language.tcl
     test_batteries.tcl
+    test_bulk_writes.tcl
     test_requests.tcl
     test_places.tcl
     test_guards.tcl
