@@ -202,19 +202,33 @@ namespace eval ::lyntest {
         # Revoked there: here at once
         assert_eq [{*}$ask {::lyn::auth::revoke_user_tokens 7}] "no no yes yes"
         assert_eq [::lyntest::which_are_good $tokens $key] "no no yes yes"
-        # Several at once lose none
-        set running [list]
-        foreach p {1 2 3 4} {
-            set script "source [list [::lyn::root_dir]/lib/lyn/lyn.tcl]
-                ::lyn::auth::configure -revocationFile [list $dir/many]
-                for {set i 0} {\$i < 25} {incr i} { ::lyn::auth::revoke_token $p-\$i }"
-            lappend running [open |[list [info nameofexecutable] << $script 2>@1] r]
+        # Several at once lose none, whoever of them makes the list (more than once: they have to meet while it is made)
+        foreach round {1 2 3 4 5 6} {
+            set running [list]
+            foreach p {1 2 3 4} {
+                set script "source [list [::lyn::root_dir]/lib/lyn/lyn.tcl]
+                    ::lyn::auth::configure -revocationFile [list $dir/many$round]
+                    for {set i 0} {\$i < 25} {incr i} { ::lyn::auth::revoke_token $p-\$i }"
+                lappend running [open |[list [info nameofexecutable] << $script 2>@1] r]
+            }
+            foreach ch $running { set said [read $ch]; close $ch; assert_eq $said "" }
+            ::lyn::auth::configure -revocationFile $dir/many$round
+            set found 0
+            foreach p {1 2 3 4} { for {set i 0} {$i < 25} {incr i} { if {[::lyn::auth::_revoked jti:$p-$i] ne ""} { incr found } } }
+            assert_eq $found 100
         }
-        foreach ch $running { set said [read $ch]; close $ch; assert_eq $said "" }
-        ::lyn::auth::configure -revocationFile $dir/many
-        set found 0
-        foreach p {1 2 3 4} { for {set i 0} {$i < 25} {incr i} { if {[::lyn::auth::_revoked jti:$p-$i] ne ""} { incr found } } }
-        assert_eq $found 100
+        # A name of the list goes while it is open: macOS's SQLite gives the file up, and it is done again
+        file link -hard $dir/second $dir/many6
+        set times 0
+        assert_eq [::lyn::auth::_with_revocations $dir/many6 {
+            incr times
+            $list eval {BEGIN IMMEDIATE}
+            if {$times == 1} { file delete $dir/second; after 100 }
+            $list eval {INSERT INTO revoked VALUES ('jti:again', 1)}
+            $list eval COMMIT
+            $list onecolumn {SELECT COUNT(*) FROM revoked WHERE name = 'jti:again'}
+        }] 1
+        assert_true [expr {$times <= 2}]
         # What has expired goes, what goes for a user stays
         ::lyn::auth::revoke_user_tokens u
         ::lyn::auth::revoke_token old 5
