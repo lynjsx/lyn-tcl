@@ -83,7 +83,7 @@ namespace eval ::lyn::uikit {
         set path [::lyn::sources::target $proj components $name]
         set text [in_namespace $source [::lyn::project::namespace_of $proj [file dirname $path]]]
         # First what is certain, before the compiler takes its time
-        if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (force overwrites it)" }
+        if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (--force, or force in Studio, overwrites it)" }
         set problems [problems_with $proj $path $text]
         if {[llength $problems]} {
             set why [dict get [lindex $problems 0] message]
@@ -92,7 +92,7 @@ namespace eval ::lyn::uikit {
             if {[llength $missing]} { ::lyn::throw_http 422 "$name needs [join $missing {, }], which this project doesn't have: install that first ($why)" }
             ::lyn::throw_http 422 "$name doesn't compile here: $why"
         }
-        return [write_new $path $text $force "force overwrites it"]
+        return [write_new $path $text $force "--force, or force in Studio, overwrites it"]
     }
 
     proc _component_names {proj} {
@@ -240,9 +240,14 @@ namespace eval ::lyn::uikit {
             if {$name eq "" || [string tolower $name] in [concat id $seen]} { continue }
             if {![_usable $name]} { ::lyn::throw_http 422 "'$name' isn't a name for a field: it starts with a letter" }
             lappend seen [string tolower $name]
-            if {$type ni {string text int integer float number bool boolean email}} { set type string }
+            if {$type eq ""} { set type string }
+            if {$type ni {string text int integer float number bool boolean email}} {
+                ::lyn::throw_http 422 "Unknown type '$type' of the field $name. There are: string, text, int, float, bool, email"
+            }
+            set rule [string tolower [::lyn::util::trim $rule]]
+            if {$rule ni {{} nullable required}} { ::lyn::throw_http 422 "'$name:$type:$rule' isn't a field: after the type comes only :nullable" }
             set type [string map {integer int boolean bool number float} $type]
-            lappend out [_field $name $type [expr {[string tolower [::lyn::util::trim $rule]] ne "nullable"}]]
+            lappend out [_field $name $type [expr {$rule ne "nullable"}]]
         }
         return $out
     }
@@ -299,14 +304,15 @@ namespace eval ::lyn::uikit {
         return [dict create singular $singular plural $plural table $table exists $exists fields $fields secret $secret]
     }
 
-    # The page's text
     # By its name a column holds a secret, or decides who may do what (a form for everybody mustn't change that)
     proc _left_out {name} {
         if {[::lyn::redact::is_sensitive $name]} { return 1 }
         return [regexp -nocase {(?:^|_)(?:salt|otp)(?:_|$)|^roles?$|^is_?(?:admin|staff|superuser)$|^admin$|permissions?$} $name]
     }
 
-    proc generate_crud {plan ns {virtual 0} {auth 0}} {
+    # The page's text
+    # access: public (everyone), user (who is signed in) or admin (whom the gate admin lets in). route: when it isn't the file's
+    proc generate_crud {plan ns {virtual 0} {access user} {route ""}} {
         set columns [list]; set rules [list]
         set names [list]; set ints id; set doubles [list]; set bools [list]
         foreach f [dict get $plan fields] {
@@ -322,8 +328,9 @@ namespace eval ::lyn::uikit {
             lappend likes "\"$n\" LIKE ? ESCAPE '\\'"
             lappend sets "\"$n\" = ?"
         }
-        set guard [expr {$auth ? "    # @Auth\n" : ""}]
-        set open [expr {$auth ? "" : "# Everyone can open this page and call its functions: put # @Auth above each to ask for a sign-in.\n"}]
+        set guard [dict get [list public "" user "    # @Auth\n" admin "    # @Auth(\"admin\")\n"] $access]
+        set open [dict get [list public "# Everyone can open this page and call its functions: put # @Auth above each to ask for a sign-in.\n" user "" \
+            admin "# Accounts are for administrators: the gate \"admin\" (::lyn::auth::define_gate in app/boot.tcl) says who that is.\n"] $access]
         if {[dict size [dict get $plan secret]]} {
             append open "# Left out, because they hold secrets or rights: [join [dict keys [dict get $plan secret]] {, }].\n"
             set needed [dict keys [dict filter [dict get $plan secret] value 1]]
@@ -354,16 +361,16 @@ namespace eval ::lyn::uikit {
 
     proc migration_path {proj name} {
         if {![regexp {^[A-Za-z0-9_]+$} $name]} { ::lyn::throw_http 422 "A migration name has only letters, digits and _" }
-        set at [clock seconds]
-        # Two in one second: the second one runs after the first
-        while {[llength [glob -nocomplain -directory [::lyn::project::path_of $proj migrations] "[clock format $at -format %Y%m%d_%H%M%S -gmt 1]_*"]]} { incr at }
-        return [::lyn::project::path_of $proj migrations "[clock format $at -format %Y%m%d_%H%M%S -gmt 1]_$name.sql"]
+        set there [glob -nocomplain -tails -directory [::lyn::project::path_of $proj migrations] *]
+        return [::lyn::project::path_of $proj migrations "[::lyn::migrations::next_stamp $there]_$name.sql"]
     }
 
     # A page to list, search, add, change and delete the rows of a table, with its server functions, and the migration of a table
-    # that isn't there. {path component table route migration}: migration is "" when there was no need for one. Nothing stays if the
+    # that isn't there. {path component table route migration access}: migration is "" when there was no need for one. Nothing stays if the
     # project doesn't compile with the page or its address is taken.
-    proc crud {proj given {fieldSpec ""} {virtual 0} {auth 0} {force 0}} {
+    # Who may open it, and call its functions: who is signed in; for the table with the accounts whom the gate admin lets in; with
+    # `public` everyone.
+    proc crud {proj given {fieldSpec ""} {virtual 0} {public 0} {force 0}} {
         if {[dict get $proj config pages] eq ""} { ::lyn::throw_http 422 "This project has no pages folder: set \"pages\" in lyn.json" }
         set plan [plan $given [parse_fields $fieldSpec]]
         set component [dict get $plan plural]
@@ -372,20 +379,56 @@ namespace eval ::lyn::uikit {
         if {$file in {index layout not_found}} { append file _page; append component Page }
         dict set plan plural $component
         set path [::lyn::sources::target $proj pages $file]
-        if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (force, or --force, overwrites it)" }
-        set text [generate_crud $plan [::lyn::project::namespace_of $proj [file dirname $path]] $virtual $auth]
+        # /log-entries; an older page that is there keeps its file, log_entries
+        if {![file exists $path]} {
+            set file [string map {_ -} $file]
+            set path [::lyn::sources::target $proj pages $file]
+        }
+        set access [expr {$public ? "public" : [string tolower [dict get $plan table]] eq [string tolower $::lyn::auth::table_name] ? "admin" : "user"}]
+        if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (--force, or force in Studio, overwrites it)" }
+        set text [generate_crud $plan [::lyn::project::namespace_of $proj [file dirname $path]] $virtual $access]
         set problems [problems_with $proj $path $text]
         if {[llength $problems]} { ::lyn::throw_http 422 "The page would not work here, so it was not written: [dict get [lindex $problems 0] message]" }
         set table [dict get $plan table]
         set migration ""
-        if {![dict get $plan exists] && ![llength [glob -nocomplain -directory [::lyn::project::path_of $proj migrations] *_create_$table.sql]]} {
-            set migration [write_new [migration_path $proj create_$table] [generate_migration $plan]]
+        if {![dict get $plan exists]} {
+            set waiting [lindex [glob -nocomplain -directory [::lyn::project::path_of $proj migrations] *_create_$table.sql *_create_${table}_table.sql] 0]
+            if {$waiting eq ""} {
+                set migration [write_new [migration_path $proj create_$table] [generate_migration $plan]]
+            } elseif {!$force || [::lyn::project::_read $waiting] ne [generate_migration $plan]} {
+                ::lyn::throw_http 409 "[::lyn::project::short_path $proj $waiting] makes the table $table and hasn't run: `lynt migrate` first, then make the page without fields"
+            }
         }
         if {[catch {write_new $path $text $force} why opts]} {
             if {$migration ne ""} { file delete $migration }
             return -options $opts $why
         }
-        return [dict create path $path component $component table $table route [::lyn::routing::file_path_to_pattern $file] migration $migration]
+        return [dict create path $path component $component table $table route [::lyn::routing::file_path_to_pattern $file] migration $migration access $access]
+    }
+
+    # A page of its own: Prices is ui/pages/prices.lynt, at /prices. {path route}
+    proc make_page {proj name {force 0}} {
+        if {[dict get $proj config pages] eq ""} { ::lyn::throw_http 422 "This project has no pages folder: set \"pages\" in lyn.json" }
+        set page [studly $name]
+        if {![regexp {^[A-Z][A-Za-z0-9]*$} $page]} { ::lyn::throw_http 422 "'$name' isn't a name for a page: it starts with a letter, for example Prices" }
+        set file [string map {_ -} [snake $page]]
+        set path [::lyn::sources::target $proj pages $file]
+        if {!$force && [file exists $path]} { ::lyn::throw_http 409 "[::lyn::project::short_path $proj $path] exists already (--force overwrites it)" }
+        set label [_label [snake $page]]
+        set text "namespace eval [::lyn::project::namespace_of $proj [file dirname $path]] \{
+    proc $page \{\} \{
+        Page::title \"$label\"
+        return (
+            <>
+                <h1>$label</h1>
+            </>
+        )
+    \}
+\}
+"
+        set problems [problems_with $proj $path $text]
+        if {[llength $problems]} { ::lyn::throw_http 422 "The page would not work here, so it was not written: [dict get [lindex $problems 0] message]" }
+        return [dict create path [write_new $path $text $force] route [::lyn::routing::file_path_to_pattern $file]]
     }
 
     # A model in app/models, and with `migration` its table. Returns the files

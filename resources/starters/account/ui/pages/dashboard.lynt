@@ -1,0 +1,15 @@
+namespace eval app::pages {
+    # @Auth
+    proc Dashboard {} {
+        Page::title "Dashboard"
+        set user [::lyn::json::from_dict [::lyn::auth::user] {id}]
+        return (
+            <>
+                <h1>Dashboard</h1>
+                <p>Hello, {$user.name} ({$user.email})!</p>
+                @{links}
+                <SignOut />
+            </>
+        )
+    }
+}

@@ -132,7 +132,7 @@ fails, the log says so, and what was written stays. [Live events](live.md) don't
 ## Migrations
 
 ```sql
--- database/migrations/20260101_120000_create_teas.sql
+-- database/migrations/2026_01_01_120000_create_teas.sql
 -- UP
 CREATE TABLE teas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price REAL NOT NULL);
 CREATE INDEX teas_price ON teas (price);
@@ -148,7 +148,8 @@ lynt migrate:rollback
 lynt migrate:status
 ```
 
-Files run in the order of their names, each once and in a transaction. `migrate:rollback` undoes those of the last `migrate`.
+Files run in the order of their names, each once and in a transaction. `make:migration` begins the name with the time in UTC
+(`2026_12_24_101500_`), always after the newest one there. `migrate:rollback` undoes those of the last `migrate`.
 
 ## Models
 

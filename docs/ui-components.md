@@ -30,7 +30,7 @@ Studio's [UI & Generator](studio.md#the-ui-kit-and-the-online-explorer) tab adds
 
 They bring their styles along, so there is no stylesheet to add.
 
-`lynt make:crud Member` writes a whole page: list, form, server functions and the migration.
+`lynt make:crud Member` writes a whole page: list, form, server functions and the migration. It is for people who are signed in; `--public` opens it to everybody.
 
 ## Writing your own
 

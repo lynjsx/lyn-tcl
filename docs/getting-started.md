@@ -5,8 +5,12 @@ small piece of JavaScript. Everything else of your app is ordinary Tcl.
 
 ## Requirements
 
-- **Tcl 8.5, 8.6 or 9** with the `sqlite3` package (`apt install tcl libsqlite3-tcl` on Debian and Ubuntu; macOS has both, and the source of
-  Tcl 9 brings the package with it).
+```bash
+# Ubuntu / Debian (macOS has Tcl and its sqlite3 package already)
+sudo apt-get install -y git tcl libsqlite3-tcl curl openssl
+```
+
+- **Tcl 8.5, 8.6 or 9** with the `sqlite3` package (the source of Tcl 9 brings the package with it).
 - **`curl`** for mail over SMTP, S3, OAuth and calls between services, and **`openssl`** for Ed25519 keys. Apps that use none of these need
   neither.
 - **Node.js** for Lyn's own tests and for `browser_run` in [yours](testing.md#the-browser-side). Apps don't need it.
@@ -19,7 +23,7 @@ There is no package to install. Clone the repository and put its `bin` folder on
 git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
 lynt version
-# lyn-tcl 0.3.1 (Tcl 8.6.13)
+# lyn-tcl 0.4.0 (Tcl 8.6.13)
 ```
 
 `lynt` runs with the `tclsh` that is first on your `PATH`. Tcl 9 installs its program as `tclsh9.0`: give it a link named `tclsh`, or write
@@ -29,12 +33,24 @@ lynt version
 
 ```bash
 lynt new hello
-lynt serve hello
+cd hello
+lynt migrate
+lynt serve
 # Lyn-Tcl serving /home/me/hello
 #   URL:    http://127.0.0.1:8080/
 #   Studio: http://127.0.0.1:8080/_lyn/studio
 #   Admin:  http://127.0.0.1:8080/_lyn/admin
 ```
+
+Open http://127.0.0.1:8080, and make your account at http://127.0.0.1:8080/register: nobody has one in advance. `lynt new` prints these
+steps too, with the whole path of `lynt` when it isn't on your `PATH`.
+
+| | |
+| --- | --- |
+| `lynt new hello` | A home page, `/register`, `/login`, and `/dashboard` for people who are signed in |
+| `lynt new hello --minimal` | The home page only, without accounts and tables |
+| `lynt new hello --api` | Endpoints in `ui/api/` with a table of items |
+| `lynt new hello --saas` | The first one with `/projects`, where everybody has their own, and `/settings` |
 
 ## The first page
 
@@ -83,10 +99,10 @@ Two languages meet in a `.lynt` file. The lines of the proc are Tcl. Between `{`
 
 ## Add a database
 
-Write a migration, then run `lynt migrate hello`:
+Write a migration, then run `lynt migrate`:
 
 ```sql
--- database/migrations/20260101_120000_create_teas.sql
+-- database/migrations/2026_01_01_120000_create_teas.sql
 -- UP
 CREATE TABLE teas (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 INSERT INTO teas (name) VALUES ('Assam'), ('Sencha');
@@ -158,7 +174,7 @@ hello/
   database/
     migrations/         SQL files for lynt migrate
     app.sqlite          the database (don't commit it)
-  public/               files served as they are: /app.css is public/app.css
+  public/               files served as they are: /style.css is public/style.css
   ui/
     components/         components
     pages/              one file per page
@@ -170,7 +186,7 @@ It is the layout of every Lyn port. [Project structure](project-structure.md) sa
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `name` | none | The app's name, for the title of the [Admin Console](admin.md) |
+| `name` | none | The app's name: the title of a page that has none, and of the [Admin Console](admin.md) |
 | `sources` | `{"ui": "app"}` | Folders with `.lynt` and `.ltcl` files, and the namespace that generated files get |
 | `pages` | `ui/pages` | Folder whose files are pages; `false` for none |
 | `components` | `ui/components` | Folder for new components: `lynt make`, `lynt ui:add`, Studio |
@@ -205,7 +221,7 @@ DB_DSN=sqlite:database/app.sqlite
 | --- | --- |
 | `APP_ENV` | `production` (or `prod`) turns on [production mode](building-and-deploying.md#what-production-mode-changes). So does every name that isn't `development`, `dev`, `local`, `test` or `testing`, with a warning: a misspelled one must not open Studio to anybody. Without a name the app is in development |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. At least 32 bytes: `openssl rand -hex 32` |
-| `APP_NAME` | The name of the app: the pages of `lynt new` show it |
+| `APP_NAME` | The name of the app: the pages of `lynt new` show it, and it is the title of pages without one when `lyn.json` has no `name` |
 | `DB_DSN` | The [database](database.md#which-file): `sqlite:` and a path, counted from the app's folder. Goes before `database` in `lyn.json` |
 | `LYN_STUDIO_HOSTS` | More host names that [Studio](studio.md#who-gets-in) answers to, with commas |
 | `LYN_ADMIN_USER`, `LYN_ADMIN_EMAIL`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH` | An account for the [Admin Console](admin.md#an-account-from-the-environment) alone |

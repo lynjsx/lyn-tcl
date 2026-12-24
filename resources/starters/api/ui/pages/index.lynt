@@ -1,0 +1,12 @@
+namespace eval app::pages {
+    proc Home {} {
+        set name [::lyn::env::get APP_NAME "Lyn"]
+        Page::title $name
+        return (
+            <>
+                <h1>{$name}</h1>
+                <p>The API: <a href="/api/items">/api/items</a> and <a href="/api/health">/api/health</a>. It is in ui/api.</p>
+            </>
+        )
+    }
+}

@@ -62,11 +62,11 @@ namespace eval ::lyntest {
 
     test_case "lynt new: writes the standard layout, and an app that works" {
         set home [make_temp_dir new]
-        set out [_lynt_ok new $home/my-shop]
-        assert_eq [_files_of $home/my-shop] [lsort {.env .gitignore app/boot.tcl app/models/.gitkeep database/migrations/.gitkeep lyn.json public/app.css
+        set out [_lynt_ok new $home/my-shop --minimal]
+        assert_eq [_files_of $home/my-shop] [lsort {.env .gitignore app/boot.tcl app/models/.gitkeep database/migrations/.gitkeep lyn.json public/style.css
             ui/components/Counter.lynt ui/pages/index.lynt ui/pages/layout.lynt}]
         foreach f [_files_of $home/my-shop] { assert_contains $out "  $f\n" "it says what it wrote" }
-        assert_contains $out "Start it with: lynt serve $home/my-shop"
+        assert_contains $out "Next:\n  cd $home/my-shop\n  [::lyn::cli::me] serve\n"
         assert_eq [get_file $home/my-shop/lyn.json] {{
     "name": "My Shop",
     "sources": {
@@ -84,7 +84,7 @@ namespace eval ::lyntest {
     "port": 8080
 }
 } "every key, in the order of docs/project-structure.md"
-        assert_eq [get_file $home/my-shop/.gitignore] ".env\n.lyn-cache/\ndatabase/*.sqlite*\n"
+        assert_eq [get_file $home/my-shop/.gitignore] ".env\n.lyn-cache/\n/dist/\n/build/\ndatabase/*.sqlite*\n"
         set text [get_file $home/my-shop/.env]
         assert_true {[regexp {^APP_NAME="My Shop"\nAPP_ENV=development\nAPP_KEY=[0-9a-f]{64}\nDB_DSN=sqlite:database/app.sqlite\n$} $text]} "a key of its own, and nothing more"
         assert_eq [string range [file attributes $home/my-shop/.env -permissions] end-2 end] 600 "nobody else reads it"
@@ -104,11 +104,11 @@ namespace eval ::lyntest {
     test_case "lynt new: names and folders with anything in them" {
         set home [make_temp_dir new]
         foreach {folder name} [list "my shop" "My Shop" order_items "Order Items" "日本[_beyond]" "日本" "it's \"quoted\" \$x \[y\]" "It S Quoted X Y" ... "Lyn App"] {
-            set shown [_lynt_ok new $home/$folder]
+            set shown [_lynt_ok new $home/$folder --minimal]
             set cfg [::lyn::project::load_config $home/$folder]
             assert_eq [dict get $cfg name] $name $folder
             assert_eq [lindex [_lynt check $home/$folder] 0] 0 $folder
-            if {$folder eq "my shop"} { assert_contains $shown "lynt serve \"$home/my shop\"" "ready to copy" }
+            if {$folder eq "my shop"} { assert_contains $shown "cd '$home/my shop'" "ready to copy" }
         }
         _lynt_ok new $home/named "--name=</script> \"Tea\" \$HOME #1 日本"
         assert_eq [dict get [::lyn::project::load_config $home/named] name] "</script> \"Tea\" \$HOME #1 日本"
@@ -130,7 +130,7 @@ namespace eval ::lyntest {
 
     test_case "lynt new: leaves a folder with something in it alone" {
         set home [make_temp_dir new]
-        _lynt_ok new $home/app
+        _lynt_ok new $home/app --minimal
         set before [get_file $home/app/.env]
         assert_contains [_lynt_no new $home/app] "already exists and is not empty"
         assert_eq [get_file $home/app/.env] $before "its key stays"
@@ -148,10 +148,10 @@ namespace eval ::lyntest {
         put_file $home repo/.gitignore "node_modules\n.env\n"
         _lynt_ok new $home/repo
         assert_eq "[get_file $home/repo/README.md] [get_file $home/repo/.git/HEAD]" "hello ref"
-        assert_eq [get_file $home/repo/.gitignore] "node_modules\n.env\n\n.lyn-cache/\ndatabase/*.sqlite*\n"
-        put_file $home ready/.gitignore ".env\r\n.lyn-cache/\r\ndatabase/*.sqlite*\r\n"
+        assert_eq [get_file $home/repo/.gitignore] "node_modules\n.env\n\n.lyn-cache/\n/dist/\n/build/\ndatabase/*.sqlite*\n"
+        put_file $home ready/.gitignore ".env\r\n.lyn-cache/\r\n/dist/\r\n/build/\r\ndatabase/*.sqlite*\r\n"
         _lynt_ok new $home/ready
-        assert_eq [string length [get_file $home/ready/.gitignore]] 39 "nothing to add, with the line endings of Windows too"
+        assert_eq [string length [get_file $home/ready/.gitignore]] 56 "nothing to add, with the line endings of Windows too"
 
         # A folder that is a link, and one that can't be written
         file mkdir $home/real
@@ -321,12 +321,12 @@ namespace eval ::lyntest {
     test_case "A project whose folder has a space, a quote and an emoji in it, seen through a link" {
         set home [make_temp_dir odd]
         set dir "$home/my \[shop\] 'x'[_beyond] \$y"
-        _lynt_ok new $dir
+        _lynt_ok new $dir --minimal
         file link -symbolic $home/link $dir
         foreach at [list $dir $home/link] {
             assert_eq [_lynt_ok check $at] "OK: 3 source file(s) checked with 0 errors." $at
         }
-        _lynt_ok make:crud Note $dir --fields=title:string
+        _lynt_ok make:crud Note $dir --fields=title:string --public
         _lynt_ok migrate $home/link
         clean_slate
         ::lyn::db::reset
@@ -361,7 +361,7 @@ namespace eval ::lyntest {
 
     test_case "A project that can only be read is served; what writes says what it can't" {
         set home [make_temp_dir readonly]
-        _lynt_ok new $home/app
+        _lynt_ok new $home/app --minimal
         _lynt_ok migrate $home/app
         set closed [list]
         foreach f [concat [list $home/app] [glob -directory $home/app *]] { if {[file isdirectory $f]} { lappend closed $f } }
@@ -403,23 +403,30 @@ namespace eval ::lyntest {
         # Everything in the help is a command, and every command is in the help
         set help [::lyn::cli::help]
         foreach c [dict keys $::lyn::cli::commands] {
-            if {$c in {routes build dev make:component}} { continue }
+            if {$c in {routes build dev make}} { continue }
             assert_true {[regexp "(?:^|\[\\s|\])[string map {: : - \\-} $c](?:\[\\s|\]|\$)" $help]} "the help has no $c"
         }
         foreach {code out} [_lynt_program nonsense] break
-        assert_eq "$code [lindex [split $out \n] 0]" "1 lynt: Unknown command 'nonsense'. Run 'lynt help' for what there is."
+        assert_eq "$code [lindex [split $out \n] 0]" "1 lynt: Unknown command 'nonsense'. Run '[::lyn::cli::me] help' for what there is."
         assert_eq [lindex [_lynt_program version] 0] 0
-        # Without a project
+        # A folder without an app is named, and nothing is made in it
         set dir [make_temp_dir nothing]
+        assert_contains [_lynt_no check $dir] "There is no lyn.json"
+        assert_contains [_lynt_no list $dir] "There is no lyn.json"
+        assert_eq [glob -nocomplain -directory $dir *] {}
+        # An app without a source file
+        set out [open $dir/lyn.json w]
+        puts $out "{}"
+        close $out
         assert_contains [_lynt_ok check $dir] "0 source file(s)"
         assert_contains [_lynt_ok list $dir] "Pages (0):"
         assert_eq [::lyn::json::parse_plain [_lynt_ok list $dir --json]] {pages {} endpoints {} rpcs {}}
-        file delete $dir
+        file delete -force $dir
     }
 
     test_case "lynt serve: a port that is in use or isn't one, and its options" {
         set dir [make_temp_dir serve]/app
-        _lynt_ok new $dir
+        _lynt_ok new $dir --minimal
         set taken [socket -server list -myaddr 127.0.0.1 0]
         set port [lindex [fconfigure $taken -sockname] 2]
         set text [_lynt_no serve $dir --port=$port]
@@ -463,7 +470,7 @@ namespace eval ::lyntest {
 
     test_case "lynt serve: a name given to --host is one that Studio and the console answer to" {
         set dir [make_temp_dir serve]/app
-        _lynt_ok new $dir
+        _lynt_ok new $dir --minimal
         set host [info hostname]
         if {[regexp {^[0-9.]*$|:} $host] || [string match -nocase localhost* $host] || [catch {close [socket -server list -myaddr $host 0]}]} { set host "" }
         foreach {given names} [list localhost "" 127.0.0.1 "" {*}[expr {$host eq "" ? {} : [list $host $host]}]] {
@@ -478,7 +485,7 @@ namespace eval ::lyntest {
 
     test_case "lynt: migrations, jobs, the schedule, services and keys" {
         set dir [make_temp_dir work]/app
-        _lynt_ok new $dir
+        _lynt_ok new $dir --minimal
         assert_eq [_lynt_ok migrate $dir] "Applied 0 migration(s)"
         put_file $dir database/migrations/001_a.sql "-- UP\nCREATE TABLE a (id INTEGER);\n-- DOWN\nDROP TABLE a;\n"
         put_file $dir database/migrations/002_b.sql "-- UP\nCREATE TABLE b (id INTEGER);\n-- DOWN\nDROP TABLE b;\n"
@@ -539,13 +546,13 @@ namespace eval ::lyntest {
         assert_eq [_lynt_ok ui:add badge $dir] "Created ui/parts/Badge.lynt"
         assert_contains [get_file $dir/ui/parts/Badge.lynt] "namespace eval app::parts \{"
         set text [_lynt_ok make:model Pet $dir --migration --fields=name:string,age:int:nullable]
-        assert_true {[regexp {^Created app/models/Pet.tcl\nCreated data/changes/\d{8}_\d{6}_create_pets.sql$} $text]} $text
-        assert_true {[regexp {^Created data/changes/\d{8}_\d{6}_later.sql$} [_lynt_ok make:migration later $dir]]}
+        assert_true {[regexp {^Created app/models/Pet.tcl\nCreated data/changes/\d{4}_\d\d_\d\d_\d{6}_create_pets.sql$} $text]} $text
+        assert_true {[regexp {^Created data/changes/\d{4}_\d\d_\d\d_\d{6}_later.sql$} [_lynt_ok make:migration later $dir]]}
         assert_eq [llength [lsort -unique [glob -tails -directory $dir/data/changes *]]] 2 "two in one second have names of their own"
-        set text [_lynt_ok make:crud OrderItem $dir --fields=title:string,price:float,notes:text:nullable,paid:bool]
-        assert_contains $text "Created src/pages/order_items.lynt"
-        assert_contains $text "The page is /order_items"
-        assert_contains [get_file $dir/src/pages/order_items.lynt] "namespace eval shop::pages \{"
+        set text [_lynt_ok make:crud OrderItem $dir --fields=title:string,price:float,notes:text:nullable,paid:bool --public]
+        assert_contains $text "Created src/pages/order-items.lynt"
+        assert_contains $text "Then open http://127.0.0.1:8080/order-items"
+        assert_contains [get_file $dir/src/pages/order-items.lynt] "namespace eval shop::pages \{"
         assert_eq [_lynt_ok check $dir] "OK: 4 source file(s) checked with 0 errors."
         _lynt_ok migrate $dir
         assert_true {[file exists $dir/data/x.sqlite]}
@@ -553,7 +560,7 @@ namespace eval ::lyntest {
         ::lyn::db::reset
         set app [::lyn::app::new [dict create project [::lyn::project::new $dir]]]
         set t [::lyn::testing::tester_new $app]
-        assert_eq [dict get [::lyn::testing::get $t /order_items] status] 200
+        assert_eq [dict get [::lyn::testing::get $t /order-items] status] 200
         assert_true {[info commands ::Pet::*] ne "" || [info commands ::Pet] ne "" || [catch {::lyn::model::all Pet}] == 0} "the model is loaded"
         ::lyn::db::reset
 
@@ -566,7 +573,7 @@ namespace eval ::lyntest {
 
     test_case "lynt make:crud: a table that is there is used as it is" {
         set dir [make_temp_dir crud]/app
-        _lynt_ok new $dir
+        _lynt_ok new $dir --minimal
         put_file $dir database/migrations/001_all.sql {-- UP
 CREATE TABLE person (id INTEGER PRIMARY KEY, first_name TEXT NOT NULL, email TEXT, height REAL, active BOOLEAN NOT NULL DEFAULT 1, password TEXT, created_at INTEGER);
 CREATE TABLE news (id INTEGER PRIMARY KEY, headline TEXT);
@@ -579,9 +586,9 @@ DROP TABLE person;
         _lynt_ok migrate $dir
         set before [_files_of $dir/database/migrations]
         foreach {model route table} {Person /people person news /news news} {
-            set text [_lynt_ok make:crud $model $dir]
-            assert_not_contains $text "Make the table" "$model: it is there"
-            assert_true {[regexp {The page is (/\S+)} $text -> page]}
+            set text [_lynt_ok make:crud $model $dir --public]
+            assert_not_contains $text " migrate" "$model: it is there"
+            assert_true {[regexp {Then open http://127.0.0.1:8080(/\S+)} $text -> page]}
             assert_contains [get_file $dir/ui/pages[expr {$page eq "/" ? "/index" : $page}].lynt] "\"$table\"" "$model: the right table"
         }
         assert_eq [_files_of $dir/database/migrations] $before "no second migration"
@@ -605,8 +612,8 @@ DROP TABLE person;
 
     test_case "lynt ui: a component goes from one project to another, and what doesn't fit is refused" {
         set home [make_temp_dir ui]
-        _lynt_ok new $home/a
-        _lynt_ok new $home/b
+        _lynt_ok new $home/a --minimal
+        _lynt_ok new $home/b --minimal
         assert_contains [_lynt_ok ui:list] "DataTable (Data)"
         put_file $home/a ui/components/Hello.lynt "namespace eval app::components \{\n    proc Hello \{\{who:string \"[_emoji] 日本\"\}\} \{ return (<b>\{\$who\}</b>) \}\n\}\n"
         assert_eq [_lynt_ok ui:export ui/components/Hello.lynt $home/a --author=Ann --version=2.1.0 "--description=Says hello"] "Created dist/ui/Hello.lyn-ui.json"
@@ -809,12 +816,12 @@ proc tea {} { error "no water" }}
         }
         assert_contains [_lynt_no new $home/wrong --ext] "--ext needs a value"
         assert_contains [_lynt_no new $home/wrong --ext=] "Unknown extension ''"
-        assert_contains [_lynt_ok new $home/shop --ext=ltcl] "  ui/pages/index.ltcl\n"
+        assert_contains [_lynt_ok new $home/shop --ext=ltcl --minimal] "  ui/pages/index.ltcl\n"
         assert_eq [_extensions $home/shop] .ltcl
         assert_eq [dict get [::lyn::project::load_config $home/shop] extension] ltcl
         assert_eq [_lynt_ok check $home/shop] "OK: 3 source file(s) checked with 0 errors."
         assert_contains [_lynt_ok make Card $home/shop] Card.ltcl
-        _lynt_ok new $home/usual
+        _lynt_ok new $home/usual --minimal
         assert_eq [_extensions $home/usual] .lynt
         file delete -force $home
     }

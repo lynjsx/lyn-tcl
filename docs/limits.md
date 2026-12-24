@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.3.1 doesn't do, or does differently than you may expect.
+What version 0.4.0 doesn't do, or does differently than you may expect.
 
 ## One process
 
@@ -44,7 +44,6 @@ What version 0.3.1 doesn't do, or does differently than you may expect.
 ## Tools
 
 - Changes in `.tcl` files need a restart of `lynt serve`.
-- `lynt new` has one kind of app.
 - Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 and 9 can.
 - The language server shows errors and completes a few names; it has no definitions or hover texts. The [VS Code extension](editors.md#vs-code) doesn't know `.ltcl` files yet.
 

@@ -1,5 +1,19 @@
 # Upgrading
 
+## From 0.3 to 0.4
+
+- **New pages of `lynt make:crud`** are for people who are signed in, and the page of the `users` table is for those whom the gate `admin` lets
+  in. They were open to everybody without `--auth`. Add `--public` for that. Pages that are there stay as they are.
+- `make:crud` for a table such as `log_entries` writes `/log-entries` (it was `/log_entries`), and refuses a type it doesn't know (it was
+  text). While a migration that makes the table waits, a second one is refused.
+- **New migrations** are called `2026_12_24_101500_…`, as in the other ports, instead of `20261224_101500_…`. Files that are there keep their
+  names, and new ones run after them.
+- **A folder without an app** is an error for every command. `lynt check` said "0 errors", and `lynt serve nowhere` made the folder. An app
+  without a `lyn.json` still works when it has `ui/` or `app/boot.tcl`. In a folder of an app, commands work on that app.
+- **A page without a title** has the app's name (lyn.json's `name`, `APP_NAME`, or the folder's). It was "Lyn-Tcl App".
+- New apps have `public/style.css` instead of `public/app.css`, and `dist/` and `build/` in `.gitignore`.
+- Studio's list of mails deletes only the files that Lyn wrote. It deleted every old `.json` and `.tmp` file in its folder.
+
 ## 0.3.0
 
 An app from before starts as it is, unless it has one of the mistakes that are [errors now](#what-is-an-error-now). `lyn.json` and the folders are now [the same in every Lyn port](project-structure.md); where yours has an

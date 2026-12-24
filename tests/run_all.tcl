@@ -228,6 +228,7 @@ set _suites {
     test_ui.tcl
     test_pages.tcl
     test_project.tcl
+    test_first_install.tcl
     test_kit.tcl
     test_library.tcl
     test_studio_graph.tcl

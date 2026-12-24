@@ -1,0 +1,11 @@
+namespace eval app::components {
+    # @Server
+    proc sign_out {} {
+        ::lyn::auth::logout
+        return ok
+    }
+
+    proc SignOut {} {
+        return (<button onClick={() => { sign_out(); navigate("/", { reload: true }); }}>Sign out</button>)
+    }
+}

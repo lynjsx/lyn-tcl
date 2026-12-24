@@ -693,6 +693,18 @@ namespace eval ::lyn::migrations {
         } $name
     }
 
+    # What a new migration's name begins with: the time (UTC), 2026_12_24_101500. They run in the order of their names, so when
+    # the newest of `names` isn't older, the second after it. (An older name, 20261224_101500_..., sorts before these.)
+    proc next_stamp {names {now ""}} {
+        set newest ""
+        foreach name $names {
+            if {[regexp {^(\d{4}_\d\d_\d\d_\d{6})_} $name -> stamp] && [string compare $stamp $newest] > 0} { set newest $stamp }
+        }
+        set stamp [clock format [if {$now eq ""} {clock seconds} else {set now}] -format %Y_%m_%d_%H%M%S -gmt 1]
+        if {[string compare $newest $stamp] < 0} { return $stamp }
+        return [clock format [expr {[clock scan $newest -format %Y_%m_%d_%H%M%S -gmt 1] + 1}] -format %Y_%m_%d_%H%M%S -gmt 1]
+    }
+
     proc _parse_sql_file {path} {
         set fh [open $path r]; ::lyn::util::text_file $fh
         set raw [string map {\r\n \n} [string trimleft [read $fh] \ufeff]]; close $fh

@@ -1,0 +1,39 @@
+namespace eval app::pages {
+    # @Server
+    # @RateLimit(10, 60)
+    proc sign_in {email:string password:string} {
+        # (it takes the same time whether the account exists or not)
+        if {[::lyn::auth::attempt [string trim $email] $password] eq ""} { ::lyn::throw_http 401 "This email and password don't match" }
+        return ok
+    }
+
+    proc Login {} {
+        Page::title "Sign in"
+        set email [state ""]
+        set password [state ""]
+        set error [state ""]
+
+        fn send {e} {
+            e.preventDefault();
+            try {
+                sign_in($email, $password);
+                navigate("/dashboard", { reload: true });
+            } catch (err) {
+                $error = err.message;
+            }
+        }
+
+        return (
+            <>
+                <h1>Sign in</h1>
+                {$error !== "" ? <p class="error" role="alert">{$error}</p> : null}
+                <form onSubmit={send}>
+                    <label>Email <input type="email" name="email" autocomplete="username" value={$email} onInput={e => $email = e.target.value} required /></label>
+                    <label>Password <input type="password" name="password" autocomplete="current-password" value={$password} onInput={e => $password = e.target.value} required /></label>
+                    <button>Sign in</button>
+                </form>
+                <p>No account yet? <a href="/register">Sign up</a></p>
+            </>
+        )
+    }
+}
