@@ -1,0 +1,12 @@
+namespace eval app::pages {
+    proc Home {} {
+        set name [::lyn::env::get APP_NAME "Lyn"]
+        Page::title $name
+        return (
+            <>
+                <h1>{$name}</h1>
+                <Counter />
+            </>
+        )
+    }
+}

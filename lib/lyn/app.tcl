@@ -246,7 +246,8 @@ namespace eval ::lyn::app {
             set res [_error_response $res $opts $req]
         } elseif {$rc != 0} {
             set trace [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
-            _log_error $req $res $trace
+            # (a mistake in a .lynt file: the message has its place, and Tcl's trace would be the compiler's own)
+            _log_error $req $res [expr {[lindex [dict get $opts -errorcode] 0] eq "LYN_COMPILE_ERROR" ? "" : $trace}]
             set errMsg [::lyn::places::told $res $trace]
             if {$hmr ne "" && [tells_errors $req]} {
                 set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries $trace]

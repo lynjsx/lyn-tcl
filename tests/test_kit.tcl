@@ -549,9 +549,11 @@ namespace eval ::lyntest {
         set made [_studio $t ui/crud {{"model":"Song","fields":"title:string,plays:int,price:float:nullable,notes:text:nullable,live:bool,mail:email:nullable"}}]
         assert_eq "[dict get $made path] [dict get $made table] [dict get $made component] [dict get $made route] [dict get $made mode]" "ui/pages/songs.lynt songs Songs /songs Paginated DataTable"
         assert_eq [llength [glob -directory $dir/data/changes *_create_songs.sql]] 1
-        assert_eq [_studio_no $t 409 ui/crud {{"model":"Song"}}] "ui/pages/songs.lynt exists already (force, or --force, overwrites it)"
+        assert_eq [_studio_no $t 409 ui/crud {{"model":"Song"}}] "ui/pages/songs.lynt exists already (--force, or force in Studio, overwrites it)"
         assert_eq [dict get [_studio $t migrations/run "{}"] applied] [glob -tails -directory $dir/data/changes *.sql]
         assert_true {[file exists $dir/data/shop.sqlite]}
+        assert_eq [dict get [::lyn::testing::get $t /songs] status] 302 "for people who are signed in"
+        ::lyn::testing::acting_as $t {id 1 name Ann email ann@x.io role member}
         assert_eq [dict get [::lyn::testing::get $t /songs] status] 200
 
         set tea [_emoji]
@@ -602,6 +604,7 @@ namespace eval ::lyntest {
         set text [get_file $dir/[dict get $made path]]
         assert_contains $text "# Left out, because they hold secrets or rights: password_hash, remember_token, apiKey.\n"
         assert_contains $text "# A new row can't be saved without password_hash (NOT NULL): give it a value in save_member.\n"
+        ::lyn::testing::acting_as $t {id 1 name Ann email ann@x.io role member}
         assert_eq [dict get [lindex [_call $t list_members] 1] items] {{id 1 name Ann}}
         # Nor by a search, by the order, or in the page itself
         assert_eq [dict get [lindex [_call $t list_members [_js hash-of]] 1] total] 0
@@ -627,6 +630,7 @@ namespace eval ::lyntest {
         ::lyn::db::execute {INSERT INTO "group" VALUES (9007199254740992, 'even', 1), (9007199254740993, 'odd', 9223372036854775807), (7, 'small', -9007199254740993), (9007199254740991, 'last', NULL)}
         set text [get_file $dir/[dict get [_studio $t ui/crud {{"model":"group"}}] path]]
         foreach w {list save delete} { set $w [lindex [regexp -inline "proc (${w}_\\w+)" $text] 1] }
+        ::lyn::testing::acting_as $t {id 1 name Ann email ann@x.io role member}
         set answer [body_text [::lyn::testing::rpc $t $list {}]]
         foreach part {{"id":"9007199254740993"} {"id":"9007199254740992"} {"id":9007199254740991} {"id":7} {"seen":"9223372036854775807"} {"seen":"-9007199254740993"} {"seen":1}} { assert_contains $answer $part }
         # Changed and deleted by the text: that row, not the one beside it
@@ -658,6 +662,7 @@ namespace eval ::lyntest {
         assert_contains $text "# A new row can't be saved without role (NOT NULL)"
         set list [lindex [regexp -inline {proc (list_\w+)} $text] 1]
         set save [lindex [regexp -inline {proc (save_\w+)} $text] 1]
+        ::lyn::testing::acting_as $t {id 1 name Ann email ann@x.io role member}
         assert_eq [dict keys [lindex [dict get [lindex [_call $t $list] 1] items] 0]] {id name rolename saltwater admin_note}
         assert_eq [lindex [_call $t $save [::lyn::json::parse {{"id": 1, "name": "Anna", "role": "admin", "is_admin": 1, "salt": "mine"}}]] 0] 200
         assert_eq [::lyn::db::query {SELECT name, role, is_admin, salt FROM staff}] {{name Anna role member is_admin 0 salt hush}}
@@ -722,7 +727,7 @@ namespace eval ::lyntest {
 
     test_case "At once: one of three writes a component, a migration runs once, a job runs once" {
         set dir [make_temp_dir race]/app
-        ::lyn::scaffold::create $dir
+        ::lyn::scaffold::create $dir "" lynt minimal
         set won 0
         foreach r [_at_once 3 ui:add DataTable $dir] {
             if {[lindex $r 0] == 0} { incr won } else { assert_contains [lindex $r 1] "exists already" }

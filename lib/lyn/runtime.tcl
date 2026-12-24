@@ -281,7 +281,7 @@ namespace eval ::lyn::page {
     proc _inline {js} { return [regsub -all -nocase {</(script)} $js {<\\/\1}] }
 
     proc document {bodyHtml opts} {
-        set title [if {[dict exists $opts title] && [dict get $opts title] ne ""} {dict get $opts title} else {format %s "Lyn-Tcl App"}]
+        set title [if {[dict exists $opts title] && [dict get $opts title] ne ""} {dict get $opts title} else {format %s "Lyn App"}]
         set headTags [expr {[dict exists $opts headTags] ? [dict get $opts headTags] : [list]}]
         set componentJs [expr {[dict exists $opts componentJs] ? [dict get $opts componentJs] : ""}]
         set hasInteractive [expr {[dict exists $opts hasInteractive] ? [dict get $opts hasInteractive] : 0}]

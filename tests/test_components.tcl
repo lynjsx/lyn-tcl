@@ -451,7 +451,7 @@ proc P {} {
     test_case "lynt: what it generates compiles, and the editor server knows the project" {
         set dir [make_temp_dir cli]/app
         set lynt [list [info nameofexecutable] [file join [::lyn::root_dir] bin lynt]]
-        exec {*}$lynt new $dir
+        exec {*}$lynt new $dir --minimal
         foreach args {{make Panel} {make:crud Note --auth} {make:model Pet -m}} { exec {*}$lynt [lindex $args 0] [lindex $args 1] $dir {*}[lrange $args 2 end] }
         foreach c [::lyn::uikit::list_components] { exec {*}$lynt ui:add [dict get $c name] $dir }
         assert_contains [exec {*}$lynt check $dir] "0 errors"

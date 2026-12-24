@@ -1,0 +1,16 @@
+namespace eval app::pages {
+    proc Home {} {
+        set name [::lyn::env::get APP_NAME "Lyn"]
+        Page::title $name
+        set signedIn [::lyn::auth::check]
+        return (
+            <>
+                <h1>{$name}</h1>
+                <Counter />
+                {$signedIn
+                    ? <nav><a href="/dashboard">Dashboard</a></nav>
+                    : <nav><a href="/login">Sign in</a><a href="/register">Sign up</a></nav>}
+            </>
+        )
+    }
+}

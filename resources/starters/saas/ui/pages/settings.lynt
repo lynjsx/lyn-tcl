@@ -1,0 +1,68 @@
+# The signed-in person's own account: whose it is comes from the session, never from the browser.
+namespace eval app::pages {
+    # @Server
+    # @Auth
+    # @RateLimit(10, 300)
+    proc save_name {name:string} {
+        set clean [::lyn::validator::validate [dict create name [string trim $name]] {name required|max:100}]
+        ::lyn::db::execute {UPDATE users SET name = ? WHERE id = ?} [list [dict get $clean name] [::lyn::auth::id]]
+        return "Saved"
+    }
+
+    # @Server
+    # @Auth
+    # @RateLimit(10, 300)
+    proc save_password {old:string new:string} {
+        ::lyn::validator::validate [dict create new $new] {new required|min:8|max:200}
+        set row [lindex [::lyn::db::query {SELECT password FROM users WHERE id = ?} [list [::lyn::auth::id]]] 0]
+        if {![::lyn::auth::verify $old [dict get $row password]]} { ::lyn::throw_http 422 "The current password is wrong" }
+        ::lyn::db::execute {UPDATE users SET password = ? WHERE id = ?} [list [::lyn::auth::hash $new] [::lyn::auth::id]]
+        return "The password was changed"
+    }
+
+    # @Auth
+    proc Settings {} {
+        Page::title "Settings"
+        set name [state [dict get [::lyn::auth::user] name]]
+        set old [state ""]
+        set new [state ""]
+        set message [state ""]
+
+        fn rename {e} {
+            e.preventDefault();
+            try {
+                $message = save_name($name);
+            } catch (err) {
+                $message = err.message;
+            }
+        }
+
+        fn change {e} {
+            e.preventDefault();
+            try {
+                $message = save_password($old, $new);
+                $old = "";
+                $new = "";
+            } catch (err) {
+                $message = err.message;
+            }
+        }
+
+        return (
+            <>
+                <h1>Settings</h1>
+                <form onSubmit={rename}>
+                    <label>Name <input name="name" autocomplete="name" value={$name} onInput={e => $name = e.target.value} required /></label>
+                    <button>Save</button>
+                </form>
+                <form onSubmit={change}>
+                    <label>Current password <input type="password" name="old" autocomplete="current-password" value={$old} onInput={e => $old = e.target.value} required /></label>
+                    <label>New password, at least 8 characters <input type="password" name="new" autocomplete="new-password" minlength="8" value={$new} onInput={e => $new = e.target.value} required /></label>
+                    <button>Change the password</button>
+                </form>
+                <p role="status">{$message}</p>
+                <nav><a href="/dashboard">Dashboard</a></nav>
+            </>
+        )
+    }
+}

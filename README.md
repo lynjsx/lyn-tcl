@@ -111,16 +111,27 @@ namespace eval notes::components {
 ## Quickstart
 
 ```bash
+# Ubuntu / Debian (macOS has Tcl and its sqlite3 package already)
+sudo apt-get install -y git tcl libsqlite3-tcl curl openssl
+```
+
+```bash
 git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
-
-lynt new hello            # with --ext=ltcl, its files end in .ltcl instead of .lynt
-lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio, the Admin Console at /_lyn/admin
+lynt new hello
+cd hello
+lynt migrate
+lynt serve
 ```
+
+Open http://127.0.0.1:8080, and make your account at http://127.0.0.1:8080/register. http://127.0.0.1:8080/_lyn/studio is Studio,
+http://127.0.0.1:8080/_lyn/admin the Admin Console. `lynt new` also takes `--minimal`, `--api` and `--saas`, and `--ext=ltcl` for files
+that end in `.ltcl`: [Getting Started](docs/getting-started.md) goes on from here.
 
 To look at one of the example apps:
 
 ```bash
+cd ..
 lynt serve lyn-tcl/examples/kanban --port=8764
 ```
 

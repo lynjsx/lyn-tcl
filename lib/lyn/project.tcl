@@ -141,6 +141,12 @@ namespace eval ::lyn::project {
         ]
     }
 
+    # The app's name, the title of a page that has none: lyn.json's, APP_NAME, or the folder's
+    proc app_name {proj} {
+        foreach name [list [dict get $proj config name] [::lyn::env::get APP_NAME ""]] { if {[string trim $name] ne ""} { return $name } }
+        return [file tail [dict get $proj rootDir]]
+    }
+
     # A folder that lyn.json names, or a file in it, as a full path
     proc path_of {proj key args} { return [file normalize [file join [dict get $proj rootDir] [dict get $proj config $key] {*}$args]] }
 
@@ -481,6 +487,7 @@ namespace eval ::lyn::project {
         # Out with what the files gave before, in with what they give now
         set routes [dict get $proj routes]
         dict set routes navigationMode [dict get $proj config navigation]
+        dict set routes appName [app_name $proj]
         foreach k {pages endpoints} {
             set keep [list]
             foreach r [dict get $routes $k] { if {![dict exists $r compiled]} { lappend keep $r } }

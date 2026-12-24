@@ -281,17 +281,22 @@ namespace eval ::lyntest {
         set name [lindex [glob -tails -directory $dir/mail *.json] 0]
         set old [format %016lld [expr {([clock seconds] - 86401) * wide(1000000)}]]-00000000.json
         file copy $dir/mail/$name $dir/mail/$old
-        foreach {file text} {5-a.json {} 6-b.json {"half} 7-c.json {{"sentAt":"x"}} 8-d.json {[1]}} { put_file $dir/mail 999999999999999$file $text }
-        put_file $dir/mail now.tmp half
-        put_file $dir/mail then.tmp half
-        file mtime $dir/mail/then.tmp [expr {[clock seconds] - 120}]
+        foreach {file text} {5-0000000a.json {} 6-0000000b.json {"half} 7-0000000c.json {{"sentAt":"x"}} 8-0000000d.json {[1]}} { put_file $dir/mail 999999999999999$file $text }
+        set unfinished aaaaaaaaaaaaaaaa.tmp
+        put_file $dir/mail $unfinished half
+        put_file $dir/mail bbbbbbbbbbbbbbbb.tmp half
+        file mtime $dir/mail/bbbbbbbbbbbbbbbb.tmp [expr {[clock seconds] - 120}]
+        # An app's own files in that folder, however old, are left alone
+        set own {settings.json 2020.json export.tmp 0000000000000001-report.json}
+        foreach file $own { put_file $dir/mail $file "{}"; file mtime $dir/mail/$file 1 }
         set mails [_kept $dir]
         assert_eq "[llength $mails] [dict get [lindex $mails 0] id].json" "1 $name"
-        assert_true {![file exists $dir/mail/$old] && ![file exists $dir/mail/then.tmp] && [file exists $dir/mail/now.tmp]}
+        assert_true {![file exists $dir/mail/$old] && ![file exists $dir/mail/bbbbbbbbbbbbbbbb.tmp] && [file exists $dir/mail/$unfinished]}
+        foreach file $own { assert_true {[file exists $dir/mail/$file]} $file; file delete $dir/mail/$file }
         # A file that couldn't be written to its end: nothing stays of it, and what was there does
         put_file $dir/mail whole.txt whole
         assert_eq [catch {::lyn::activity::_write $dir mail/whole.txt [::lyn::json::jarr "\x7b"]} why] 1 $why
-        assert_eq "[glob -tails -directory $dir/mail *.tmp] [get_file $dir/mail/whole.txt]" "now.tmp whole"
+        assert_eq "[glob -tails -directory $dir/mail *.tmp] [get_file $dir/mail/whole.txt]" "$unfinished whole"
         file delete $dir/mail/whole.txt
         # A link in its place isn't followed out of the folder when it goes
         put_file [file dirname $dir] precious.txt kept
@@ -575,9 +580,9 @@ namespace eval app {
         # No file of a result stays, and one whose server died goes with the next run
         set runs $dir/.lyn-cache/studio/runs
         assert_eq [lsort -unique [_endings $runs]] .lock
-        foreach {name age} {died 61 waits 30} { put_file $runs $name.tmp ""; file mtime $runs/$name.tmp [expr {[clock seconds] - $age}] }
+        foreach {name age} {aaaaaaaaaaaaaaaa 61 0000000000000001-0000000a 61 0000000000000001-0000000a-77 61 bbbbbbbbbbbbbbbb 30} { put_file $runs $name.tmp ""; file mtime $runs/$name.tmp [expr {[clock seconds] - $age}] }
         assert_eq [dict get [_run_now $t 0:notes] status] ran
-        assert_eq [glob -nocomplain -tails -directory $runs *.tmp] waits.tmp
+        assert_eq [glob -nocomplain -tails -directory $runs *.tmp] bbbbbbbbbbbbbbbb.tmp
         _studio_end $dir
         ::lyn::activity::reset
         ::lyn::schedule::reset

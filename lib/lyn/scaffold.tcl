@@ -4,7 +4,7 @@ namespace eval ::lyn::scaffold {
     # What may be in the folder of a new app already: `git init` or a new repository on GitHub came first
     variable kept {.git .gitignore .gitattributes .github .DS_Store README.md LICENSE}
     variable folders {app app/models ui/pages ui/components public database/migrations}
-    variable ignored {.env .lyn-cache/ database/*.sqlite*}
+    variable ignored {.env .lyn-cache/ /dist/ /build/ database/*.sqlite*}
 
     # "my-shop" is "My Shop"
     proc app_name {dir} {
@@ -24,68 +24,51 @@ namespace eval ::lyn::scaffold {
         return "[regsub -all -line {^ +} $text {&&}]\n"
     }
 
-    proc _files {} {
-        return {
-            app/boot.tcl {
-                # Runs once at the start, before the first request: the place for models, gates, jobs, channels and middlewares.
-                namespace eval app {
-                    proc boot {appId rootDir} {
-                        # The models that `lynt make:model` writes
-                        foreach file [lsort [glob -nocomplain -directory [file join $rootDir app models] *.tcl]] {
-                            uplevel #0 [list source -encoding utf-8 $file]
-                        }
-                    }
-                }
-            }
-            public/app.css {
-                body { font-family: system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; color: #0f172a; background: #f8fafc }
-            }
-            ui/pages/layout.lynt {
-                namespace eval app::pages {
-                    proc Layout {children} {
-                        Page::head {<link rel="stylesheet" href="/app.css">}
-                        return (<main>{$children}</main>)
-                    }
-                }
-            }
-            ui/pages/index.lynt {
-                namespace eval app::pages {
-                    proc Home {} {
-                        set name [::lyn::env::get APP_NAME "Lyn"]
-                        Page::title $name
-                        return (
-                            <>
-                                <h1>{$name}</h1>
-                                <Counter />
-                            </>
-                        )
-                    }
-                }
-            }
-            ui/components/Counter.lynt {
-                namespace eval app::components {
-                    # @Server
-                    proc square {n:int} { return [expr {$n * $n}] }
+    # The files of a starter in resources/starters, as {path text ...}: the later folders' files take the place of the earlier ones'
+    variable presets {
+        default {base account} minimal {base} api {base api} saas {base account saas}
+    }
+    # What a starter leaves out of the folders before it
+    variable without {api {public/style.css ui/pages/layout.lynt ui/components/Counter.lynt}}
 
-                    proc Counter {} {
-                        set n [state 1]
-                        set answer [state ""]
-                        return (
-                            <p>
-                                {$n} <button onClick={() => $n = $n + 1}>Add one</button>
-                                <button onClick={() => $answer = square($n)}>Square it on the server</button>
-                                {$answer}
-                            </p>
-                        )
-                    }
-                }
-            }
+    proc _files {preset} {
+        variable presets; variable without
+        set home [file join [::lyn::root_dir] resources starters]
+        set files [dict create]
+        foreach part [dict get $presets $preset] {
+            foreach path [_below [file join $home $part]] { dict set files $path [::lyn::project::_read [file join $home $part $path]] }
         }
+        if {[dict exists $without $preset]} { foreach path [dict get $without $preset] { dict unset files $path } }
+        # Its migrations are 1_create_users.sql, 2_...: their names begin with the time from here on, in that order
+        set names [list]
+        foreach path [lsort [dict keys $files database/migrations/*]] {
+            set name "[::lyn::migrations::next_stamp $names]_[regsub {^\d+_} [file tail $path] {}]"
+            lappend names $name
+            dict set files database/migrations/$name [dict get $files $path]
+            dict unset files $path
+        }
+        if {[dict exists $files ui/pages/dashboard.lynt]} {
+            set links [expr {$preset eq "saas" ? {<nav><a href="/projects">Projects</a><a href="/settings">Settings</a></nav>} : ""}]
+            set text [dict get $files ui/pages/dashboard.lynt]
+            dict set files ui/pages/dashboard.lynt [if {$links eq ""} {regsub {\n *@\{links\}} $text ""} else {string map [list "@{links}" $links] $text}]
+        }
+        return $files
+    }
+
+    proc _below {dir {at ""}} {
+        set out [list]
+        foreach f [lsort [glob -nocomplain -tails -directory [file join $dir $at] *]] {
+            set path [file join $at $f]
+            if {[file isdirectory [file join $dir $path]]} { lappend out {*}[_below $dir $path] } else { lappend out $path }
+        }
+        return $out
     }
 
     # A new app in a folder that isn't there, or that is empty. Returns the files, as paths in it
-    proc create {dir {name ""} {extension lynt}} {
+    proc create {dir {name ""} {extension lynt} {preset default}} {
         ::lyn::sources::checked $extension
+        variable presets
+        if {![dict exists $presets $preset]} { ::lyn::throw_http 422 "There is no starter '$preset'. There are: [join [dict keys $presets] {, }]" }
         variable kept; variable folders; variable ignored
         if {[file exists $dir] && ![file isdirectory $dir]} { ::lyn::throw_http 409 "'$dir' is a file, not a folder." }
         foreach f [glob -nocomplain -tails -directory $dir * .*] {
@@ -94,10 +77,9 @@ namespace eval ::lyn::scaffold {
         set root [file normalize $dir]
         if {$name eq ""} { set name [app_name $root] }
         set files [list lyn.json [config_text $name $extension] .gitignore "[join $ignored \n]\n"]
-        # (without the margin that the texts have here)
-        foreach {path text} [_files] {
+        foreach {path text} [_files $preset] {
             if {[::lyn::sources::is $path]} { set path [file rootname $path].$extension }
-            lappend files $path "[string trim [string map [list "\n                " "\n"] $text]]\n"
+            lappend files $path $text
         }
         foreach folder $folders {
             if {![llength [lsearch -all -glob [dict keys $files] $folder/*]]} { lappend files $folder/.gitkeep "" }

@@ -225,9 +225,12 @@ catch {
         variable said_by_a_demo; variable taken_off
         write_file $copy/lib/lyn/demo_child.tcl "[read_file $copy/lib/lyn/demo_child.tcl]$said_by_a_demo"
         write_file $copy/lib/lyn/demo.tcl "$taken_off; [replace [read_file $copy/lib/lyn/demo.tcl] {[::lyn::util::text $out]} {[::lyn::util::text [::cover_take $out]]}]"
-        # The counters need no line of their own, so error messages keep the right line; a script's first line is a comment
+        # The counters need no line of their own, so error messages keep the right line. In bin/lynt they come after its first
+        # comment, which sh reads
         set lynt [read_file $copy/bin/lynt]
-        write_file $copy/bin/lynt "#!/usr/bin/env tclsh\n$lynt"
+        set at [string first "#!/bin/sh" $lynt]
+        set end [string first "\n\n" $lynt $at]
+        write_file $copy/bin/lynt [string range $lynt $at $end][string range $lynt 0 $at-1][string range $lynt $end+1 end]
         file attributes $copy/bin/lynt -permissions 0755
 
         set runner $copy/tests/run_all.tcl

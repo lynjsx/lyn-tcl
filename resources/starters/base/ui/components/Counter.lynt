@@ -1,0 +1,16 @@
+namespace eval app::components {
+    # @Server
+    proc square {n:int} { return [expr {$n * $n}] }
+
+    proc Counter {} {
+        set n [state 1]
+        set answer [state ""]
+        return (
+            <p>
+                {$n} <button onClick={() => $n = $n + 1}>Add one</button>
+                <button onClick={() => $answer = square($n)}>Square it on the server</button>
+                {$answer}
+            </p>
+        )
+    }
+}

@@ -1,0 +1,52 @@
+namespace eval app::pages {
+    # @Server
+    # @RateLimit(5, 60)
+    proc sign_up {name:string email:string password:string} {
+        set email [string tolower [string trim $email]]
+        set clean [::lyn::validator::validate [dict create name [string trim $name] email $email password $password] {
+            name     required|max:100
+            email    required|email|max:254
+            password required|min:8|max:200
+        }]
+        # The slow part comes first: an address that has an account is answered as late as a new one
+        set hash [::lyn::auth::hash $password]
+        if {[llength [::lyn::db::query {SELECT 1 AS n FROM users WHERE email = ?} [list $email]]]} {
+            ::lyn::throw_http 422 "This address can't be used. If it is yours, you may have an account already: sign in."
+        }
+        set id [::lyn::db::insert_get_id {INSERT INTO users (name, email, password) VALUES (?, ?, ?)} [list [dict get $clean name] $email $hash]]
+        ::lyn::auth::login [dict create id $id name [dict get $clean name] email $email role member]
+        return ok
+    }
+
+    proc Register {} {
+        Page::title "Sign up"
+        set name [state ""]
+        set email [state ""]
+        set password [state ""]
+        set error [state ""]
+
+        fn send {e} {
+            e.preventDefault();
+            try {
+                sign_up($name, $email, $password);
+                navigate("/dashboard", { reload: true });
+            } catch (err) {
+                $error = err.message;
+            }
+        }
+
+        return (
+            <>
+                <h1>Sign up</h1>
+                {$error !== "" ? <p class="error" role="alert">{$error}</p> : null}
+                <form onSubmit={send}>
+                    <label>Name <input name="name" autocomplete="name" value={$name} onInput={e => $name = e.target.value} required /></label>
+                    <label>Email <input type="email" name="email" autocomplete="username" value={$email} onInput={e => $email = e.target.value} required /></label>
+                    <label>Password, at least 8 characters <input type="password" name="password" autocomplete="new-password" minlength="8" value={$password} onInput={e => $password = e.target.value} required /></label>
+                    <button>Sign up</button>
+                </form>
+                <p>Have an account? <a href="/login">Sign in</a></p>
+            </>
+        )
+    }
+}
