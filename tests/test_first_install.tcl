@@ -7,11 +7,18 @@ namespace eval ::lyntest {
     variable command [file join [file normalize [::lyn::root_dir]] bin lynt]
 
     # A shell script in dir, as a person would type it: {code output}
+    # (tclsh is the program that runs these tests: the first one on the PATH may be another, without sqlite3)
     proc _shell {dir script {path ""}} {
         set before $::env(PATH)
-        if {$path ne ""} { set ::env(PATH) $path }
+        if {$path eq ""} { set path $before }
+        set own [file normalize [make_temp_dir tclsh]]
+        put_file $own tclsh "#!/bin/sh\nexec '[info nameofexecutable]' \"\$@\"\n"
+        file attributes $own/tclsh -permissions 0755
+        if {[string first $before $path] >= 0} { set path $own:$path }
+        set ::env(PATH) $path
         set rc [catch {exec /bin/sh -c "cd \"\$0\" && exec 2>&1 && $script" $dir} out]
         set ::env(PATH) $before
+        file delete -force $own
         return [list $rc $out]
     }
     # A command of lynt in this process, in a folder: {code output}
