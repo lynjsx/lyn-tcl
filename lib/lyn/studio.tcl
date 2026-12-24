@@ -833,7 +833,8 @@ namespace eval ::lyn::studio {
         foreach flag {virtual auth force} { set $flag [::lyn::body::flag $b $flag] }
         if {$model eq ""} { ::lyn::throw_http 400 "Model or table name is required" }
         set proj [_need_project $st]
-        set made [::lyn::uikit::crud $proj $model $fields $virtual $auth $force]
+        # (always for people who are signed in; `lynt make:crud --public` makes one for everybody)
+        set made [::lyn::uikit::crud $proj $model $fields $virtual 0 $force]
         _refresh $st
         set route ""
         foreach p [dict get [::lyn::app::routes [dict get $st appId]] pages] { if {[dict get $p componentName] eq [dict get $made component]} { set route [dict get $p pattern] } }

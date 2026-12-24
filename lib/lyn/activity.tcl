@@ -305,6 +305,7 @@ namespace eval ::lyn::activity {
     proc _short {text} { variable characters; return [::lyn::json::jstr [::lyn::mask::cut $text $characters]] }
 
     # A name that sorts by time: 16 digits of microseconds, and something that no other has
+    variable written {.json {^\d{16}-[0-9a-f]{8}\.json$} .run {^\d{16}-[0-9a-f]{8}-.*\.run$} .tmp {^(?:[0-9a-f]{16}|\d{16}-[0-9a-f]{8}(?:-\d+)?)\.tmp$}}
     proc _stamp {us} { return [format %016lld $us]-[::lyn::crypto::random_hex 4] }
 
     # Makes a folder that only this user can open; one that isn't his is an error
@@ -318,7 +319,12 @@ namespace eval ::lyn::activity {
     }
 
     # The names of a folder's files, oldest first
-    proc _names {dir folder ending} { return [lsort [glob -nocomplain -tails -directory [file join $dir $folder] *$ending]] }
+    # The files that were written here, by their names (_stamp, _write): others in the folder, which may be an app's own, aren't
+    # shown and never deleted
+    proc _names {dir folder ending} {
+        variable written
+        return [lsort [lsearch -all -inline -regexp [glob -nocomplain -tails -directory [file join $dir $folder] *$ending] [dict get $written $ending]]]
+    }
     proc _delete {dir name} { catch {file delete [file join $dir $name]} }
 
     # A file as JSON: "" when it isn't there or can't be read

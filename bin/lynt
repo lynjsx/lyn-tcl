@@ -1,9 +1,22 @@
-#!/usr/bin/env tclsh
+#!/bin/sh
+# For sh; Tcl reads this and the next lines as one comment. \
+for t in tclsh tclsh9.0 tclsh8.6; do command -v $t >/dev/null 2>&1 && exec $t "$0" "$@"; done; \
+echo "lynt: Lyn Tcl needs Tcl 8.5 or newer, and tclsh isn't there." >&2; \
+echo "  Ubuntu: sudo apt-get install -y git tcl libsqlite3-tcl curl openssl" >&2; \
+echo "  macOS:  /usr/bin/tclsh has both: put /usr/bin on your PATH" >&2; \
+exit 1
+
 # bin/lynt — The command line of Lyn-Tcl. What it does is in lib/lyn/cli.tcl
 
 # The real file, also when a link to it was started (/usr/local/bin/lynt)
 set _script [file normalize [info script]]
 for {set _i 0} {$_i < 20 && ![catch {file readlink $_script} _to]} {incr _i} { set _script [file normalize [file join [file dirname $_script] $_to]] }
+if {[catch {package require sqlite3}]} {
+    puts stderr "lynt: Lyn Tcl needs Tcl's sqlite3 package, and this Tcl ([info nameofexecutable]) hasn't got it."
+    puts stderr "  Ubuntu: sudo apt-get install -y git tcl libsqlite3-tcl curl openssl"
+    puts stderr "  macOS:  /usr/bin/tclsh has both: put /usr/bin on your PATH"
+    exit 1
+}
 source [file join [file dirname $_script] .. lib lyn lyn.tcl]
 
 if {[catch {::lyn::cli::main $argv} _result]} {

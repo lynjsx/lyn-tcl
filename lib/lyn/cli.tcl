@@ -2,15 +2,15 @@
 
 namespace eval ::lyn::cli {
     # Options with a value; the others are on or off
-    variable valued {host ext port format queue max-jobs fields name out version author description task result}
+    variable valued {host ext preset port format queue max-jobs fields name out version author description task result}
     # What each command takes: {command {most words} {options}}
     variable commands {
-        new {1 {name ext}} check {1 {format}} build {1 {format}} list {1 {json}} routes {1 {json}}
+        new {1 {name ext minimal api saas preset}} check {1 {format}} build {1 {format}} list {1 {json}} routes {1 {json}}
         serve {1 {host port admin no-hot}} dev {1 {host port admin no-hot}}
         migrate {1 {}} migrate:rollback {1 {}} migrate:status {1 {}}
         queue:work {1 {queue max-jobs}} queue:status {1 {}} queue:failed {1 {}} queue:retry {2 {}} schedule:list {1 {}} schedule:run {1 {task result}}
-        make {2 {force}} make:component {2 {force}} make:model {2 {migration fields force}} make:crud {2 {fields virtual auth force}} make:migration {2 {}}
-        ui:list {0 {}} ui:add {2 {force}} ui:export {2 {out name version author description}} ui:install {2 {force}} ui:verify {1 {}}
+        make {2 {force}} make:component {2 {force}} make:page {2 {force}} make:model {2 {migration fields force}} make:crud {99 {fields virtual auth public force}} make:migration {2 {}}
+        ui:list {0 {}} ui:add {2 {force all}} ui:export {2 {out name version author description}} ui:install {2 {force}} ui:verify {1 {}}
         split:plan {1 {}} service:keygen {1 {}} lsp {99 {stdio}}
     }
 
@@ -25,7 +25,9 @@ namespace eval ::lyn::cli {
             set a [lindex $given $i]
             if {$a eq "-m"} { set a --migration }
             if {![regexp {^--?([a-z][a-z-]*)(=?)(.*)$} $a -> name eq value]} { lappend words $a; continue }
-            if {$name ni $known} { error "lynt $command has no option '$a'. Run 'lynt help' for what there is." }
+            if {$name ni $known} {
+                error "lynt $command has no option '$a'[expr {[llength $known] ? "; it has --[join $known {, --}]" : ""}]. Run '[me] help' for what there is."
+            }
             if {$name in $valued} {
                 if {$eq eq ""} {
                     if {$i + 1 >= [llength $given]} { error "--$name needs a value: --$name=..." }
@@ -40,7 +42,39 @@ namespace eval ::lyn::cli {
         return [list $words $options]
     }
 
-    proc _dir {words {at 0}} { return [if {[llength $words] > $at} {lindex $words $at} else {format %s "."}] }
+    # The app's folder: the one that is named or this one, or the nearest above it with a lyn.json. An app may have none: then it is a
+    # folder with ui/ or app/boot.tcl
+    proc _dir {words {at 0}} {
+        set given [if {[llength $words] > $at} {lindex $words $at} else {format %s "."}]
+        set dir [file normalize $given]
+        if {![file isdirectory $dir]} { error "There is no folder $dir" }
+        for {set at $dir} {1} {set at [file dirname $at]} {
+            if {[file isfile [file join $at lyn.json]]} { return [if {$at eq $dir} {set given} else {set at}] }
+            if {$at eq [file dirname $at]} { break }
+        }
+        if {[file isdirectory [file join $dir ui]] || [file isfile [file join $dir app boot.tcl]]} { return $given }
+        error "There is no lyn.json in $dir or above: [me] new my-app makes an app"
+    }
+
+    # One word for a shell
+    proc shell_word {text} {
+        if {[regexp {^[A-Za-z0-9_./:@%+,=-]+$} $text]} { return $text }
+        return "'[string map {' '\\''} $text]'"
+    }
+
+    # This program as a person types it from any folder: its name when that is this program, else its path
+    proc me {} {
+        set own [file join [::lyn::root_dir] bin lynt]
+        foreach folder [split [expr {[info exists ::env(PATH)] ? $::env(PATH) : ""}] :] {
+            set named [file join $folder lynt]
+            if {[file pathtype $folder] ne "absolute" || ![file isfile $named]} { continue }
+            # (the first one is what the shell runs)
+            for {set i 0} {$i < 20 && ![catch {file readlink $named} to]} {incr i} { set named [file normalize [file join [file dirname $named] $to]] }
+            if {[file normalize $named] eq [file normalize $own]} { return lynt }
+            break
+        }
+        return [shell_word [file normalize $own]]
+    }
     proc _option {options name {default ""}} { return [if {[dict exists $options $name]} {dict get $options $name} else {set default}] }
     # The name that a generator needs
     proc _name {words usage} {
@@ -67,7 +101,8 @@ namespace eval ::lyn::cli {
 Usage: lynt <command> [arguments] [options]. The app is the folder you name, or this one.
 
 The app:
-  new <dir> [--name="My shop" --ext=ltcl]   A new app. --ext: its files end in .lynt (the default) or .ltcl
+  new <dir> [--minimal|--api|--saas]        A new app, with a sign-in. --minimal: without; --api: endpoints and a table;
+      [--name="My shop" --ext=ltcl]         --saas: with projects and settings. --ext: its files end in .lynt (the default) or .ltcl
   serve [dir] [--port=8080 --host=127.0.0.1 --admin --no-hot]
                                             Serve it (dev is the same). The port is "port" in lyn.json unless you give one;
                                             --admin turns the Admin Console on in production
@@ -81,16 +116,18 @@ Database and background work:
   schedule:list | schedule:run [dir]        (schedule:run: what is due now; call it once a minute)
 
 Making files:
-  make <Name> [dir]                         A component
+  make:page <Name> [dir]                    A page
+  make:component <Name> [dir]               A component (make is the same)
   make:model <Name> [dir] [--migration --fields=title:string,price:float]
-  make:crud <Model> [dir] [--fields=... --virtual --auth]
-                                            A page to list, search, add, change and delete the rows of a table
+  make:crud <Model> [name:string price:float ...] [dir] [--fields=... --virtual --public]
+                                            A page to list, search, add, change and delete the rows of a table, and its migration
+                                            when the table isn't there. For people who are signed in; --public: for everybody
   make:migration <name> [dir]
   (--force writes over a file that is there)
 
 UI kit:
   ui:list                                   The components of the kit
-  ui:add <Name> [dir]                       Copy one into the project
+  ui:add <Name> [dir]                       Copy one into the project; ui:add --all [dir]: all that aren't there yet
   ui:export <file> [dir] [--out=file --name --version --author --description]
                                             Pack a component to pass on, as a .lyn-ui.json bundle
   ui:install <file.lyn-ui.json> [dir]       Put such a bundle in the project
@@ -106,10 +143,19 @@ More:
 
     proc cmd_new {words options} {
         set dir [_name $words "new <dir>"]
-        set files [::lyn::scaffold::create $dir [_option $options name] [_option $options ext lynt]]
+        set presets [list]
+        foreach p {minimal api saas} { if {[dict exists $options $p]} { lappend presets $p } }
+        if {[dict exists $options preset]} { lappend presets [dict get $options preset] }
+        if {[llength $presets] > 1} { error "Take one starter: --minimal, --api or --saas" }
+        set preset [if {[llength $presets]} {lindex $presets 0} else {format %s default}]
+        set files [::lyn::scaffold::create $dir [_option $options name] [_option $options ext lynt] $preset]
         say "Created a Lyn app in [file normalize $dir]"
         foreach f $files { say "  $f" }
-        say "Start it with: lynt serve [expr {[string first " " $dir] >= 0 ? "\"$dir\"" : $dir}]"
+        say "\nNext:\n  cd [shell_word $dir]"
+        if {$preset ne "minimal"} { say "  [me] migrate" }
+        say "  [me] serve\n"
+        say "The app: http://127.0.0.1:8080[expr {$preset in {default saas} ? { (sign up at http://127.0.0.1:8080/register)} : {}}]"
+        say "Studio:  http://127.0.0.1:8080/_lyn/studio"
         return 0
     }
 
@@ -201,7 +247,9 @@ More:
                 say "Rolled back [llength $undone] migration(s)[expr {[llength $undone] ? ": [join $undone {, }]" : ""}]"
             }
             migrate:status {
-                foreach m [::lyn::migrations::status $dir] { say "  \[[dict get $m status]\] [dict get $m name] (batch [dict get $m batch])" }
+                set all [::lyn::migrations::status $dir]
+                if {![llength $all]} { say "There are no migrations" }
+                foreach m $all { say "  \[[dict get $m status]\] [dict get $m name] (batch [dict get $m batch])" }
             }
         }
         return 0
@@ -225,7 +273,9 @@ More:
             queue:work { set ::lyn::db::patience_ms 30000; say "Processed [::lyn::queue::work [_option $options queue default] $most] job(s)." }
             queue:status { say [::lyn::json::encode [::lyn::json::from_dict [::lyn::queue::stats] {pending delayed reserved failed}] 0 1] }
             queue:failed {
-                foreach f [::lyn::queue::failed 100] {
+                set failed [::lyn::queue::failed 100]
+                if {![llength $failed]} { say "No failed jobs" }
+                foreach f $failed {
                     say "  [dict get $f id]  [dict get $f name]  [dict get $f queue]  [lindex [split [dict get $f error_message] \n] 0]"
                 }
             }
@@ -234,12 +284,19 @@ More:
     }
 
     proc cmd_make {command words options} {
-        set usage [dict get {make "make <Name> [dir]" make:component "make <Name> [dir]" make:model "make:model <Name> [dir] [--migration]"
-            make:crud "make:crud <Model> [dir] [--fields=name:string,price:float --virtual --auth]" make:migration "make:migration <name> [dir]"} $command]
+        set usage [dict get {make "make <Name> [dir]" make:component "make:component <Name> [dir]" make:page "make:page <Name> [dir]" make:model "make:model <Name> [dir] [--migration]"
+            make:crud "make:crud <Model> [name:string price:float ...] [dir] [--virtual --public]" make:migration "make:migration <name> [dir]"} $command]
         set name [_name $words $usage]
+        set fields [_option $options fields]
+        # name:string after the model is a field, what has no colon is the app's folder
+        if {$command eq "make:crud"} {
+            foreach w [lrange $words 1 end] { if {[string first : $w] > 0} { append fields [expr {$fields eq "" ? "" : ","}] $w } }
+            set words [lsearch -all -inline -not -glob $words ?*:*]
+            if {[llength $words] > 2} { error "lynt make:crud doesn't know what to do with '[lindex $words 2]': a field is written name:string" }
+            if {[_option $options public 0] && [_option $options auth 0]} { error "--public lets everybody in and --auth doesn't: take one of them" }
+        }
         set proj [::lyn::project::new [_dir $words 1]]
         set force [_option $options force 0]
-        set fields [_option $options fields]
         switch -- $command {
             make:model {
                 _created $proj {*}[::lyn::uikit::make_model $proj $name $fields [_option $options migration 0] $force]
@@ -248,17 +305,49 @@ More:
             make:migration { _created $proj [::lyn::uikit::write_new [::lyn::uikit::migration_path $proj $name] "-- UP\n\n-- DOWN\n"] }
             make:crud {
                 _connect $proj
-                set made [::lyn::uikit::crud $proj $name $fields [_option $options virtual 0] [_option $options auth 0] $force]
+                set made [::lyn::uikit::crud $proj $name $fields [_option $options virtual 0] [_option $options public 0] $force]
                 _created $proj [dict get $made path]
-                if {[dict get $made migration] ne ""} {
-                    _created $proj [dict get $made migration]
-                    say "Make the table with: lynt migrate"
-                }
+                if {[dict get $made migration] ne ""} { _created $proj [dict get $made migration] }
+                set at http://127.0.0.1:[dict get $proj config port]
+                say "\nNext:"
+                if {[dict get $made migration] ne ""} { say "  [me] migrate" }
+                say "  [me] serve\nThen open $at[dict get $made route]"
+                _who_may_open $proj $made $at
+            }
+            make:page {
+                set made [::lyn::uikit::make_page $proj $name $force]
+                _created $proj [dict get $made path]
                 say "The page is [dict get $made route]"
             }
             default { _created $proj [::lyn::uikit::make_component $proj $name $force] }
         }
         return 0
+    }
+
+    # Who may open a page of make:crud, and the way in
+    proc _who_may_open {proj made at} {
+        set access [dict get $made access]
+        if {$access eq "public"} { say "Everybody may open the page and change its rows, also signed out (--public)."; return }
+        if {$access eq "admin"} {
+            say "Only accounts that the gate admin lets in may open the page and call its functions."
+        } else {
+            say "Everybody who is signed in may open the page and change its rows. For administrators only, write # @Auth(\"admin\") instead of # @Auth."
+        }
+        set there [list]
+        foreach page {login register} {
+            foreach ext $::lyn::sources::extensions { if {[file isfile [::lyn::project::path_of $proj pages $page.$ext]]} { lappend there $page; break } }
+        }
+        if {"login" ni $there} {
+            say "There is no ui/pages/login here. Without a sign-in at /login nobody can open the page: make one (`[me] new` without\
+                --minimal starts with one), or make the page again with --public --force, open to everybody."
+            return
+        }
+        set in [expr {"register" in $there ? "sign up at $at/register" : "sign in at $at/login"}]
+        if {$access eq "admin"} {
+            append in ", then give your account the role admin in Studio ($at/_lyn/studio, Database, SQL Runner, with \"Allow write queries\" ticked):\n" \
+                "  UPDATE [::lyn::db::quote_ident [dict get $made table]] SET role = 'admin' WHERE email = 'you@example.com'"
+        }
+        say "The way in: $in"
     }
 
     proc cmd_ui {command words options} {
@@ -273,6 +362,18 @@ More:
             return [expr {[llength $changed] > 0}]
         }
         set usage [dict get {ui:add "ui:add <Name> [dir]" ui:export "ui:export <file> [dir] [--out=file]" ui:install "ui:install <file.lyn-ui.json> [dir]"} $command]
+        if {$command eq "ui:add" && [_option $options all 0]} {
+            set proj [::lyn::project::new [_dir $words]]
+            set added 0
+            foreach c [::lyn::uikit::list_components] {
+                set name [dict get $c name]
+                if {![_option $options force 0] && [file exists [::lyn::sources::target $proj components $name]]} { continue }
+                _created $proj [::lyn::uikit::add $proj $name [_option $options force 0]]
+                incr added
+            }
+            if {!$added} { say "Every component is there already (--force writes them again)" }
+            return 0
+        }
         set what [_name $words $usage]
         set proj [::lyn::project::new [_dir $words 1]]
         set force [_option $options force 0]
@@ -320,6 +421,7 @@ More:
             return 0
         }
         load_app $dir 1
+        if {![llength [::lyn::schedule::list_tasks]]} { say "No scheduled tasks"; return 0 }
         if {$command eq "schedule:run"} {
             foreach r [::lyn::schedule::run_due] {
                 say "  [dict get $r name]: [dict get $r status][expr {[dict get $r status] eq "failed" ? " ([dict get $r error])" : ""}]"
@@ -345,7 +447,8 @@ More:
         if {$command eq "test"} {
             return [catch {exec [info nameofexecutable] [file join [::lyn::root_dir] tests run_all.tcl] {*}$rest >@stdout 2>@stderr}]
         }
-        if {![dict exists $commands $command]} { error "Unknown command '$command'. Run 'lynt help' for what there is." }
+        if {![dict exists $commands $command]} { error "Unknown command '$command'. Run '[me] help' for what there is." }
+        if {$command ne "lsp" && ("--help" in $rest || "-h" in $rest)} { say [help]; return 0 }
         foreach {words options} [parse $command $rest] break
         switch -glob -- $command {
             new { return [cmd_new $words $options] }

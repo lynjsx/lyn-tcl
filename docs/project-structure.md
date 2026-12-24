@@ -131,10 +131,17 @@ Projects made before this layout keep working unchanged:
 
 ## What `lynt new` writes
 
-`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.tcl`, `public/app.css`, `ui/pages/`
-(index, layout), `ui/components/` (Counter), `app/models/` and `database/migrations/` (empty folders get a `.gitkeep`). lyn-tcl has
-this one preset; `lynt make:crud` adds pages with a table, and the [guide on signing in](auth-and-middleware.md#signing-in) has the
-page and the migration for accounts.
+Every preset writes `lyn.json` with every key above, `.env` with a random `APP_KEY` (readable by you only), `.gitignore`, `app/boot.tcl`,
+and the folders above (empty ones get a `.gitkeep`).
+
+| Preset | `ui/` | Other |
+| --- | --- | --- |
+| (default) | layout, home, `/login`, `/register`, `/dashboard`, `<Counter>` | a `users` table, the `admin` gate |
+| `--minimal` | layout, home, `<Counter>` | no table |
+| `--api` | `ui/api/health.lynt`, `ui/api/items.lynt`, a home page | an `items` table |
+| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables: everybody sees and changes their own projects only |
+
+`lynt migrate` makes the tables. No account is made in advance.
 
 The app's name comes from its folder: `lynt new my-shop` names it "My Shop" in `lyn.json` and `.env`. `--name="Tea & Co"` gives
 another. A folder that has files in it already is refused, and nothing in it changes.

@@ -1,0 +1,36 @@
+# Everyone may read items. For adding and removing them, put # @Auth or # @Permission above the two procs once the app has accounts
+# (docs/auth-and-middleware.md in Lyn Tcl).
+namespace eval app::api {
+    # @Route("GET", "/api/items")
+    proc list_items {{page:int 1}} {
+        set rows [::lyn::db::query {SELECT id, title, status, created_at FROM items ORDER BY id DESC LIMIT 50 OFFSET ?} [list [expr {(max(1, $page) - 1) * 50}]]]
+        return [::lyn::json::from_rows $rows {id}]
+    }
+
+    # @Route("GET", "/api/items/{id}")
+    proc show_item {id:int} { return [_item $id] }
+
+    # @Route("POST", "/api/items")
+    # @RateLimit(60, 60)
+    proc add_item {title:string {status:string open}} {
+        set clean [::lyn::validator::validate [dict create title [string trim $title] status $status] {
+            title  required|min:2|max:120
+            status required|in:open,done
+        }]
+        set id [::lyn::db::insert_get_id {INSERT INTO items (title, status) VALUES (?, ?)} [list [dict get $clean title] [dict get $clean status]]]
+        return [::lyn::http::response_json [_item $id] 201]
+    }
+
+    # @Route("DELETE", "/api/items/{id}")
+    # @RateLimit(60, 60)
+    proc remove_item {id:int} {
+        if {![::lyn::db::execute {DELETE FROM items WHERE id = ?} [list $id]]} { ::lyn::throw_http 404 "There is no item $id" }
+        return [obj ok [jbool 1]]
+    }
+
+    proc _item {id} {
+        set rows [::lyn::db::query {SELECT id, title, status, created_at FROM items WHERE id = ?} [list $id]]
+        if {![llength $rows]} { ::lyn::throw_http 404 "There is no item $id" }
+        return [::lyn::json::from_dict [lindex $rows 0] {id}]
+    }
+}

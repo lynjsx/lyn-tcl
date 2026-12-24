@@ -1,0 +1,6 @@
+namespace eval app::pages {
+    proc Layout {children} {
+        Page::head {<link rel="stylesheet" href="/style.css">}
+        return (<main>{$children}</main>)
+    }
+}

@@ -1,0 +1,64 @@
+# Everybody sees and changes their own projects only: each query asks for the signed-in person's id. A browser can call the
+# server functions without the page, so each has the guard itself.
+namespace eval app::pages {
+    proc my_projects {} {
+        return [::lyn::json::from_rows [::lyn::db::query {SELECT id, name, plan FROM projects WHERE user_id = ? ORDER BY id DESC} [list [::lyn::auth::id]]] {id}]
+    }
+
+    # @Server
+    # @Auth
+    # @RateLimit(60, 60)
+    proc add_project {name:string plan:string} {
+        set clean [::lyn::validator::validate [dict create name [string trim $name] plan $plan] {
+            name required|max:120
+            plan required|in:free,pro
+        }]
+        ::lyn::db::execute {INSERT INTO projects (user_id, name, plan) VALUES (?, ?, ?)} [list [::lyn::auth::id] [dict get $clean name] [dict get $clean plan]]
+        return [my_projects]
+    }
+
+    # @Server
+    # @Auth
+    # @RateLimit(60, 60)
+    proc remove_project {id:int} {
+        ::lyn::db::execute {DELETE FROM projects WHERE id = ? AND user_id = ?} [list $id [::lyn::auth::id]]
+        return [my_projects]
+    }
+
+    # @Auth
+    proc Projects {} {
+        Page::title "Projects"
+        set items [state [my_projects]]
+        set name [state ""]
+        set plan [state "free"]
+        set error [state ""]
+
+        fn create {e} {
+            e.preventDefault();
+            try {
+                $items = add_project($name, $plan);
+                $name = "";
+                $error = "";
+            } catch (err) {
+                $error = err.message;
+            }
+        }
+
+        return (
+            <>
+                <h1>Projects</h1>
+                {$error !== "" ? <p class="error" role="alert">{$error}</p> : null}
+                <form onSubmit={create}>
+                    <label>Name <input name="name" value={$name} onInput={e => $name = e.target.value} required /></label>
+                    <label>Plan <select name="plan" value={$plan} onChange={e => $plan = e.target.value}>
+                        <option value="free">Free</option>
+                        <option value="pro">Pro</option>
+                    </select></label>
+                    <button>Add</button>
+                </form>
+                <ul>{$items.map(p => <li key={p.id}><b>{p.name}</b> {p.plan} <button type="button" onClick={() => $items = remove_project(p.id)}>Remove</button></li>)}</ul>
+                <nav><a href="/dashboard">Dashboard</a></nav>
+            </>
+        )
+    }
+}

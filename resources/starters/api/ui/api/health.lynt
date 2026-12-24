@@ -1,0 +1,4 @@
+namespace eval app::api {
+    # @Route("GET", "/api/health")
+    proc health {} { return [obj ok [jbool 1]] }
+}

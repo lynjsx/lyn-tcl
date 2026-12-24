@@ -67,6 +67,7 @@ namespace eval ::lyn::routing {
             notFound "" \
             rootLayout "" \
             navigationMode "spa" \
+            appName "" \
         ]
     }
 
@@ -460,6 +461,7 @@ namespace eval ::lyn::routing {
             }
         }
         set finalTitle [if {$pageTitle ne ""} {set pageTitle} else {::lyn::page::get_title}]
+        if {$finalTitle eq ""} { set finalTitle [dict get $tbl appName] }
         set doc [::lyn::page::document $bodyHtml [dict create \
             title $finalTitle \
             headTags [::lyn::page::get_head_tags] \
