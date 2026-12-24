@@ -267,6 +267,15 @@ namespace eval ::lyn::ratelimit {
         return [dict size $buckets]
     }
 
+    proc forget {key} { variable buckets; dict unset buckets $key }
+    # Whether something was counted within its time, without counting
+    proc is_known {key} {
+        variable buckets
+        if {![dict exists $buckets $key]} { return 0 }
+        foreach {window hits} [dict get $buckets $key] {}
+        return [expr {[lindex $hits end] + $window > [clock seconds]}]
+    }
+
     # H-12: Sliding window rate limiter
     proc hit {key maxAttempts windowSeconds} {
         variable buckets
@@ -305,7 +314,8 @@ namespace eval ::lyn::auth {
     variable accounts_loader ""
     variable session_user_resolver ""
     variable propagated_user ""
-    variable revocations [dict create]
+    variable revocations [dict create]     ;# what was revoked, where there is no file for it
+    variable revocation_file ""
     variable active_jti ""
     variable active_exp 0
     variable dummy_hash ""
@@ -337,6 +347,7 @@ namespace eval ::lyn::auth {
         variable session_user_resolver ""
         variable propagated_user ""
         variable revocations [dict create]
+        variable revocation_file ""
         variable active_jti ""
         variable active_exp 0
     }
@@ -344,6 +355,7 @@ namespace eval ::lyn::auth {
     proc configure {args} {
         variable table_name; variable password_col; variable identifier_col; variable login_redirect
         variable secret; variable user_loader; variable accounts_loader; variable session_user_resolver
+        variable revocation_file
         foreach {k v} $args {
             switch -- $k {
                 -table { set table_name $v }
@@ -354,6 +366,7 @@ namespace eval ::lyn::auth {
                 -userLoader { set user_loader $v }
                 -accountsLoader { set accounts_loader $v }
                 -sessionUserResolver { set session_user_resolver $v }
+                -revocationFile { set revocation_file $v }
                 default { return -code error "Unknown auth option '$k'" }
             }
         }
@@ -385,13 +398,19 @@ namespace eval ::lyn::auth {
 
     # The account for these credentials, or "", without signing it in.
     proc check_credentials {identifier password} {
-        variable table_name; variable identifier_col; variable password_col; variable dummy_hash
-        if {$dummy_hash eq ""} { set dummy_hash [hash "lyn-dummy-timing-guard"] }
+        variable table_name; variable identifier_col
         set row ""
-        if {[::lyn::db::is_connected] && $table_name in [::lyn::db::tables]} {
+        if {[::lyn::db::is_connected] && [::lyn::db::has_table $table_name]} {
             set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_ident $table_name] WHERE LOWER([::lyn::db::quote_ident $identifier_col]) = LOWER(?) LIMIT 1" [list $identifier]]
             if {[llength $rows] > 0} { set row [lindex $rows 0] }
         }
+        return [check_row $row $password]
+    }
+
+    # The account of a row of the users table, when the password is its own. For no row ("") it takes the same time
+    proc check_row {row password} {
+        variable table_name; variable password_col; variable dummy_hash
+        if {$dummy_hash eq ""} { set dummy_hash [hash "lyn-dummy-timing-guard"] }
         if {$row eq ""} {
             verify $password $dummy_hash
             return ""
@@ -411,17 +430,19 @@ namespace eval ::lyn::auth {
         set clean [strip_password $userDict]
         ::lyn::session::regenerate $req
         ::lyn::session::forget $impersonate_key
-        ::lyn::session::forget _lyn_admin_quick
+        # (an account that signs in itself doesn't keep what the console gave without a password)
+        if {[lindex [::lyn::session::get _lyn_admin ""] 0] eq "quick"} { ::lyn::session::forget _lyn_admin }
         ::lyn::session::put $session_user_key $clean
     }
 
     proc logout {{req ""}} {
         variable active_jti; variable active_exp; variable propagated_user
-        if {$active_jti ne ""} {
-            revoke_token $active_jti [expr {$active_exp > 0 ? $active_exp + 30 : [clock seconds] + 3600}]
-        }
+        set jti $active_jti
+        set until [expr {$active_exp > 0 ? $active_exp + 30 : [clock seconds] + 3600}]
         set active_jti ""; set active_exp 0; set propagated_user ""
         ::lyn::session::invalidate $req
+        # (last: a token that can't be revoked is an error, and the session has ended all the same)
+        if {$jti ne ""} { revoke_token $jti $until }
     }
 
     proc set_propagated_user {u} {
@@ -436,7 +457,7 @@ namespace eval ::lyn::auth {
         set tok [dict get $req bearerToken]
         if {$tok eq ""} { return }
         if {![catch {verify_token $tok "access" 1} claims]} {
-            set active_jti [expr {[dict exists $claims jti] ? [dict get $claims jti] : ""}]
+            set active_jti [if {[dict exists $claims jti]} {dict get $claims jti}]
             set active_exp [expr {[dict exists $claims exp] ? [dict get $claims exp] : 0}]
             if {[dict exists $claims user]} {
                 set propagated_user [strip_password [dict get $claims user]]
@@ -465,7 +486,7 @@ namespace eval ::lyn::auth {
     proc session_id {} {
         variable session_user_key
         set u [::lyn::session::get $session_user_key ""]
-        return [expr {$u ne "" && [dict exists $u id] ? [dict get $u id] : ""}]
+        return [if {$u ne "" && [dict exists $u id]} {dict get $u id}]
     }
 
     proc check {} { return [expr {[user] ne ""}] }
@@ -506,24 +527,50 @@ namespace eval ::lyn::auth {
     }
 
     # Studio Dev Impersonation (disabled in production)
-    proc impersonate {idOrEmail} {
-        variable user_loader; variable table_name; variable session_user_key; variable impersonate_key
+    # The account with an id, or with an email address; "" when there is none. An id is compared as text: "7x" isn't 7
+    proc find_account {id {email ""}} {
+        variable user_loader; variable accounts_loader; variable table_name; variable identifier_col
+        if {$user_loader ne ""} { return [strip_password [uplevel #0 [list {*}$user_loader [if {$id ne ""} {set id} else {set email}]]]] }
+        if {$accounts_loader eq "" && [::lyn::db::is_connected] && [::lyn::db::has_table $table_name]} {
+            set have [list]
+            foreach c [::lyn::db::columns $table_name] { lappend have [dict get $c name] }
+            foreach {col value} [list id $id email $email $identifier_col $email] {
+                if {$value eq "" || $col ni $have} { continue }
+                set c [::lyn::db::quote_any $col]
+                set rows [::lyn::db::query "SELECT * FROM [::lyn::db::quote_any $table_name] WHERE [expr {$col eq "id" ? "CAST($c AS TEXT) = ?" : "LOWER($c) = LOWER(?)"}] LIMIT 1" [list $value]]
+                if {[llength $rows]} { return [strip_password [lindex $rows 0]] }
+            }
+            return ""
+        }
+        foreach u [impersonatable_accounts 1000] {
+            foreach {key value} [list id $id email $email] {
+                if {$value ne "" && [dict exists $u $key] && [string equal -nocase [dict get $u $key] $value]} { return $u }
+            }
+        }
+        return ""
+    }
+
+    # Signs in as another account, for development. Nothing about the session changes when there is none like it ("" then), or
+    # when the app decides itself who is signed in (LYN_HTTP 409)
+    proc impersonate {id {email ""}} {
+        variable session_user_key; variable impersonate_key; variable session_user_resolver
         if {[::lyn::env::is_production]} { return "" }
-        set target ""
-        if {$user_loader ne ""} {
-            set target [uplevel #0 [list {*}$user_loader $idOrEmail]]
-        } elseif {[::lyn::db::is_connected]} {
-            set qt [::lyn::db::quote_ident $table_name]
-            set rows [::lyn::db::query "SELECT * FROM $qt WHERE id = ? OR LOWER(email) = LOWER(?) LIMIT 1" [list $idOrEmail $idOrEmail]]
-            if {[llength $rows] > 0} { set target [lindex $rows 0] }
-        }
+        # An address where an id belongs: ::lyn::auth::impersonate maya@example.com
+        if {$email eq "" && [string first @ $id] > 0} { set email $id; set id "" }
+        set target [find_account $id $email]
         if {$target eq ""} { return "" }
-        set clean [strip_password $target]
-        if {[user] ne "" && [::lyn::session::get $impersonate_key ""] eq ""} {
-            ::lyn::session::put $impersonate_key [user]
+        set before [user]
+        set kept [::lyn::session::get $session_user_key ""]
+        ::lyn::session::put $session_user_key $target
+        if {$session_user_resolver ne "" || [set ::lyn::auth::propagated_user] ne ""} {
+            set now [user]
+            if {$now eq "" || ![dict exists $now id] || ![dict exists $target id] || [dict get $now id] ne [dict get $target id]} {
+                if {$kept eq ""} { ::lyn::session::forget $session_user_key } else { ::lyn::session::put $session_user_key $kept }
+                ::lyn::throw_http 409 "The app decides itself who is signed in (-sessionUserResolver, or a token), so Studio can't switch the account. A resolver that starts from ::lyn::session::get $session_user_key can be switched."
+            }
         }
-        ::lyn::session::put $session_user_key $clean
-        return $clean
+        if {$before ne "" && [::lyn::session::get $impersonate_key ""] eq ""} { ::lyn::session::put $impersonate_key [if {$kept ne ""} {set kept} else {set before}] }
+        return $target
     }
 
     proc stop_impersonating {} {
@@ -542,6 +589,13 @@ namespace eval ::lyn::auth {
         return [expr {[::lyn::session::get $impersonate_key ""] ne ""}]
     }
 
+    # The id of who impersonates, "" for nobody
+    proc impersonator_id {} {
+        variable impersonate_key
+        set who [::lyn::session::get $impersonate_key ""]
+        return [if {$who ne "" && [dict exists $who id]} {dict get $who id}]
+    }
+
     proc impersonatable_accounts {{limit 50}} {
         variable accounts_loader; variable table_name
         if {$accounts_loader ne ""} {
@@ -557,11 +611,34 @@ namespace eval ::lyn::auth {
         return $out
     }
 
+    # The accounts with one of these roles (in small letters; an account may have it in any case), however many others there are
+    proc accounts_with_role {roles {limit 50}} {
+        variable accounts_loader; variable table_name
+        if {$accounts_loader ne ""} {
+            set all [impersonatable_accounts 1000000]
+        } else {
+            if {![::lyn::db::is_connected] || $table_name ni [::lyn::db::tables]} { return [list] }
+            set names [list]
+            foreach c [::lyn::db::columns $table_name] { lappend names [dict get $c name] }
+            if {"role" ni $names} { return [list] }
+            set marks [join [lrepeat [llength $roles] ?] ", "]
+            set all [list]
+            foreach r [::lyn::db::query "SELECT * FROM [::lyn::db::quote_any $table_name] WHERE LOWER(TRIM(role)) IN ($marks) LIMIT ?" [list {*}$roles $limit]] {
+                lappend all [strip_password $r]
+            }
+        }
+        set out [list]
+        foreach a $all {
+            if {[llength $out] < $limit && [dict exists $a role] && [string tolower [::lyn::util::trim [dict get $a role]]] in $roles} { lappend out $a }
+        }
+        return $out
+    }
+
     # --- HS256 Signed JWT Tokens + Revocation (H-03, H-16, H-17) ---
 
     proc _resolve_secret {{override ""}} {
         variable secret
-        set s [expr {$override ne "" ? $override : ($secret ne "" ? $secret : [::lyn::env::get APP_KEY ""])}]
+        set s [if {$override ne ""} {set override} elseif {$secret ne ""} {set secret} else {::lyn::env::get APP_KEY ""}]
         return [::lyn::env::check_secret $s "Auth signing secret"]
     }
 
@@ -586,7 +663,6 @@ namespace eval ::lyn::auth {
     }
 
     proc verify_token {token {expectedType "access"} {checkRevoked 1} {secretOverride ""}} {
-        variable revocations
         set sec [_resolve_secret $secretOverride]
         set parts [split $token "."]
         if {[llength $parts] != 3} { ::lyn::throw_http 401 "Malformed token" }
@@ -595,11 +671,11 @@ namespace eval ::lyn::auth {
         if {![::lyn::crypto::constant_time_eq $sig $expectedSig]} {
             ::lyn::throw_http 401 "Invalid token signature"
         }
-        set hdr [::lyn::json::parse_plain [encoding convertfrom utf-8 [::lyn::crypto::b64url_decode $h64]]]
+        set hdr [::lyn::json::parse_plain [::lyn::util::text [::lyn::crypto::b64url_decode $h64]]]
         if {![dict exists $hdr alg] || [dict get $hdr alg] ne "HS256"} {
             ::lyn::throw_http 401 "Unsupported JWT algorithm (H-16)"
         }
-        set claims [::lyn::json::parse_plain [encoding convertfrom utf-8 [::lyn::crypto::b64url_decode $b64]]]
+        set claims [::lyn::json::parse_plain [::lyn::util::text [::lyn::crypto::b64url_decode $b64]]]
         set now [clock seconds]
         if {![dict exists $claims exp] || ([dict get $claims exp] + 30) < $now} {
             ::lyn::throw_http 401 "Token expired"
@@ -608,13 +684,15 @@ namespace eval ::lyn::auth {
             ::lyn::throw_http 401 "Invalid token type"
         }
         if {$checkRevoked} {
-            set jti [expr {[dict exists $claims jti] ? [dict get $claims jti] : ""}]
-            if {$jti ne "" && [dict exists $revocations "jti:$jti"] && [dict get $revocations "jti:$jti"] >= $now} {
+            set jti [if {[dict exists $claims jti]} {dict get $claims jti}]
+            set until [if {$jti ne ""} {_revoked "jti:$jti"}]
+            if {$until ne "" && $until >= $now} {
                 ::lyn::throw_http 401 "Token has been revoked (H-17)"
             }
-            set sub [expr {[dict exists $claims sub] ? [dict get $claims sub] : ""}]
+            set sub [if {[dict exists $claims sub]} {dict get $claims sub}]
             set iat [expr {[dict exists $claims iat] ? [dict get $claims iat] : 0}]
-            if {$sub ne "" && [dict exists $revocations "user:$sub"] && $iat <= [dict get $revocations "user:$sub"]} {
+            set until [if {$sub ne ""} {_revoked "user:$sub"}]
+            if {$until ne "" && $iat <= $until} {
                 ::lyn::throw_http 401 "User tokens have been revoked (H-17)"
             }
         }
@@ -622,19 +700,91 @@ namespace eval ::lyn::auth {
     }
 
     proc revoke_token {jti {until ""}} {
-        variable revocations
-        set now [clock seconds]
-        if {$until eq ""} { set until [expr {$now + 86400}] }
-        # An entry is only needed until its token expires
-        dict for {k t} $revocations {
-            if {[string match "jti:*" $k] && $t < $now} { dict unset revocations $k }
-        }
-        dict set revocations "jti:$jti" $until
+        if {$until eq ""} { set until [expr {[clock seconds] + 86400}] }
+        _revoke "jti:$jti" $until
     }
 
-    proc revoke_user_tokens {userId} {
+    proc revoke_user_tokens {userId} { _revoke "user:$userId" [clock seconds] }
+
+    # The file with what was revoked: -revocationFile, or one beside the default database's. Other processes of the app and
+    # its next start read it too. It isn't in the database itself, where a transaction that the app rolls back would take a
+    # sign-out back with it. "" for an app without either, whose tokens are revoked in this process only.
+    proc _revocation_file {} {
+        variable revocation_file
+        if {$revocation_file ne ""} { return $revocation_file }
+        set dsn [::lyn::db::dsn]
+        if {$dsn eq ""} { return "" }
+        set path [::lyn::db::path_of $dsn]
+        return [if {$path ne ":memory:"} {set beside "$path-revoked"}]
+    }
+
+    # The SQLite command for the file, which whoever asks for it closes again
+    proc _open_revocations {path} {
+        # (one that is empty was cut off: a new one is there with its table or not at all)
+        if {[file size $path] == 0} { error "it is empty" }
+        sqlite3 ::lyn::auth::_revocation_list [::lyn::db::_native_path $path] -create false
+        _revocation_list timeout 5000
+        return ::lyn::auth::_revocation_list
+    }
+
+    # Until when what $name says is revoked, or for a user's tokens when they were; "" when nothing was. Where the file is
+    # there and can't be read, every token is refused: one of those in it could be good again otherwise.
+    proc _revoked {name} {
         variable revocations
-        dict set revocations "user:$userId" [clock seconds]
+        set path [_revocation_file]
+        if {$path eq ""} { return [if {[dict exists $revocations $name]} {dict get $revocations $name}] }
+        # (only a clear "no such file" says that there is none)
+        if {[catch {file lstat $path there} why opts] && [lrange [dict get $opts -errorcode] 0 1] eq {POSIX ENOENT}} { return "" }
+        set bad [catch {[_open_revocations $path] onecolumn {SELECT until FROM revoked WHERE name = $name}} until]
+        catch {_revocation_list close}
+        if {$bad} {
+            catch {puts stderr "[::lyn::util::datetime_iso] Tokens are refused, because $path says which were revoked and can't be read: $until"}
+            ::lyn::throw_http 401 "Token can't be checked (H-17)"
+        }
+        return $until
+    }
+
+    # An error when it couldn't be written down. A list that can't be read stays as it is.
+    proc _revoke {name until} {
+        variable revocations
+        set now [clock seconds]
+        set path [_revocation_file]
+        if {$path eq ""} {
+            # An entry is only needed until its token expires
+            dict for {k t} $revocations {
+                if {[string match "jti:*" $k] && $t < $now} { dict unset revocations $k }
+            }
+            dict set revocations $name $until
+            return
+        }
+        set bad [catch {
+            if {[catch {file lstat $path there}]} { _make_revocations $path }
+            set list [_open_revocations $path]
+            $list eval {BEGIN IMMEDIATE}
+            $list eval {DELETE FROM revoked WHERE name LIKE 'jti:%' AND until < $now}
+            $list eval {INSERT OR REPLACE INTO revoked (name, until) VALUES ($name, $until)}
+            $list eval {COMMIT}
+        } why]
+        catch {_revocation_list close}
+        if {$bad} { error "The token wasn't revoked, because $path can't be written: $why" }
+        return
+    }
+
+    # An empty list, unless another process made one meanwhile
+    proc _make_revocations {path} {
+        file mkdir [file dirname $path]
+        set new "$path.[::lyn::crypto::random_hex 8]"
+        close [open $new {WRONLY CREAT EXCL} 0600]
+        catch {
+            sqlite3 ::lyn::auth::_revocation_list [::lyn::db::_native_path $new]
+            _revocation_list eval {CREATE TABLE revoked (name TEXT PRIMARY KEY, until INTEGER NOT NULL)}
+            _revocation_list close
+            # (a link is refused when the name is taken; a file system without links gets the file itself)
+            if {[catch {file link -hard $path $new}] && ![file exists $path]} { file rename $new $path }
+        } why opts
+        catch {_revocation_list close}
+        file delete $new
+        return -options $opts $why
     }
 }
 
@@ -728,7 +878,7 @@ namespace eval ::lyn::oauth {
     proc callback {name req} {
         set p [_provider $name]
         set q [dict get $req query]
-        set verifier [verify_state $name [expr {[dict exists $q state] ? [dict get $q state] : ""}]]
+        set verifier [verify_state $name [if {[dict exists $q state]} {dict get $q state}]]
         if {[dict exists $q error]} { ::lyn::throw_http 403 "The sign-in was refused" }
         if {![dict exists $q code] || [dict get $q code] eq ""} { ::lyn::throw_http 400 "Missing authorization code" }
         set form [list]
@@ -748,7 +898,7 @@ namespace eval ::lyn::oauth {
             if {$id eq "" && ([::lyn::json::jtype $v] eq "string" || ([::lyn::json::jtype $v] eq "int" && [::lyn::json::jval $v] > 0))} { set id [::lyn::json::jval $v] }
         }
         # Without an id, different people would get the same account
-        if {$id eq "" || [string length $id] > 255} { ::lyn::throw_http 502 "The sign-in provider gave no account id" }
+        if {[::lyn::util::trim $id] eq "" || [string length $id] > 255} { ::lyn::throw_http 502 "The sign-in provider gave no account id" }
 
         set address [_text $raw email]
         set email ""
@@ -778,7 +928,7 @@ namespace eval ::lyn::oauth {
 
     proc _text {obj key} {
         set v [::lyn::json::jget $obj $key]
-        return [expr {[::lyn::json::jtype $v] eq "string" ? [::lyn::json::jval $v] : ""}]
+        return [if {[::lyn::json::jtype $v] eq "string"} {::lyn::json::jval $v}]
     }
 
     proc _fetch {p method url headers {body ""}} {

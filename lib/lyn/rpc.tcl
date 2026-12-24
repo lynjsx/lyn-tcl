@@ -183,7 +183,7 @@ namespace eval ::lyn::rpc {
                 return [list 404 [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $err]]]
             }
             ::lyn::app::_log_error $req "$fnName: $err" [dict get $opts -errorinfo]
-            set msg [expr {$debug_mode ? $err : "Internal server error"}]
+            set msg [if {$debug_mode && [::lyn::app::tells_errors $req]} {::lyn::places::told [::lyn::mask::message $err] [dict get $opts -errorinfo]} else {format %s "Internal server error"}]
             return [list 500 [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]]]
         }
         return $err
@@ -225,6 +225,55 @@ namespace eval ::lyn::rpc {
         return [list $status [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]] $headers]
     }
 
+    # The arguments of a call as a list in the order of the parameters. {"fn": …, "args": {"name": value}} gives them by name,
+    # as the Admin Console does. A mistake in the names is an error {status message}, "" when there is none
+    proc _positional {fnName argsV errorVar} {
+        upvar 1 $errorVar error
+        set error ""
+        if {[::lyn::json::jtype $argsV] eq "array"} { return [::lyn::json::jval $argsV] }
+        if {[::lyn::json::jtype $argsV] ne "object"} { set error "'args' must be a JSON array, or an object with the parameters' names"; return [list] }
+        set spec [get $fnName]
+        # (nothing is said about a function that the browser may not call)
+        if {$spec eq "" || ![is_open $spec]} { return [list] }
+        return [by_name [dict get $spec params] [::lyn::json::jval $argsV] error]
+    }
+
+    # The default of a parameter, a text in the head of a proc, as a value of its type; null when it isn't one: {day:int ""}
+    proc typed_default {type v} {
+        if {[::lyn::json::is_jval $v]} { return $v }
+        switch -- [string tolower $type] {
+            int - integer { set v [::lyn::util::whole $v]; return [expr {$v ne "" ? [::lyn::json::jint $v] : [::lyn::json::jnull]}] }
+            float - double - number { set v [::lyn::util::decimal $v]; return [expr {$v ne "" ? [::lyn::json::jdouble $v] : [::lyn::json::jnull]}] }
+            bool - boolean { return [expr {[string is boolean -strict $v] ? [::lyn::json::jbool $v] : [::lyn::json::jnull]}] }
+            array - object {
+                if {$v eq ""} { return [list $::lyn::json::tag [string tolower $type] {}] }
+                return [expr {[catch {::lyn::json::parse $v} parsed] || [::lyn::json::jtype $parsed] ni {array object} ? [::lyn::json::jnull] : $parsed}]
+            }
+        }
+        return [::lyn::json::jstr $v]
+    }
+
+    # {name value …} in the order of the parameters, with the defaults of those that aren't given
+    proc by_name {params named errorVar} {
+        upvar 1 $errorVar error
+        set error ""
+        set out [list]
+        foreach p $params {
+            set n [dict get $p name]
+            if {[dict exists $named $n]} {
+                lappend out [dict get $named $n]
+                dict unset named $n
+            } elseif {[dict exists $p optional] && [dict get $p optional]} {
+                lappend out [expr {[dict exists $p default] ? [typed_default [dict get $p type] [dict get $p default]] : [::lyn::json::jnull]}]
+            } else {
+                set error "Missing required argument '$n'"
+                return [list]
+            }
+        }
+        if {[dict size $named]} { set error "Unknown argument '[lindex [dict keys $named] 0]'" }
+        return $out
+    }
+
     # Handle `POST /_lyn/rpc` with full H-06, H-07 & H-24 security checks
     proc handle {req} {
         variable header_name
@@ -264,7 +313,8 @@ namespace eval ::lyn::rpc {
             foreach item $items {
                 set fn [::lyn::json::jget_str $item fn ""]
                 set argsV [::lyn::json::jget $item args [::lyn::json::jarr [list]]]
-                set argsList [expr {[::lyn::json::jtype $argsV] eq "array" ? [::lyn::json::jval $argsV] : [list]}]
+                set argsList [_positional $fn $argsV wrong]
+                if {$wrong ne ""} { lappend results [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $wrong]]; continue }
                 foreach {st bodyObj headers} [invoke_single $fn $argsList $req] {}
                 lappend results $bodyObj
             }
@@ -276,10 +326,10 @@ namespace eval ::lyn::rpc {
             return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "Missing 'fn' field"]] 400]
         }
         set argsV [::lyn::json::jget $payload args [::lyn::json::jarr [list]]]
-        if {[::lyn::json::jtype $argsV] ne "array"} {
-            return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr "'args' must be a JSON array"]] 400]
-        }
-        foreach {st bodyObj headers} [invoke_single $fn [::lyn::json::jval $argsV] $req] {}
+        ::lyn::app::note_route rpc [dict get $req path] $fn
+        set argsList [_positional $fn $argsV wrong]
+        if {$wrong ne ""} { return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $wrong]] 400] }
+        foreach {st bodyObj headers} [invoke_single $fn $argsList $req] {}
         return [::lyn::http::response_json $bodyObj $st $headers]
     }
 }

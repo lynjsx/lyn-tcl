@@ -39,9 +39,7 @@ namespace eval album::pages {
 namespace eval album::api {
     # @Route("POST", "/api/photos")
     # @Auth
-    proc add_photo {req} {
-        if {![dict exists $req files file]} { ::lyn::throw_http 422 "Please choose a file" }
-        set file [dict get $req files file]
+    proc add_photo {file:file} {
         ::lyn::upload::validate $file -maxBytes 5000000 -allowedMimes {image/png image/jpeg}
         set key "[::lyn::crypto::random_hex 16].[::lyn::upload::safe_extension [dict get $file sniffedMime]]"
         ::lyn::storage::put $key [dict get $file data] photos
@@ -59,8 +57,8 @@ namespace eval album::api {
 ```
 
 ```tcl
-# bootstrap.tcl
-::lyn::storage::register_local photos [file join [file dirname [info script]] storage photos] /photos
+# app/boot.tcl
+::lyn::storage::register_local photos [file join [file dirname [info script]] .. storage photos] /photos
 ```
 
 `[dict get $req files]` has a file for each field of the form. `uploadFile` sends the field `file`.
@@ -97,7 +95,7 @@ A key can't leave the disk's folder: `../` and links to other places are errors.
 ## S3
 
 ```tcl
-# cloud.tcl
+# app/cloud.tcl
 ::lyn::storage::register_s3 backups my-bucket eu-central-1 [::lyn::env::get S3_KEY] [::lyn::env::get S3_SECRET]
 # MinIO and other servers: their address, and 1 for the bucket in the path
 ::lyn::storage::register_s3 archive my-bucket us-east-1 [::lyn::env::get S3_KEY] [::lyn::env::get S3_SECRET] http://127.0.0.1:9000 1

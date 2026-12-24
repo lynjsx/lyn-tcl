@@ -1,4 +1,4 @@
-# Server functions of BayaniCoop. The database and the loan arithmetic are in bootstrap.tcl.
+# Server functions of BayaniCoop. The database and the loan arithmetic are in app/boot.tcl.
 namespace eval app::coop {
     # @Auth
     # @Server

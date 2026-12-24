@@ -46,6 +46,9 @@ proc CounterPage {} {
         assert_contains [dict get $ci minifiedJs] "callServer(\"double_val\""
         assert_contains [dict get $ci sourceMap] "\"version\":3"
         assert_contains [dict get $ci sourceMap] "counter.lynt"
+        # A map has places, not the file itself, and the page's code neither has nor names one
+        assert_eq [lsort [dict keys [::lyn::json::parse_plain [dict get $ci sourceMap]]]] {file mappings names sources version}
+        foreach secret {sourcesContent sourceMappingURL "Double on Server</button>" "# @Route"} { assert_not_contains "[dict get $ci minifiedJs][dict get $ci sourceMap]" $secret }
     }
 
     test_case "Runtime: __pe.tcl.* stdlib tree-shaking from runtime/dist/tcl.json" {

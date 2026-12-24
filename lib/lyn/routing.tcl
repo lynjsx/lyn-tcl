@@ -5,17 +5,22 @@ namespace eval ::lyn::attributes {
         return [dict create requireAuth 0 abilities [list] permissions [list] middlewares [list] rateLimit "" service ""]
     }
 
+    # A page is refused with a page, a call or an endpoint with JSON
+    proc _refuse {req isPage message status {headers {}}} {
+        if {$isPage && ![::lyn::http::expects_json $req]} { return [::lyn::http::response_error $message $status $headers] }
+        return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr $message]] $status $headers]
+    }
+
     proc wrap_http {scope attrs req isPage bodyCmd} {
         # 1. Rate limiting (H-12)
         if {[dict exists $attrs rateLimit] && [dict get $attrs rateLimit] ne ""} {
             set rl [dict get $attrs rateLimit]
             set maxHits [dict get $rl max]
             set winSec [dict get $rl window]
-            set key "attr:${scope}:[dict get $req remoteAddr]"
+            set key "attr:${scope}:[::lyn::ip::visitor [dict get $req remoteAddr]]"
             set check [::lyn::ratelimit::hit $key $maxHits $winSec]
             if {![dict get $check allowed]} {
-                set retry [dict get $check retryAfter]
-                return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Too many requests"]] 429 [list [list "Retry-After" $retry]]]
+                return [_refuse $req $isPage "Too many requests" 429 [list [list "Retry-After" [dict get $check retryAfter]]]]
             }
         }
         # 2. Auth & Gates (H-13 fail-closed)
@@ -31,14 +36,10 @@ namespace eval ::lyn::attributes {
                 return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Unauthenticated"]] 401]
             }
             foreach ab $abilities {
-                if {![::lyn::auth::can $ab [list] $u]} {
-                    return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Forbidden: missing ability '$ab'"]] 403]
-                }
+                if {![::lyn::auth::can $ab [list] $u]} { return [_refuse $req $isPage "Forbidden: missing ability '$ab'" 403] }
             }
             foreach pr $perms {
-                if {![::lyn::permissions::allowed $pr $u]} {
-                    return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Forbidden: missing permission '$pr'"]] 403]
-                }
+                if {![::lyn::permissions::allowed $pr $u]} { return [_refuse $req $isPage "Forbidden: missing permission '$pr'" 403] }
             }
         }
         # 3. Named route middlewares
@@ -49,9 +50,7 @@ namespace eval ::lyn::attributes {
                 if {$fn eq ""} {
                     # A guard that isn't there must not let everybody through
                     ::lyn::app::_log_error $req "$scope: middleware '$mwName' isn't registered, request refused" "" 403
-                    set msg [::lyn::json::jstr "Forbidden"]
-                    if {$isPage} { return [::lyn::http::response_text "Forbidden" 403] }
-                    return [::lyn::http::response_json [::lyn::json::obj error $msg] 403]
+                    return [_refuse $req $isPage "Forbidden" 403]
                 }
                 lappend mwCmds $fn
             }
@@ -90,7 +89,7 @@ namespace eval ::lyn::routing {
     }
 
     proc normalize_pattern {pat} {
-        set p [string trim $pat]
+        set p [::lyn::util::trim $pat]
         if {$p eq "" || [string index $p 0] ne "/"} { set p "/$p" }
         if {[string length $p] > 1 && [string index $p end] eq "/"} { set p [string range $p 0 end-1] }
         return $p
@@ -130,7 +129,7 @@ namespace eval ::lyn::routing {
     }
 
     proc file_path_to_pattern {relPath} {
-        set noExt [regsub {\.lynt$} $relPath ""]
+        set noExt [expr {[::lyn::sources::is $relPath] ? [file rootname $relPath] : $relPath}]
         set segs [split $noExt "/"]
         if {[llength $segs] > 0 && [string tolower [lindex $segs end]] eq "index"} {
             set segs [lrange $segs 0 end-1]
@@ -203,21 +202,29 @@ namespace eval ::lyn::routing {
         return [string compare [dict get $a specificity] [dict get $b specificity]]
     }
 
+    # {1 value} of a parameter's type, or {0 ""} when the text of the address is none
     proc cast_url_param {raw type} {
         switch -- $type {
-            int {
+            int - integer {
                 if {![regexp {^-?(?:0|[1-9][0-9]{0,18})$} $raw]} { return [list 0 ""] }
+                if {[::lyn::util::whole $raw] eq ""} { return [list 0 ""] }
                 return [list 1 [::lyn::json::jint $raw]]
             }
-            double - float {
-                if {![string is double -strict $raw]} { return [list 0 ""] }
-                return [list 1 [::lyn::json::jdouble $raw]]
+            double - float - number {
+                set n [::lyn::util::decimal $raw]
+                if {$n eq ""} { return [list 0 ""] }
+                return [list 1 [::lyn::json::jdouble $n]]
             }
-            bool {
+            bool - boolean {
                 set lo [string tolower $raw]
                 if {$lo in {1 true on yes}} { return [list 1 [::lyn::json::jbool 1]] }
                 if {$lo in {0 false off no}} { return [list 1 [::lyn::json::jbool 0]] }
                 return [list 0 ""]
+            }
+            array - object {
+                # (written as JSON)
+                if {[catch {::lyn::json::parse $raw} v] || [::lyn::json::jtype $v] ne $type} { return [list 0 ""] }
+                return [list 1 $v]
             }
             default {
                 return [list 1 [::lyn::json::jstr $raw]]
@@ -270,7 +277,7 @@ namespace eval ::lyn::routing {
                         lappend segs $name
                     } else {
                         dict set used $name 1
-                        set val [expr {[dict exists $props $name] ? [::lyn::json::unwrap [dict get $props $name]] : ""}]
+                        set val [if {[dict exists $props $name]} {::lyn::json::unwrap [dict get $props $name]}]
                         lappend segs [::lyn::html::url_encode $val]
                     }
                 }
@@ -300,9 +307,10 @@ namespace eval ::lyn::routing {
                 lappend matchedWrong [dict get $ep method]
                 continue
             }
+            ::lyn::app::note_route endpoint [dict get $ep pattern] [dict get $ep name] $pathParams
             # H-06 body size checks
             set isMp [expr {[dict get $req baseContentType] eq "multipart/form-data"}]
-            set maxB [expr {$isMp ? $::lyn::http::default_max_upload_bytes : 1048576}]
+            set maxB [expr {$isMp ? $::lyn::http::default_max_upload_bytes : $::lyn::http::max_body_bytes}]
             if {[string length [dict get $req body]] > $maxB} {
                 return [list 1 [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Payload too large"]] 413]]
             }
@@ -327,6 +335,12 @@ namespace eval ::lyn::routing {
                     dict for {bk bv} [::lyn::json::jval $bJson] {
                         if {![dict exists $mergedArgs $bk]} { dict set mergedArgs $bk $bv }
                     }
+                }
+            }
+            if {[dict get $ep acceptsUpload]} {
+                # The fields of a form, as its files, by their names
+                dict for {fk fv} [dict get $req formFields] {
+                    if {![dict exists $mergedArgs $fk]} { dict set mergedArgs $fk [::lyn::json::jstr $fv] }
                 }
             }
             set rParams [dict create]
@@ -374,21 +388,20 @@ namespace eval ::lyn::routing {
         foreach p [dict get $tbl pages] {
             foreach {ok pathParams} [match_segments [dict get $p segments] $canonical] {}
             if {!$ok} { continue }
-            set props $pathParams
-            dict for {qk qv} [dict get $req query] {
-                if {![dict exists $props $qk] && $qk ne "children"} { dict set props $qk [::lyn::json::jstr $qv] }
-            }
+            ::lyn::app::note_route page [dict get $p pattern] [dict get $p componentName] $pathParams
+            # (a form without an address of its own comes back to its page)
+            if {[dict get $req method] ni {GET HEAD POST}} { return [::lyn::http::with_header [::lyn::http::response_text "Method Not Allowed" 405] Allow "GET, HEAD, POST"] }
+            # The path counts before the query. What the query says has to be of the parameter's type, else the default counts
+            set given [dict create]
+            dict for {k v} [dict get $req query] { dict set given $k [::lyn::json::jstr $v] }
             foreach qp [dict get $p queryParams] {
-                set qname [dict get $qp name]
-                if {$qname eq "children"} { continue }
-                if {[dict exists [dict get $req query] $qname]} {
-                    foreach {cok cval} [cast_url_param [dict get [dict get $req query] $qname] [dict get $qp type]] {}
-                    if {$cok} { dict set props $qname $cval }
-                } elseif {![dict exists $props $qname] && [dict get $qp optional]} {
-                    dict set props $qname [::lyn::json::jstr [dict get $qp default]]
-                }
+                set k [dict get $qp name]
+                set ok 0
+                if {[dict exists $given $k]} { foreach {ok v} [cast_url_param [dict get $req query $k] [dict get $qp type]] {} }
+                if {$ok} { dict set given $k $v } elseif {[dict get $qp optional]} { dict set given $k [::lyn::compiler::default_of $qp] } else { dict unset given $k }
             }
-            return [render_page $tbl [dict get $p componentName] $props [dict get $p layouts] [dict get $p attributes] $req 200 $hmrPath $rpcPath $cspNonce]
+            dict unset given children
+            return [render_page $tbl [dict get $p componentName] [dict merge $given $pathParams] [dict get $p layouts] [dict get $p attributes] $req 200 $hmrPath $rpcPath $cspNonce]
         }
         # Not Found
         set nf [dict get $tbl notFound]
@@ -446,7 +459,7 @@ namespace eval ::lyn::routing {
                 set bodyHtml "<lyn-slot data-pe-slot=\"[::lyn::html::escape $outerSlot]\">${bodyHtml}</lyn-slot>"
             }
         }
-        set finalTitle [expr {$pageTitle ne "" ? $pageTitle : [::lyn::page::get_title]}]
+        set finalTitle [if {$pageTitle ne ""} {set pageTitle} else {::lyn::page::get_title}]
         set doc [::lyn::page::document $bodyHtml [dict create \
             title $finalTitle \
             headTags [::lyn::page::get_head_tags] \

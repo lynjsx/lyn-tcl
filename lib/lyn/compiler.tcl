@@ -144,6 +144,17 @@ namespace eval ::lyn::compiler {
         return [::lyn::json::jstr $val]
     }
 
+    # The default of a parameter, a text in the head of a proc, as a value of its type: 2.50 of a float is the number 2.5, false of
+    # a bool isn't the text "false". One that is no such value stays what it is: "" of an int, or of an array
+    proc default_of {param} {
+        set v [dict get $param default]
+        set typed [switch -- [string tolower [dict get $param type]] {
+            int - integer - double - float - number - bool - boolean { ::lyn::rpc::typed_default [dict get $param type] $v }
+            string { ::lyn::json::jstr $v }
+        }]
+        return [if {[::lyn::json::jtype $typed] ni {null ""}} {set typed} else {_to_jval $v}]
+    }
+
     proc place {spec at} {
         set file [dict get $spec file]
         if {$at < 0} { return $file }
@@ -223,7 +234,7 @@ namespace eval ::lyn::compiler {
         set out [list]
         foreach n $names {
             upvar 1 $n v
-            lappend out $n [info exists v] [expr {[info exists v] ? $v : ""}]
+            lappend out $n [info exists v] [if {[info exists v]} {set v}]
         }
         return $out
     }
@@ -247,31 +258,91 @@ namespace eval ::lyn::compiler {
 
     variable attribute_words {Route Server Auth Can Permission Middleware RateLimit Service Admin}
 
+    # What documentation tools and people write in comments
+    variable comment_words {abstract access alias api arg argument arguments args async attention auth0 author authority authors auto brief bug callback category change changelog class code const
+        constant constructor contributor copyright covers date default defgroup deprecated desc description detail details end endcode enum error errors event example examples
+        exception export extends external file fires fixme function generator global group hidden history id ignore implements important inheritdoc inner instance interface internal
+        item kind lends license link listens local member memberof method mixes mixin module name namespace note notes oauth optional override overview package par param params
+        parameter parameters pre post private proc procedure prop property protected public purpose readonly ref remark remarks requires result return returns section see serve serves sideeffects
+        since source static subpackage summary synopsis tag template test testcase this throw throws title todo tparam tutorial type typedef unreleased unused usage uses value var
+        variable variation version virtual warn warning yield yields}
+
     # The attribute that a comment starts with, or "": `# @Auth`, `#@Auth`, `## @Auth`, `#: - @Auth`. Any case
-    # counts, so that a guard that is misspelled is an error and not a comment.
-    proc _attribute_in {comment} {
+    # counts, so that a guard that is misspelled is an error and not a comment. above: the comment stands above a proc, where
+    # any word with parentheses looks like one
+    proc _attribute_in {comment {above 0}} {
+        variable comment_words
+        if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*)(.*))$} $comment -> text word rest]} { return "" }
+        if {[string match {[A-Z]*} $word]} { return $text }
+        # @param, @return and the like belong to other tools; @types/node and @shop.example are names
+        if {[string tolower $word] in $comment_words || [regexp {^[-./:']\w} $rest]} { return "" }
+        if {$above && [regexp {^(?:\(|\s+\(\s*")} $rest]} { return $text }
+        set meant [_attribute_like $word]
+        # (@dan, @cat and @scan are a letter away from @Can, which is nothing without its parentheses)
+        if {$meant eq "Can" && [string tolower $word] ne "can" && ![regexp {^(?:\(|\s*\(?\s*")} $rest]} { return "" }
+        return [if {$meant ne ""} {set text}]
+    }
+
+    # The attribute that a word is meant to be: one in another case, with a letter or two wrong, or with more around it
+    # (requireAuth, authenticated)
+    proc _attribute_like {word} {
         variable attribute_words
-        if {![regexp {^[^A-Za-z0-9@"'`\u007b<]*(@([A-Za-z][A-Za-z0-9_]*).*)$} $comment -> text word]} { return "" }
-        # @param, @return and the like belong to other tools
-        if {![string match {[A-Z]*} $word] && [lsearch -exact [string tolower $attribute_words] [string tolower $word]] < 0} { return "" }
-        return $text
+        set word [string tolower $word]
+        set best ""; set least 3
+        foreach a $attribute_words {
+            set name [string tolower $a]
+            if {$word eq $name} { return $a }
+            set far [_letters_apart $word $name]
+            if {$far < $least && ($far == 1 || [string length $name] > 5)} { set best $a; set least $far }
+        }
+        if {$best ne ""} { return $best }
+        # (`can` is in too many words)
+        foreach a $attribute_words { if {$a ne "Can" && [string first [string tolower $a] $word] >= 0} { return $a } }
+        return ""
+    }
+
+    # How many letters have to be put in, taken out, changed or swapped with the next one to make one word of the other
+    proc _letters_apart {a b} {
+        set before [list]; set row [list]
+        for {set j 0} {$j <= [string length $b]} {incr j} { lappend row $j }
+        for {set i 1} {$i <= [string length $a]} {incr i} {
+            set next [list $i]
+            for {set j 1} {$j <= [string length $b]} {incr j} {
+                set same [expr {[string index $a [expr {$i - 1}]] eq [string index $b [expr {$j - 1}]]}]
+                set n [expr {min([lindex $row $j] + 1, [lindex $next end] + 1, [lindex $row [expr {$j - 1}]] + !$same)}]
+                if {$i > 1 && $j > 1 && [string range $a [expr {$i - 2}] [expr {$i - 1}]] eq "[string index $b [expr {$j - 1}]][string index $b [expr {$j - 2}]]"} {
+                    set n [expr {min($n, [lindex $before [expr {$j - 2}]] + 1)}]
+                }
+                lappend next $n
+            }
+            set before $row; set row $next
+        }
+        return [lindex $row end]
     }
 
     # Reads the comments above a proc: {text position own-line}. One line may hold several attributes.
     proc _parse_attributes {comments} {
         variable attribute_words
         set attrs [dict create routes [list] isServer 0 requireAuth 0 abilities [list] permissions [list] \
-            middlewares [list] rateLimit "" admin "" service ""]
+            middlewares [list] rateLimit "" admin "" service "" summary ""]
         set strings {^\s*"([^"]+)"\s*(?:,\s*"[^"]+"\s*)*$}
-        foreach c $comments {
-            foreach {raw at} $c {}
-            set line [string trimright [_attribute_in $raw]]
+        for {set n 0} {$n < [llength $comments]} {incr n} {
+            foreach {raw at} [lindex $comments $n] {}
+            set line [string trimright [_attribute_in $raw 1]]
+            if {$line eq "" && [dict get $attrs summary] eq ""} { dict set attrs summary [string trim $raw "# \t\r"] }
+            # One that is longer goes on in the comments below it, until its parentheses are closed
+            while {$line ne "" && [_is_open $line] && $n + 1 < [llength $comments]} {
+                set more [lindex $comments [expr {$n + 1}] 0]
+                if {[_attribute_in $more 1] ne ""} { break }
+                append line " " [string trim $more "# \t\r"]
+                incr n
+            }
             set rest $line
             while {$rest ne ""} {
                 if {![regexp {^@([A-Za-z][A-Za-z0-9_]*)(.*)$} $rest -> word rest]} { _fail $at "Can't read this attribute: $line" }
                 if {$word ni $attribute_words} {
-                    set k [lsearch -exact [string tolower $attribute_words] [string tolower $word]]
-                    _fail $at "Unknown attribute @$word[expr {$k < 0 ? "" : ": write @[lindex $attribute_words $k]"}]"
+                    set meant [_attribute_like $word]
+                    _fail $at "Unknown attribute @$word: [expr {$meant ne "" ? "write @$meant" : "there are @[join $attribute_words {, @}]"}]"
                 }
                 set call 0
                 set given ""
@@ -322,19 +393,79 @@ namespace eval ::lyn::compiler {
         return $attrs
     }
 
-    # @Admin(group: "Orders", type: "table", title: "Orders", order: 1, columns: "id,total", danger: true)
+    # Whether an attribute has a parenthesis that isn't closed on its line
+    proc _is_open {line} {
+        regsub -all {"[^"]*"} $line "" line
+        return [expr {[regexp -all {\(} $line] > [regexp -all {\)} $line]}]
+    }
+
+    # @Admin(group: "Orders", type: "form", title: "Refund", order: 1, danger: true, fields: {why: {options: ["late", "broken"]}})
+    # Gives what ::lyn::admin::item_spec takes: the same options as ::lyn::admin::register
     proc _admin_attribute {given at} {
         set out [dict create]
         while {$given ne ""} {
-            if {![regexp {^([a-zA-Z]+)\s*[:=]\s*("([^"]*)"|true|false|[0-9]+)\s*(?:,\s*|$)(.*)$} $given -> k v text given]} { _fail $at "Can't read this in @Admin: $given" }
-            if {[string index $v 0] eq "\""} { set v $text }
-            if {$k ni {group type title description icon order columns confirm danger submitLabel ability autoLoad}} { _fail $at "@Admin has no '$k'" }
-            if {($k eq "order" && ![string is digit -strict $v]) || ($k in {danger autoLoad} && $v ni {true false})} { _fail $at "Can't read '$k' in @Admin" }
-            if {$k eq "columns"} { set v [regexp -all -inline {[^,\s]+} $v] }
-            if {$k in {danger autoLoad}} { set v [expr {$v eq "true"}] }
-            dict set out $k $v
+            if {![regexp {^([a-zA-Z]+)\s*[:=]\s*(.*)$} $given -> k rest]} { _fail $at "Can't read this in @Admin: $given" }
+            set was $given
+            set v [_admin_value rest $at]
+            if {$v eq "" || ![regexp {^\s*(?:,\s*|$)(.*)$} $rest -> given]} { _fail $at "Can't read this in @Admin: $was" }
+            if {$k ni $::lyn::admin::spec_keys} { _fail $at "@Admin has no '$k'" }
+            set type [::lyn::json::jtype $v]
+            set plain [::lyn::json::jval $v]
+            switch -- $k {
+                order - groupOrder { set ok [expr {$type eq "int"}] }
+                danger - autoLoad - hidden { set ok [expr {$type eq "bool"}] }
+                fields { set ok [expr {$type eq "object"}]; if {$ok} { set plain [_admin_fields $v $at] } }
+                columns {
+                    set ok [expr {$type in {string array}}]
+                    set plain [expr {$type eq "string" ? [regexp -all -inline {[^,\s]+} $plain] : [::lyn::json::unwrap $v]}]
+                }
+                default { set ok [expr {$type eq "string"}] }
+            }
+            if {!$ok} { _fail $at "Can't read '$k' in @Admin" }
+            dict set out $k $plain
         }
-        if {[dict exists $out type] && [dict get $out type] ni $::lyn::admin::types} { _fail $at "@Admin has no type '[dict get $out type]', only [join $::lyn::admin::types {, }]" }
+        if {[catch {::lyn::admin::item_spec "" $out} err]} { _fail $at "@Admin: [string trim $err]" }
+        return $out
+    }
+
+    # A value as JavaScript writes it, and the text behind it: "text", 5, true, ["a", "b"], {name: "x"}. "" when it can't be read
+    proc _admin_value {textVar at} {
+        upvar 1 $textVar t
+        set t [string trimleft $t]
+        if {[regexp {^"([^"]*)"(.*)$} $t -> v t]} { return [::lyn::json::jstr $v] }
+        if {[regexp {^(true|false)(?![A-Za-z0-9_])(.*)$} $t -> v t]} { return [::lyn::json::jbool [expr {$v eq "true"}]] }
+        if {[regexp {^(-?[0-9]{1,15})(?![A-Za-z0-9_.])(.*)$} $t -> v t]} { scan $v %lld v; return [::lyn::json::jint $v] }
+        if {[regexp {^(-?[0-9]+\.[0-9]+)(?![A-Za-z0-9_.])(.*)$} $t -> v t]} { return [::lyn::json::jdouble $v] }
+        set list [regexp {^\[\s*(.*)$} $t -> t]
+        if {!$list && ![regexp {^\u007b\s*(.*)$} $t -> t]} { return "" }
+        set out [list]
+        set end [expr {$list ? "\]" : "\u007d"}]
+        while {[string index $t 0] ne $end} {
+            if {!$list} {
+                if {![regexp {^(?:"([^"]*)"|([A-Za-z_][A-Za-z0-9_]*))\s*:\s*(.*)$} $t -> quoted name t]} { return "" }
+                lappend out $quoted$name
+            }
+            set v [_admin_value t $at]
+            if {$v eq "" || ![regexp {^\s*(?:,\s*|(?=[\]\u007d]))(.*)$} $t -> t]} { return "" }
+            lappend out $v
+        }
+        set t [string range $t 1 end]
+        return [expr {$list ? [::lyn::json::jarr $out] : [::lyn::json::jobj [dict create {*}$out]]}]
+    }
+
+    # {status: {options: ["open", "paid"], label: "State"}} as {{name status options {open paid} label State}}
+    proc _admin_fields {v at} {
+        set out [list]
+        dict for {name f} [::lyn::json::jval $v] {
+            if {[::lyn::json::jtype $f] ne "object"} { _fail $at "Can't read 'fields' in @Admin: write $name: {label: \"…\"}" }
+            set field [dict create name $name]
+            dict for {k x} [::lyn::json::jval $f] {
+                if {$k in {name type}} { _fail $at "@Admin: the field '$name' has its name and type from the proc; 'input' says how it is shown" }
+                if {$k eq "options" && [::lyn::json::jtype $x] eq "object"} { set k optionLabels }
+                dict set field $k [if {$k eq "default"} {set x} else {::lyn::json::unwrap $x}]
+            }
+            lappend out $field
+        }
         return $out
     }
 
@@ -354,9 +485,9 @@ namespace eval ::lyn::compiler {
             regexp {^([^:]+):([a-zA-Z]+)$} $name -> name type
             set type [string tolower $type]
             if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $name]} { _fail $at "'$name' isn't a parameter name" }
-            if {$type ni {any int integer double float number bool boolean string array object}} { _fail $at "Unknown type '$type' of parameter $name" }
+            if {$type ni {any int integer double float number bool boolean string array object file}} { _fail $at "Unknown type '$type' of parameter $name" }
             set has [expr {[llength $item] > 1}]
-            lappend out [dict create name $name type $type optional $has default [expr {$has ? [lindex $item 1] : ""}]]
+            lappend out [dict create name $name type $type optional $has default [if {$has} {lindex $item 1}]]
         }
         return $out
     }
@@ -456,7 +587,7 @@ namespace eval ::lyn::compiler {
                 _fail $at "Only procs, 'namespace eval', 'variable' and 'package require' can stand at the top of a .lynt file, not '$first'"
             }
             _no_attributes $comments $nothing
-            lappend setup [list [lindex $ns end] [string range $source $at [expr {$i - 1}]]]
+            lappend setup [list [lindex $ns end] [string range $source $at [expr {$i - 1}]] [lindex [::lyn::js::line_col $at] 0]]
             set comments [list]
         }
         if {[llength $nsAt] > 0} { _fail [lindex $nsAt end] "This namespace is never closed" }
@@ -526,7 +657,7 @@ namespace eval ::lyn::compiler {
             call - new { _free [lindex $e 2] $locals out; _free_list [lindex $e 3] $locals out }
             tcl { _free_list [lindex $e 3] $locals out }
             fn {
-                set inner $locals
+                set inner [concat $locals [_own_names $e]]
                 foreach p [lindex $e 2] {
                     lappend inner {*}[::lyn::js::pattern_names [lindex $p 0]]
                     _free_pattern [lindex $p 0] $inner out
@@ -535,7 +666,7 @@ namespace eval ::lyn::compiler {
                 if {[lindex $e 4]} { _free [lindex $e 3] $inner out } else { _free_block [lindex $e 3] $inner out }
             }
             func {
-                set inner $locals
+                set inner [concat $locals arguments]
                 foreach p [lindex $e 3] { lappend inner {*}[::lyn::js::pattern_names [lindex $p 0]]; _free [lindex $p 1] $inner out }
                 _free_block [lindex $e 4] $inner out
             }
@@ -806,7 +937,7 @@ namespace eval ::lyn::compiler {
                     foreach {_ _ cmd name words raw} $it {}
                     _not_state $name $env $at
                     set dep [_depends_any [concat $name [_names_of [::lyn::flow::variables [_range_of $it]]]] $env]
-                    set old [expr {[dict exists $env $name] ? [dict get $env $name] : ""}]
+                    set old [if {[dict exists $env $name]} {dict get $env $name}]
                     if {$dep eq "state"} {
                         set ok [_try {
                             if {$cmd eq "lappend" || [lindex $old 0] eq "stale"} { ::lyn::flow::_no $at "\[$cmd ...\]" }
@@ -1231,7 +1362,7 @@ namespace eval ::lyn::compiler {
         set trees [list]
         set idx 0
         foreach b $branches {
-            set condText [expr {[lindex $b 0] eq "" ? "" : [::lyn::flow::text [lindex $b 0]]}]
+            set condText [if {[lindex $b 0] eq ""} {} else {::lyn::flow::text [lindex $b 0]}]
             if {$idx == 0} {
                 _piece $at "if $condText \u007b"
             } elseif {[lindex $b 0] eq ""} {
@@ -1447,7 +1578,8 @@ namespace eval ::lyn::compiler {
                 }
             }
         }
-        return "[_emit $callee][expr {$opt ? "?." : ""}]([_emit_args $args])"
+        # (as it is written: a function that is called at once needs its parentheses)
+        return "[_emit [lindex $e 2]][expr {$opt ? "?." : ""}]([_emit_args $args])"
     }
 
     proc _pattern_js {p} {
@@ -1474,7 +1606,7 @@ namespace eval ::lyn::compiler {
         }
     }
 
-    proc _key_js {k} { return [expr {[regexp {^[A-Za-z_][A-Za-z0-9_]*$} $k] ? $k : [_js_str $k]}] }
+    proc _key_js {k} { return [if {[regexp {^[A-Za-z_][A-Za-z0-9_]*$} $k]} {set k} else {_js_str $k}] }
 
     proc _params_js {params} {
         set out [list]
@@ -1492,12 +1624,15 @@ namespace eval ::lyn::compiler {
     }
 
     # {code isAsync} of a function's parameters and body, with its own idea of whether it waits for something
-    proc _emit_function {params body isExpr async {first ""}} {
+    # The names that a function brings along itself: `arguments`, and its own when it has one
+    proc _own_names {e} { return [expr {[lindex $e 6] eq "function" ? [concat arguments [lindex $e 7]] : [list]}] }
+
+    proc _emit_function {params body isExpr async {first ""} {own {}}} {
         variable C
         set savedAwait [dict get $C(meta) hasAwait]
         dict set C(meta) hasAwait 0
         incr C(cond)
-        _with_locals [_param_names $params] {
+        _with_locals [concat $own [_param_names $params]] {
             set ps [_params_js $params]
             if {$isExpr} {
                 set js [_emit $body]
@@ -1560,7 +1695,9 @@ namespace eval ::lyn::compiler {
             }
             un {
                 set op [lindex $e 2]
-                return "$op[expr {[string is alpha $op] ? " " : ""}][_emit [lindex $e 3]]"
+                set js [_emit [lindex $e 3]]
+                # - -x isn't --x
+                return "$op[expr {[string is alpha $op] || $op eq [string index $js 0] ? " " : ""}]$js"
             }
             pre { _assignable [lindex $e 3]; return "[lindex $e 2][_emit [lindex $e 3]]" }
             post { _assignable [lindex $e 3]; return "[_emit [lindex $e 3]][lindex $e 2]" }
@@ -1586,8 +1723,11 @@ namespace eval ::lyn::compiler {
             }
             fn {
                 set C(at) $at
-                foreach {ps js waits} [_emit_function [lindex $e 2] [lindex $e 3] [lindex $e 4] [lindex $e 5]] {}
-                return "[expr {$waits ? "async " : ""}]$ps=>$js"
+                foreach {ps js waits} [_emit_function [lindex $e 2] [lindex $e 3] [lindex $e 4] [lindex $e 5] "" [_own_names $e]] {}
+                set async [expr {$waits ? "async " : ""}]
+                # (one written with `function`, or in an object, has its own `this`)
+                if {[lindex $e 6] eq "function"} { return "${async}function [lindex $e 7]$ps$js" }
+                return "$async$ps=>$js"
             }
             jsx { return [_emit_node [lindex $e 2]] }
             tcl { return [_emit_tcl $e] }
@@ -1717,7 +1857,7 @@ namespace eval ::lyn::compiler {
                 return "$out\u007d"
             }
             func {
-                foreach {ps js waits} [_emit_function [lindex $st 3] [lindex $st 4] 0 [lindex $st 5]] {}
+                foreach {ps js waits} [_emit_function [lindex $st 3] [lindex $st 4] 0 [lindex $st 5] "" arguments] {}
                 return "$m[expr {$waits ? "async " : ""}]function [lindex $st 2]$ps$js"
             }
         }
@@ -2199,7 +2339,7 @@ namespace eval ::lyn::compiler {
             set defaults [list]
             foreach p [dict get $info params] {
                 if {[dict get $p optional] && [dict get $p name] ne "children"} {
-                    lappend defaults "[dict get $p name]:[::lyn::json::encode [_to_jval [dict get $p default]]]"
+                    lappend defaults "[dict get $p name]:[::lyn::json::encode [default_of $p]]"
                 }
             }
             if {[llength $defaults] > 0} { lappend def "d:()=>(\u007b[join $defaults ,]\u007d)" }
@@ -2534,7 +2674,7 @@ namespace eval ::lyn::compiler {
                     if {[dict exists $t native]} { continue }
                     if {[dict get $t isInteractive] && ($passes || ($hasChildren && [_needs_owner $t]))} { dict set c isInteractive 1 }
                     if {[dict get $t serverOnly] ne "" && [dict get $c serverOnly] eq ""} { dict set c serverOnly [dict get $t serverOnly] }
-                    if {[dict get $t live]} { dict set c liveInside 1 }
+                    if {[dict get $t live] || [dict exists $t liveInside]} { dict set c liveInside 1 }
                     if {([_uses_nav $t] || [dict get $t navInside]) && ![dict get $c navInside]} { dict set c navInside 1 }
                     if {([dict get $c isInteractive] || [dict get $c composed]) && ![dict get $t composed]} {
                         dict set t composed 1
@@ -2578,6 +2718,7 @@ namespace eval ::lyn::compiler {
                     attrs [dict get $p attrs] isServer [dict get $p attrs isServer] file [dict get $p file] line [dict get $p line] \
                     bodyLine [lindex [_line_col $f [dict get $p bodyAt]] 0]]
                 lappend serverProcs $entry
+                _guarded $f collect errors { _check_params $p }
                 foreach r [dict get $p attrs routes] {
                     _guarded $f collect errors {
                         if {![dict get $r isEndpoint]} { _fail [dict get $p pos] "$name returns no markup, so it can't be a page. An endpoint names its method: # @Route(\"GET\", \"[dict get $r path]\")" }
@@ -2588,6 +2729,22 @@ namespace eval ::lyn::compiler {
             lappend out [dict create file [dict get $f file] components $comps serverProcs $serverProcs endpoints $endpoints setup [dict get $f setup]]
         }
         return $out
+    }
+
+    # A file comes to an endpoint that takes a body, as part of a form; and what @Admin says of fields is about parameters
+    proc _check_params {p} {
+        set takes 0
+        foreach r [dict get $p attrs routes] { if {[dict get $r isEndpoint] && [dict get $r method] ni {GET HEAD}} { set takes 1 } }
+        set names [list]
+        foreach a [dict get $p params] {
+            lappend names [dict get $a name]
+            if {[dict get $a type] eq "file" && !$takes} { _fail [dict get $p pos] "[dict get $p name] can't get the file '[dict get $a name]': only an endpoint can, such as # @Route(\"POST\", \"/api/files\")" }
+        }
+        set admin [dict get $p attrs admin]
+        if {$admin eq "" || ![dict exists $admin fields]} { return }
+        foreach f [dict get $admin fields] {
+            if {[dict get $f name] ni $names} { _fail [dict get $p pos] "@Admin: [dict get $p name] has no parameter '[dict get $f name]'" }
+        }
     }
 
     # A page's guards are asked when it is opened. Inside another component nobody would ask them.
@@ -2741,8 +2898,7 @@ namespace eval ::lyn::compiler {
                 set v [dict get $props $n]
                 if {![::lyn::json::is_jval $v]} { set v [_to_jval $v] }
             } elseif {[dict get $p optional]} {
-                set v [_to_jval [dict get $p default]]
-                if {$n eq "children"} { set v [::lyn::json::jnull] }
+                set v [expr {$n eq "children" ? [::lyn::json::jnull] : [default_of $p]}]
             } else {
                 set v [::lyn::json::jstr ""]
             }
@@ -2755,20 +2911,23 @@ namespace eval ::lyn::compiler {
         _ensure_namespace $space
         set saved $current
         set current $inst
-        set rc [catch {apply [list $names [dict get $spec script] $space] {*}$vals} res opts]
+        set lambda [list $names [dict get $spec script] $space]
+        set rc [catch {apply $lambda {*}$vals} res opts]
         set current $saved
-        if {$rc == 1} { _rethrow $res $opts [dict get $spec file] [dict get $spec bodyLine] }
+        if {$rc == 1} {
+            foreach k {file bodyLine script} { set $k [dict get $spec $k] }
+            _rethrow $res $opts $file $bodyLine [list $lambda [list $file $bodyLine $script]]
+        }
         return $inst
     }
 
-    # Throws an error of Tcl code again with its place in the .lynt file, unless it is meant for the framework
-    # (a redirect, a validation error) or has its place already
-    proc _rethrow {msg opts file firstLine} {
-        set code [lindex [dict get $opts -errorcode] 0]
-        if {![string match LYN_* $code]} {
-            if {[regexp {\((?:"apply" body|lambda term [^\n]*|procedure "[^"]*") line ([0-9]+)\)} [dict get $opts -errorinfo] -> line]} {
-                dict set opts -errorinfo "$file:[expr {$firstLine + $line - 1}]: $msg\n[dict get $opts -errorinfo]"
-            }
+    # Throws an error of Tcl code again, its trace now with the place in the .lynt file. What is meant for the framework (a redirect,
+    # a refused value) goes on as it is, and so does an error that has its place. own: see ::lyn::places::find
+    proc _rethrow {msg opts file line {own ""}} {
+        set trace [dict get $opts -errorinfo]
+        if {[lindex [dict get $opts -errorcode] 0] ni {LYN_HTTP LYN_REDIRECT LYN_VALIDATION LYN_NOT_FOUND} && [::lyn::places::marked $trace] eq ""} {
+            set place [::lyn::places::find $trace $own]
+            dict set opts -errorinfo [::lyn::places::mark $trace [expr {$place eq "" ? "$file:$line" : $place}]]
         }
         return -options $opts $msg
     }
@@ -2825,7 +2984,7 @@ namespace eval ::lyn::compiler {
             channels [::lyn::json::jarr $list] \
             rpc [::lyn::json::jstr $rpc] \
             args [::lyn::json::jarr $args] \
-            cursor [::lyn::json::jint [expr {[info commands ::lyn::live::current_cursor] ne "" ? [::lyn::live::current_cursor] : 0}]]]
+            cursor [::lyn::json::jint [::lyn::component::live_from]]]
         dict set ctx hasLive 1
     }
 
@@ -2859,27 +3018,10 @@ namespace eval ::lyn::compiler {
             if {$space ni $namespaces} { lappend namespaces $space }
         }
         foreach s [dict get $compiled setup] {
-            foreach {ns code} $s {}
+            foreach {ns code line} $s {}
             set space "::[expr {$ns eq "" ? "lynapp" : $ns}]"
             _ensure_namespace $space
-            namespace eval $space $code
-        }
-        # An endpoint with # @Admin is an item that the console's page calls at its address
-        set routed [list]
-        foreach ep [dict get $compiled endpoints] {
-            lappend routed [dict get $ep name]
-            set spec [dict get $ep attrs admin]
-            if {$spec eq ""} { continue }
-            set fields [list]
-            foreach p [dict get $ep params] {
-                if {[dict get $p name] eq "req"} { continue }
-                set f [dict create name [dict get $p name] type [dict get $p type] required [expr {![dict get $p optional]}]]
-                if {[dict get $p optional]} { dict set f default [dict get $p default] }
-                lappend fields $f
-            }
-            dict set spec fields $fields
-            ::lyn::admin::register_endpoint [dict get $ep name] [dict get $ep method] [dict get $ep path] [dict get $ep name] $spec $file
-            dict set ::lyn::admin::items [dict get $ep name] discovery attribute
+            if {[catch {namespace eval $space $code} res opts]} { return -options $opts "$file:$line: $res" }
         }
         foreach sp [dict get $compiled serverProcs] {
             set command [dict get $sp command]
@@ -2901,21 +3043,17 @@ namespace eval ::lyn::compiler {
                 set body "if {\[::lyn::mesh::remote {attributes {service $service}}\] ne {}} { return \[::lyn::compiler::_call_service $service [dict get $sp name] \[list [join $names { }]\]\] }; $body"
             }
             proc $command $args $body
-            if {[dict get $sp isServer]} {
-                ::lyn::rpc::register [dict get $sp name] [dict create \
-                    name [dict get $sp name] params [dict get $sp params] attributes [dict get $sp attrs] sourceFile $file compiled 1 \
-                    handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
-            }
-            if {[dict get $sp attrs admin] ne "" && $name ni $routed} {
-                ::lyn::admin::register_compiled $name [dict get $sp attrs admin] [dict create name $name params [dict get $sp params] attributes [dict get $sp attrs] \
-                    sourceFile $file handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
-            }
+            ::lyn::places::remember $command $file [dict get $sp bodyLine] $body
+            set function [dict create name $name params [dict get $sp params] attributes [dict get $sp attrs] sourceFile $file line [dict get $sp line] \
+                namespace [dict get $sp ns] compiled 1 handler [list ::lyn::compiler::_call_function $command [list $file [dict get $sp bodyLine]]]]
+            if {[dict get $sp isServer]} { ::lyn::rpc::register $name $function }
+            if {[dict get $sp attrs admin] ne ""} { ::lyn::admin::register_compiled $name $function }
         }
         foreach n $namespaces { _ensure_namespace $n }
         foreach ep [dict get $compiled endpoints] {
             ::lyn::routing::add_endpoint routes [dict create \
                 method [dict get $ep method] pattern [dict get $ep path] name [dict get $ep name] params [dict get $ep params] \
-                attributes [dict get $ep attrs] sourceFile $file compiled 1 acceptsUpload [_takes_request [dict get $ep params]] \
+                attributes [dict get $ep attrs] sourceFile $file line [dict get $ep line] namespace [dict get $ep ns] compiled 1 acceptsUpload [_takes_request [dict get $ep params]] \
                 handler [list ::lyn::compiler::_call_endpoint [dict get $ep command] [dict get $ep params] [list $file [dict get $ep bodyLine]]]]
         }
         foreach comp [dict get $compiled components] {
@@ -2938,6 +3076,7 @@ namespace eval ::lyn::compiler {
     # Forgets what came from .lynt files, before they are registered again
     proc unregister_all {} {
         variable namespaces
+        ::lyn::places::forget
         ::lyn::admin::forget_compiled
         foreach spec [::lyn::rpc::all] {
             if {[dict exists $spec compiled]} { ::lyn::rpc::unregister [dict get $spec name] }
@@ -2964,9 +3103,9 @@ namespace eval ::lyn::compiler {
         return [_result $res]
     }
 
-    # Whether an endpoint has the parameter `req`: then it can read forms and files, and may get them
+    # Whether an endpoint has the parameter `req`, or one that is a file: then it can read forms and files, and may get them
     proc _takes_request {params} {
-        foreach p $params { if {[dict get $p name] eq "req"} { return 1 } }
+        foreach p $params { if {[dict get $p name] eq "req" || [dict get $p type] eq "file"} { return 1 } }
         return 0
     }
 
@@ -2976,6 +3115,13 @@ namespace eval ::lyn::compiler {
         foreach p $params {
             set n [dict get $p name]
             if {$n eq "req"} { lappend plain $req; continue }
+            if {[dict get $p type] eq "file"} {
+                # {name type data …}, as in [dict get $req files]: see ::lyn::upload::validate
+                if {[dict exists $req files $n]} { lappend plain [dict get $req files $n]; continue }
+                if {![dict get $p optional]} { ::lyn::throw_validation [dict create $n [list "Choose a file for '$n'"]] }
+                lappend plain [dict get $p default]
+                continue
+            }
             if {![dict exists $given $n]} {
                 if {![dict get $p optional]} { ::lyn::throw_http 400 "Missing '$n'" }
                 lappend plain [dict get $p default]
@@ -2984,8 +3130,11 @@ namespace eval ::lyn::compiler {
             set v [dict get $given $n]
             set type [dict get $p type]
             if {[::lyn::json::jtype $v] eq "string" && $type in {int integer double float number bool boolean}} {
-                foreach {ok v} [::lyn::routing::cast_url_param [::lyn::json::jval $v] [dict get {int int integer int double double float double number double bool bool boolean bool} $type]] {}
+                foreach {ok v} [::lyn::routing::cast_url_param [::lyn::json::jval $v] $type] {}
                 if {!$ok} { ::lyn::throw_http 400 "'$n' must be [expr {$type in {int integer} ? "an integer" : "a $type"}]" }
+            } elseif {[::lyn::json::jtype $v] eq "string" && $type in {array object}} {
+                # A list in a form or an address is JSON
+                if {![catch {::lyn::json::parse [::lyn::json::jval $v]} parsed]} { set v $parsed }
             }
             lappend plain [::lyn::json::unwrap [lindex [::lyn::rpc::_validate_typed_args [list $p] [list $v]] 0]]
         }

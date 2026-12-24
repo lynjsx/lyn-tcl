@@ -1,10 +1,10 @@
 # Lyn Tcl (`.lynt`)
 
 Write a web app in Tcl: pages, the parts that react in the browser, and server functions, together in `.lynt` files. The server renders
-HTML. Event handlers run in the browser, and a handler that calls a server function makes the HTTP request for you. Lyn Tcl needs Tcl 8.5
-or 8.6 with the `sqlite3` package.
+HTML. Event handlers run in the browser, and a handler that calls a server function makes the HTTP request for you. Lyn Tcl needs Tcl 8.5,
+8.6 or 9 with the `sqlite3` package.
 
-Version 0.2.4 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.3.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Tcl belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
@@ -90,8 +90,7 @@ namespace eval notes::components {
 ```
 
 ```tcl
-# bootstrap.tcl
-::lyn::db::connect sqlite:[file join [file dirname [info script]] notes.sqlite]
+# app/boot.tcl
 ::lyn::db::execute {CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)}
 ::lyn::live::channel notes {apply {{user params} { return 1 }}}
 ```
@@ -99,7 +98,7 @@ namespace eval notes::components {
 `lyn.json`:
 
 ```json
-{ "bootstrap": "bootstrap.tcl" }
+{ "bootstrap": "app/boot.tcl", "database": "database/notes.sqlite" }
 ```
 
 - The procs marked `# @Server` run on the server. Handlers call them as if they were local, without `await`.
@@ -113,8 +112,8 @@ namespace eval notes::components {
 git clone https://github.com/lynjsx/lyn-tcl
 export PATH="$PWD/lyn-tcl/bin:$PATH"
 
-lynt new hello
-lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio
+lynt new hello            # with --ext=ltcl, its files end in .ltcl instead of .lynt
+lynt serve hello          # http://127.0.0.1:8080, Studio at /_lyn/studio, the Admin Console at /_lyn/admin
 ```
 
 To look at one of the example apps:
@@ -143,8 +142,8 @@ lynt serve lyn-tcl/examples/kanban --port=8764
 | Live updates | `[live]` with channels that are closed until you open them | [Live Updates](docs/live.md) |
 | Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
 | Storage, mail, cache | Local disk and S3, SMTP, memory and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
-| Admin console | `/_lyn/admin`: procs marked `@Admin`, roles and permissions | [Admin Console](docs/admin.md) |
-| Tools | A test client, a language server, Studio, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
+| Admin Console | `/_lyn/admin`: procs marked `@Admin` or named for it, roles, groups and permissions | [Admin Console](docs/admin.md) |
+| Tools | One [project layout](docs/project-structure.md) for every Lyn framework, a test client, a language server, Studio, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.txt](llms.txt).
 
@@ -152,7 +151,8 @@ All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.t
 
 ```bash
 bin/lynt test                     # needs Node.js, curl and openssl; also runs the code in the guides
-npm ci && npm run build           # only after changing runtime/
+npm ci --ignore-scripts           # jsdom, for the tests of the pages; without it they use the small DOM only
+npm run build                     # only after changing runtime/
 ```
 
 Report security problems as described in [SECURITY.md](SECURITY.md). Lyn Tcl is under the license in [LICENSE](LICENSE).

@@ -4,7 +4,7 @@
 #
 # A node is the list {type position ...}. Types:
 #   num value | str text | tpl strings exprs | regex source flags | id name dollar | this
-#   arr items | obj props | fn params body isExpr async | un op a | pre op a | post op a
+#   arr items | obj props | fn params body isExpr async (function name: it isn't an arrow, and has its own this) | un op a | pre op a | post op a
 #   bin op a b | log op a b | cond a b c | assign op target value | seq items | spread a
 #   mem object name optional | idx object key optional | call fn args optional | new fn args | chain a | await a
 #   jsx node
@@ -83,7 +83,7 @@ namespace eval ::lyn::js {
         set ch [string index $src $pos]
         if {[regexp -start $pos {\A\$?[[:alpha:]_](?:[[:alnum:]_])*(?:::[A-Za-z_][A-Za-z0-9_]*)*} $src V]} {
             set T id
-        } elseif {[regexp -start $pos {\A(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)} $src V]} {
+        } elseif {[regexp -start $pos {\A(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:[0-9](?:_?[0-9])*\.?(?:[0-9](?:_?[0-9])*)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9]+)?)} $src V]} {
             set T num
         } elseif {$ch eq "\"" || $ch eq "'"} {
             if {$ch eq "'"} {
@@ -165,7 +165,7 @@ namespace eval ::lyn::js {
                 }
                 u {
                     if {[regexp -start $i {\A[0-9a-fA-F]{4}} $s h]} {
-                        append out [format %c 0x$h]; incr i 4
+                        append out [::lyn::json::escaped $s i]
                     } elseif {[regexp -start $i {\A\u007b([0-9a-fA-F]+)\u007d} $s all h]} {
                         append out [::lyn::json::codepoint [expr 0x$h]]
                         incr i [string length $all]
@@ -438,8 +438,7 @@ namespace eval ::lyn::js {
             num {
                 set v $V
                 next
-                if {[regexp -nocase {^0[xbo]} $v]} { set v [number $v] }
-                return [list num $at $v]
+                return [list num $at [number $v]]
             }
             str {
                 set v [unescape [string range $V 1 end-1]]
@@ -519,7 +518,7 @@ namespace eval ::lyn::js {
     }
 
     proc number {v} {
-        set v [string tolower $v]
+        set v [string map {_ ""} [string tolower $v]]
         switch -- [string range $v 0 1] {
             0x { return [expr wide($v)] }
             0b {
@@ -540,9 +539,10 @@ namespace eval ::lyn::js {
         variable T; variable V; variable S
         set at $S
         next
-        if {$T eq "id"} { next }
+        set name ""
+        if {$T eq "id"} { set name $V; next }
         set p [params]
-        return [list fn $at $p [blockBody] 0 $async]
+        return [list fn $at $p [blockBody] 0 $async function $name]
     }
 
     proc objectLiteral {} {
@@ -574,7 +574,7 @@ namespace eval ::lyn::js {
                     lappend props [list kv [string trimleft $key "\$"] [assignment]]
                 } elseif {[is (] && $isId} {
                     set p [params]
-                    lappend props [list kv $key [list fn $kAt $p [blockBody] 0 0]]
+                    lappend props [list kv $key [list fn $kAt $p [blockBody] 0 0 function ""]]
                 } elseif {$isId} {
                     set name [string trimleft $raw "\$"]
                     lappend props [list kv $name [list id $kAt $name [expr {[string index $raw 0] eq "\$"}]]]

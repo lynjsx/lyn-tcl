@@ -44,6 +44,7 @@ const web = http.createServer((req, res) => {
     const p = url.pathname;
     if (p === '/echo') { seen.push(1); return json({ method: req.method, url: req.url, headers: req.headers, body: body.toString('utf8'), hex: body.toString('hex') }); }
     if (p === '/seen') return json({ count: seen.length });
+    if (p === '/latin') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=iso-8859-1' }); return res.end(Buffer.from('caf\u00e9', 'latin1')); }
     if (p === '/redirect') return json({}, 302, { Location: '/echo' });
     if (p === '/slow') return setTimeout(() => json({}), 1500);
     if (p === '/mails') return json(mails);
@@ -150,17 +151,25 @@ const redis = net.createServer(s => {
   const bulk = v => v === undefined ? Buffer.from('$-1\r\n') : Buffer.concat([Buffer.from(`$${v.length}\r\n`), v, Buffer.from('\r\n')]);
   const alive = k => { const e = store.get(k); if (e && e.until && e.until < Date.now()) { store.delete(k); return undefined; } return e; };
   const answer = a => {
-    const [cmd, k, ...rest] = [a[0].toString().toUpperCase(), a[1] && a[1].toString(), ...a.slice(2)];
+    // (keys are bytes: latin1 keeps each)
+    const [cmd, k, ...rest] = [a[0].toString().toUpperCase(), a[1] && a[1].toString('latin1'), ...a.slice(2)];
     if (cmd === 'AUTH') { const pass = a[a.length - 1].toString(); authed = pass === 'redis pass'; return authed ? '+OK\r\n' : '-WRONGPASS invalid password\r\n'; }
     if (!authed) return '-NOAUTH Authentication required.\r\n';
     switch (cmd) {
       case 'PING': return '+PONG\r\n';
       case 'SELECT': return '+OK\r\n';
       case 'SET': { const px = rest.length > 2 ? Number(rest[2]) * (/^EX$/i.test(rest[1]) ? 1000 : 1) : 0; store.set(k, { v: rest[0], until: px ? Date.now() + px : 0 }); return '+OK\r\n'; }
+      case 'STRLEN': { const e = alive(k); return `:${e ? e.v.length : 0}\r\n`; }
+      case 'TTL': { const e = alive(k); return `:${!e ? -2 : e.until ? Math.ceil((e.until - Date.now()) / 1000) : -1}\r\n`; }
+      case 'SCAN': { // two pages, the pattern is a prefix and *
+        const all = [...store.keys()].filter(x => alive(x) && x.startsWith(rest[1].toString('latin1').replace(/\*$/, '').replace(/\\(.)/g, '$1')));
+        const half = Math.ceil(all.length / 2), page = k === '0' ? all.slice(0, half) : all.slice(half);
+        return Buffer.concat([Buffer.from('*2\r\n'), bulk(Buffer.from(k === '0' && all.length > 1 ? '7' : '0')), Buffer.from(`*${page.length}\r\n`), ...page.map(x => bulk(Buffer.from(x, 'latin1')))]);
+      }
       case 'GET': { const e = alive(k); return bulk(e && e.v); }
-      case 'DEL': { let n = 0; for (const x of a.slice(1)) n += store.delete(x.toString()) ? 1 : 0; return `:${n}\r\n`; }
-      case 'SADD': { const e = alive(k) || { v: new Set(), until: 0 }; rest.forEach(x => e.v.add(x.toString())); store.set(k, e); return `:${rest.length}\r\n`; }
-      case 'SMEMBERS': { const e = alive(k), l = e ? [...e.v] : []; return Buffer.concat([Buffer.from(`*${l.length}\r\n`), ...l.map(x => bulk(Buffer.from(x)))]); }
+      case 'DEL': { let n = 0; for (const x of a.slice(1)) n += store.delete(x.toString('latin1')) ? 1 : 0; return `:${n}\r\n`; }
+      case 'SADD': { const e = alive(k) || { v: new Set(), until: 0 }; rest.forEach(x => e.v.add(x.toString('latin1'))); store.set(k, e); return `:${rest.length}\r\n`; }
+      case 'SMEMBERS': { const e = alive(k), l = e ? [...e.v] : []; return Buffer.concat([Buffer.from(`*${l.length}\r\n`), ...l.map(x => bulk(Buffer.from(x, 'latin1')))]); }
       case 'EXPIRE': { const e = alive(k); if (e) e.until = Date.now() + Number(rest[0]) * 1000; return `:${e ? 1 : 0}\r\n`; }
       default: return `-ERR unknown command '${cmd}'\r\n`;
     }

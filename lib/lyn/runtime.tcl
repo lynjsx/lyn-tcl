@@ -23,6 +23,14 @@ namespace eval ::lyn::context {
         variable store
         return [dict exists $store $key]
     }
+
+    # {key typed-value …} of everything in it
+    proc all {} {
+        variable store
+        set out [dict create]
+        dict for {k v} $store { dict set out $k [expr {[::lyn::json::is_jval $v] ? $v : [::lyn::json::jstr $v]}] }
+        return $out
+    }
 }
 
 namespace eval ::lyn::browser_runtime {
@@ -49,7 +57,7 @@ namespace eval ::lyn::browser_runtime {
             set p [file join $distDir "${name}.js"]
             if {[file isfile $p]} {
                 set fh [open $p r]
-                fconfigure $fh -encoding utf-8
+                ::lyn::util::text_file $fh
                 dict set files $name [read $fh]
                 close $fh
             }
@@ -57,7 +65,7 @@ namespace eval ::lyn::browser_runtime {
         set stdPath [file join $distDir tcl.json]
         if {[file isfile $stdPath]} {
             set fh [open $stdPath r]
-            fconfigure $fh -encoding utf-8
+            ::lyn::util::text_file $fh
             set raw [read $fh]
             close $fh
             if {![catch {::lyn::json::parse_plain $raw} parsed]} {
@@ -97,7 +105,7 @@ namespace eval ::lyn::browser_runtime {
         _ensure_loaded
         variable version
         set q [dict get $req query]
-        set part [expr {[dict exists $q part] ? [dict get $q part] : ""}]
+        set part [if {[dict exists $q part]} {dict get $q part}]
         if {$part ne ""} {
             if {$part ni {nav hmr}} {
                 return [::lyn::http::response_text "Not Found" 404]
@@ -110,7 +118,7 @@ namespace eval ::lyn::browser_runtime {
         if {$js eq ""} {
             return [::lyn::http::response_text "Runtime asset missing" 500]
         }
-        set reqV [expr {[dict exists $q v] ? [dict get $q v] : ""}]
+        set reqV [if {[dict exists $q v]} {dict get $q v}]
         set cc [expr {$reqV eq $version && $version ne "" ? "public, max-age=31536000, immutable" : "no-cache"}]
         return [::lyn::http::response 200 [list \
             [list "Content-Type" "application/javascript; charset=utf-8"] \
@@ -269,8 +277,11 @@ namespace eval ::lyn::page {
         return "/"
     }
 
+    # JavaScript in a <script>: nothing in it ends the tag, however it is written
+    proc _inline {js} { return [regsub -all -nocase {</(script)} $js {<\\/\1}] }
+
     proc document {bodyHtml opts} {
-        set title [expr {[dict exists $opts title] && [dict get $opts title] ne "" ? [dict get $opts title] : "Lyn-Tcl App"}]
+        set title [if {[dict exists $opts title] && [dict get $opts title] ne ""} {dict get $opts title} else {format %s "Lyn-Tcl App"}]
         set headTags [expr {[dict exists $opts headTags] ? [dict get $opts headTags] : [list]}]
         set componentJs [expr {[dict exists $opts componentJs] ? [dict get $opts componentJs] : ""}]
         set hasInteractive [expr {[dict exists $opts hasInteractive] ? [dict get $opts hasInteractive] : 0}]
@@ -280,8 +291,9 @@ namespace eval ::lyn::page {
         set runtimePath [expr {[dict exists $opts runtimePath] ? [dict get $opts runtimePath] : "/_lyn/lyn.js"}]
         set hmrPath [expr {[dict exists $opts hmrPath] ? [dict get $opts hmrPath] : ""}]
         set layoutChain [expr {[dict exists $opts layoutChain] ? [dict get $opts layoutChain] : [list]}]
-        set cspNonce [expr {[dict exists $opts cspNonce] ? [dict get $opts cspNonce] : ""}]
+        set cspNonce [if {[dict exists $opts cspNonce]} {dict get $opts cspNonce}]
 
+        set bodyAttr [expr {[dict exists $opts bodyStyle] ? " style=\"[::lyn::html::escape [dict get $opts bodyStyle]]\"" : ""}]
         set ver [::lyn::browser_runtime::version]
         set nonceAttr [expr {$cspNonce ne "" ? " nonce=\"[::lyn::html::escape $cspNonce]\"" : ""}]
 
@@ -304,7 +316,8 @@ namespace eval ::lyn::page {
                 lappend headParts "<meta name=\"csrf-token\" content=\"[::lyn::html::escape $csrf]\">"
             }
         }
-        if {[::lyn::permissions::is_active] || [string first "_can(" $componentJs] >= 0} {
+        # (only for a page whose browser code asks: the list is in the database, which other pages may not need)
+        if {[string first "_can(" $componentJs] >= 0} {
             set perms [::lyn::permissions::effective_permissions]
             set pItems [list]
             foreach pr $perms { lappend pItems [::lyn::json::jstr $pr] }
@@ -315,7 +328,10 @@ namespace eval ::lyn::page {
 
         set scripts ""
         set needsRuntime [expr {$hasInteractive || $navigation eq "spa" || $hmrPath ne ""}]
-        if {$needsRuntime} {
+        if {$needsRuntime && [dict exists $opts inlineRuntime]} {
+            # For a page that can't load anything: its frame belongs to no site
+            append scripts "\n<script data-lyn-runtime>\n[_inline [::lyn::browser_runtime::source_for lyn]]\n</script>"
+        } elseif {$needsRuntime} {
             append scripts "\n<script src=\"[::lyn::html::escape $runtimePath]?v=[::lyn::html::escape $ver]\" data-lyn-runtime${nonceAttr}></script>"
         }
         if {$navigation eq "spa"} {
@@ -328,11 +344,10 @@ namespace eval ::lyn::page {
         if {$componentJs ne ""} {
             set prelude [::lyn::browser_runtime::inline_prelude $componentJs $hasLive]
             set fullInline [expr {$prelude ne "" ? "${prelude}\n${componentJs}" : $componentJs}]
-            set safeInline [string map {"</script" "<\\/script" "</SCRIPT" "<\\/SCRIPT"} $fullInline]
-            append scripts "\n<script data-lyn-components${nonceAttr}>\n${safeInline}\n</script>"
+            append scripts "\n<script data-lyn-components${nonceAttr}>\n[_inline $fullInline]\n</script>"
         }
 
-        return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n[join $headParts "\n"]\n</head>\n<body>\n${bodyHtml}${scripts}\n</body>\n</html>"
+        return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n[join $headParts "\n"]\n</head>\n<body$bodyAttr>\n${bodyHtml}${scripts}\n</body>\n</html>"
     }
 }
 
@@ -343,6 +358,7 @@ namespace eval ::lyn::component {
     variable req_js_order [list]
     variable req_has_interactive 0
     variable req_has_live 0
+    variable req_live_from ""
     variable debug_mode 0
 
     # Active render contexts stack (for nested component renders)
@@ -367,6 +383,7 @@ namespace eval ::lyn::component {
         variable req_js_order
         variable req_has_interactive
         variable req_has_live
+        variable req_live_from ""
         variable ctx_stack
         set req_seq 0
         set req_js [dict create]
@@ -483,6 +500,24 @@ namespace eval ::lyn::component {
         return $v
     }
 
+    # The number that the live values of a page go on from: the newest event before anything on the page was read. What is
+    # published while the page is made comes after it, so the browser hears of that. While nobody can read it, the page is shown
+    # all the same: with 0, as the browser asks for what is new from there on
+    proc live_from {} {
+        variable req_live_from
+        if {$req_live_from eq "" && [catch {::lyn::live::current_cursor} req_live_from opts]} {
+            ::lyn::app::_log_error {method LIVE path events} $req_live_from [dict get $opts -errorinfo]
+            set req_live_from 0
+        }
+        return $req_live_from
+    }
+
+    # Whether a component may show live values. One of Tcl code doesn't say
+    proc _may_be_live {entry} {
+        if {![dict exists $entry spec]} { return [llength $::lyn::live::rules] }
+        return [expr {[dict get $entry spec live] || [dict exists $entry spec liveInside]}]
+    }
+
     proc ctx_live {ctxVar stateKey channels initialJval rpcName {rpcArgs {}}} {
         upvar 1 $ctxVar ctx
         dict set ctx state $stateKey $initialJval
@@ -490,12 +525,11 @@ namespace eval ::lyn::component {
         foreach ch $channels { lappend chList [::lyn::json::jstr $ch] }
         set argList [list]
         foreach a $rpcArgs { lappend argList $a }
-        set cur [expr {[info commands ::lyn::live::current_cursor] ne "" ? [::lyn::live::current_cursor] : 0}]
         set liveSpec [::lyn::json::obj \
             channels [::lyn::json::jarr $chList] \
             rpc [::lyn::json::jstr $rpcName] \
             args [::lyn::json::jarr $argList] \
-            cursor [::lyn::json::jint $cur] \
+            cursor [::lyn::json::jint [live_from]] \
         ]
         dict set ctx live $stateKey $liveSpec
         dict set ctx hasLive 1
@@ -514,7 +548,7 @@ namespace eval ::lyn::component {
     # Balanced single-root HTML check (prevents unnecessary display:contents wrapper on single-root layouts)
     proc _is_single_root_element {html} {
         set s [string trim $html]
-        if {![regexp {^<([A-Za-z][A-Za-z0-9\-]*)(\s[^>]*)?>} $s openMatch tagName]} {
+        if {![regexp {^<([A-Za-z][A-Za-z0-9\-]*)(\s[^>]*)?/?>} $s openMatch tagName]} {
             return 0
         }
         set voidTags {area base br col embed hr img input link meta param source track wbr}
@@ -582,6 +616,7 @@ namespace eval ::lyn::component {
         set isInteractive [expr {[dict exists $entry isInteractive] ? [dict get $entry isInteractive] : 0}]
         set minJs [expr {[dict exists $entry minifiedJs] ? [dict get $entry minifiedJs] : ""}]
         set renderer [dict get $entry renderer]
+        if {[_may_be_live $entry]} { live_from }
 
         incr req_seq
         set peId "p${req_seq}"

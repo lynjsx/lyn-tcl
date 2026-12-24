@@ -2,7 +2,7 @@
 
 namespace eval ::lyn {
     variable root_dir [file normalize [file join [file dirname [info script]] .. ..]]
-    variable version "0.2.4"
+    variable version "0.3.0"
 
     proc root_dir {} {
         variable root_dir
@@ -76,7 +76,7 @@ namespace eval ::lyn::html {
             foreach it [::lyn::json::jval $v] { if {[::lyn::ssr::on $it]} { lappend out [::lyn::ssr::shown $it] } }
         } else {
             foreach {k it} [::lyn::json::jval $v] {
-                if {[::lyn::ssr::on $it]} { lappend out [expr {[string is digit $k] ? [::lyn::ssr::shown $it] : $k}] }
+                if {[::lyn::ssr::on $it]} { lappend out [if {[string is digit $k]} {::lyn::ssr::shown $it} else {set k}] }
             }
         }
         return [join $out " "]
@@ -108,12 +108,12 @@ namespace eval ::lyn::html {
             return " style=\"[escape [join $out ";"]]\""
         }
         if {$name eq "class"} {
-            set cls [expr {$type in {array object} ? [_tokens $v] : [::lyn::ssr::shown $v]}]
+            set cls [if {$type in {array object}} {_tokens $v} else {::lyn::ssr::shown $v}]
             return [expr {$cls eq "" ? "" : " class=\"[escape $cls]\""}]
         }
         if {$type eq "bool"} { return " $name" }
-        set text [expr {$type in {array object} ? [_tokens $v] : [::lyn::ssr::shown $v]}]
-        if {$lower in {href xlink:href src action formaction poster cite srcset}} { set text [safe_url $text $lower] }
+        set text [if {$type in {array object}} {_tokens $v} else {::lyn::ssr::shown $v}]
+        if {$lower in {href xlink:href src action formaction poster cite srcset data}} { set text [safe_url $text $lower] }
         return " $name=\"[escape $text]\""
     }
 
@@ -182,22 +182,16 @@ namespace eval ::lyn::html {
 
     proc url_decode {str {plusAsSpace 1}} {
         if {$plusAsSpace} { set str [string map {"+" " "} $str] }
-        set out ""
-        set len [string length $str]
-        for {set i 0} {$i < $len} {incr i} {
-            set ch [string index $str $i]
-            if {$ch eq "%" && $i + 2 < $len} {
-                set hex [string range $str [expr {$i + 1}] [expr {$i + 2}]]
-                if {[string is xdigit -strict $hex]} {
-                    scan $hex %x byte
-                    append out [binary format c $byte]
-                    incr i 2
-                    continue
-                }
-            }
-            append out $ch
+        # (text that isn't the bytes of a request)
+        if {[regexp {[^\x00-\xff]} $str]} { set str [::lyn::util::utf8 $str] }
+        set pieces [split $str %]
+        set out [lindex $pieces 0]
+        foreach piece [lrange $pieces 1 end] {
+            if {[regexp {^[0-9A-Fa-f]{2}} $piece hex]} {
+                append out [format %c [scan $hex %x]] [string range $piece 2 end]
+            } else { append out % $piece }
         }
-        return [encoding convertfrom utf-8 $out]
+        return [::lyn::util::text $out]
     }
 
     proc parse_query {qs} {
@@ -264,7 +258,7 @@ namespace eval ::lyn::csv {
             set idx 0
             foreach h $headers {
                 if {$h ne ""} {
-                    dict set row $h [expr {$idx < [llength $vals] ? [string trim [lindex $vals $idx]] : ""}]
+                    dict set row $h [if {$idx < [llength $vals]} {string trim [lindex $vals $idx]}]
                 }
                 incr idx
             }
@@ -308,20 +302,31 @@ namespace eval ::lyn::csv {
 }
 
 namespace eval ::lyn::util {
+    # Tcl 9 gives up at bytes that aren't UTF-8 and at half a character. Tcl 8 goes on, and so does Lyn on both
+    variable tcl9 [expr {[info tclversion] >= 9}]
+    variable lenient [if {$tcl9} {list -profile tcl8}]
+    # The text of bytes that a visitor, a file or another server sent
+    proc text {bytes} { variable lenient; return [encoding convertfrom {*}$lenient utf-8 $bytes] }
+    # Makes an open file one of such text
+    proc text_file {fh args} { variable lenient; fconfigure $fh -encoding utf-8 {*}$lenient {*}$args }
+
     # The bytes of a text. Tcl 8.5 has no characters beyond \uffff: it keeps the bytes of one it reads as four
-    # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive.
+    # characters, and \ud83d\ude42 from JSON as two. Both leave as the real character, so that emoji survive. On some machines
+    # the last three of those four are \uff80-\uffbf: 0x80-0xbf with its sign. (Tcl 9 has them; there only halves are left)
+    variable beyond "[if {!$tcl9} {format %s "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}|"}]\[\ud800-\udfff\]"
     proc utf8 {text} {
-        set bytes [encoding convertto utf-8 $text]
-        if {![regexp "\[\xf0-\xf4\]\[\x80-\xbf\]{3}|\[\ud800-\udbff\]\[\udc00-\udfff\]" $text]} { return $bytes }
+        variable beyond; variable lenient
+        set bytes [encoding convertto {*}$lenient utf-8 $text]
+        if {![regexp $beyond $text]} { return $bytes }
         set out ""
         set at 0
-        set pattern "\xc3\[\xb0-\xb4\](?:\xc2\[\x80-\xbf\]){3}|\xed\[\xa0-\xaf\]\[\x80-\xbf\]\xed\[\xb0-\xbf\]\[\x80-\xbf\]"
+        set pattern "\xc3\[\xb0-\xb4\](?:(?:\xc2|\xef\xbe)\[\x80-\xbf\]){3}|\xed\[\xa0-\xaf\]\[\x80-\xbf\]\xed\[\xb0-\xbf\]\[\x80-\xbf\]"
         foreach span [regexp -all -inline -indices $pattern $bytes] {
             foreach {from to} $span {}
             append out [string range $bytes $at [expr {$from - 1}]]
-            binary scan [string range $bytes $from $to] cu* b
-            if {[llength $b] == 8} {
-                append out [binary format c4 [list [expr {[lindex $b 1] + 0x40}] [lindex $b 3] [lindex $b 5] [lindex $b 7]]]
+            binary scan [string map {"\xef\xbe" "" "\xc2" "" "\xc3" ""} [string range $bytes $from $to]] cu* b
+            if {[llength $b] == 4} {
+                append out [binary format c4 [list [expr {[lindex $b 0] + 0x40}] [lindex $b 1] [lindex $b 2] [lindex $b 3]]]
             } else {
                 foreach {_ b1 b2 _ b4 b5} $b {}
                 set cp [expr {0x10000 + (((($b1 & 0x0f) << 6) | ($b2 & 0x3f)) << 10) + ((($b4 & 0x0f) << 6) | ($b5 & 0x3f))}]
@@ -330,7 +335,9 @@ namespace eval ::lyn::util {
             }
             set at [expr {$to + 1}]
         }
-        return [append out [string range $bytes $at end]]
+        append out [string range $bytes $at end]
+        # Half of such a character isn't text: a reader would give up on all of it
+        return [regsub -all "\xed\[\xa0-\xbf\]\[\x80-\xbf\]" $out "\xef\xbf\xbd"]
     }
 
     # The folder for temporary files: TMPDIR, or else the system's own
@@ -346,7 +353,7 @@ namespace eval ::lyn::util {
     proc private_temp_file {prefix {data ""} {binary 1}} {
         set path [file join [temp_dir] "lyn-${prefix}-[::lyn::crypto::random_hex 16]"]
         set fh [open $path {WRONLY CREAT EXCL} 0600]
-        if {$binary} { fconfigure $fh -translation binary } else { fconfigure $fh -encoding utf-8 }
+        if {$binary} { fconfigure $fh -translation binary } else { text_file $fh }
         puts -nonewline $fh $data
         close $fh
         return $path
@@ -373,7 +380,7 @@ namespace eval ::lyn::util {
                 if {[string length $out] >= 2} { break }
             }
         }
-        return [expr {$out ne "" ? $out : "U"}]
+        return [if {$out ne ""} {set out} else {format %s "U"}]
     }
     proc date_iso {{ts ""}} {
         if {$ts eq ""} { set ts [clock seconds] }
@@ -391,24 +398,45 @@ namespace eval ::lyn::util {
         if {$ts eq "" || $ts == 0} { return "" }
         return [clock format $ts -format "%b %d, %H:%M" -gmt 1]
     }
+    # Whether a path is in a folder. (Not with `string match`: a folder may be called "shop [old]")
+    proc is_below {dir path} { return [expr {[string first "$dir/" $path] == 0}] }
     proc slugify {str} {
         set s [string tolower [string trim $str]]
         regsub -all {[^a-z0-9]+} $s "_" s
         set s [string trim $s "_"]
-        return [expr {$s ne "" ? $s : "item"}]
+        return [if {$s ne ""} {set s} else {format %s "item"}]
+    }
+    # A text without the white space around it. `string trim` alone differs between the versions of Tcl: 8.6 takes NUL away too,
+    # and "2" with a NUL behind it isn't the id 2
+    proc trim {text} { return [string trim $text " \t\n\v\f\r"] }
+    # The whole number that a text writes, as people write it, or "" when it is none or needs more than 64 bits. Tcl's own
+    # checks aren't enough for what a visitor sends: 010 would count as 8, 0x1f as a number, and 2^63 would become negative
+    proc whole {v} {
+        if {![regexp {^\s*([+-]?)0*([0-9]+)\s*$} $v -> sign digits]} { return "" }
+        set n [if {$sign eq "-" && $digits ne "0"} {set _ "-$digits"} else {set digits}]
+        return [if {$n > 9223372036854775807 || $n < -9223372036854775808} {} else {set n}]
+    }
+    # The number that a text writes, with or without decimals, or "": 08.50 is 8.5; 0x1f, NaN, Inf and 1e999 are none
+    proc decimal {v} {
+        set n [whole $v]
+        if {$n ne ""} { return $n }
+        if {![regexp {^\s*([+-]?)0*([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\s*$} $v -> sign digits e]} { return "" }
+        if {![string match *.* $digits] && $e eq ""} { append digits .0 }
+        if {[catch {expr {double("$sign$digits$e")}} n] || $n == Inf || $n == -Inf} { return "" }
+        return $n
     }
     proc as_int {v {def 0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }
-        set v [string trim "$v"]
-        if {[string is wideinteger -strict $v]} { return [expr {wide($v)}] }
-        if {[string is double -strict $v]} { return [expr {wide(round(double($v)))}] }
-        return $def
+        set n [whole $v]
+        if {$n ne ""} { return $n }
+        set n [decimal $v]
+        # Compared with 2^63 as a double: how Tcl 8.6.17 compares 2^63 with a whole number depends on the processor
+        return [expr {$n eq "" || abs($n) >= 9223372036854775808.0 ? $def : round($n)}]
     }
     proc as_double {v {def 0.0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }
-        set v [string trim "$v"]
-        if {[string is double -strict $v]} { return [expr {double($v)}] }
-        return $def
+        set n [decimal $v]
+        return [expr {$n eq "" ? $def : double($n)}]
     }
     proc as_bool {v {def 0}} {
         if {[::lyn::json::is_jval $v]} { set v [::lyn::json::unwrap $v] }

@@ -18,15 +18,19 @@
 | Text in markup | Escaped. There is no attribute for raw HTML, and `javascript:` addresses are refused. `Page::head` is the exception: it takes HTML as it is |
 | Server functions | Only those that a handler calls answer. They take `POST` with JSON and `X-Lyn-Rpc: 1` from the same site, with at most 1 MB and 64 levels. Types of arguments are checked |
 | Other sites | `POST`, `PUT`, `PATCH` and `DELETE` are refused when a page of another site sent them |
-| Guards | One that is misspelled, or stands where nobody asks it, is a compile error. A middleware that isn't registered refuses |
+| Guards | One that is misspelled, also only in small letters, or stands where nobody asks it, is a compile error. A middleware that isn't registered refuses |
 | Sessions | Random id, `HttpOnly`, `SameSite=Lax`, `Secure` in production and over HTTPS; a new id at each sign-in |
+| Forms | At most 1 MB, a form with files 50 MB. What is larger is refused before it is read |
+| Settings | An `.env` that is there and can't be read stops the app: it may be the one that says `APP_ENV=production`. A name in `APP_ENV` that Lyn doesn't know counts as production |
 | Passwords | PBKDF2 with SHA-256, 600,000 rounds, compared in constant time. The hash never leaves with `::lyn::auth::user` |
 | SQL | Values go separately from the text; names of tables and columns are checked |
 | Files | Paths can't leave `public` or a disk's folder. Files that start with a dot aren't served |
 | Mail | No line breaks in addresses and subjects; certificates are checked |
-| Redirects | Stay on the site, unless you say otherwise |
-| Errors | In production the visitor reads "Internal Server Error" |
-| Studio, hot reloading | For [this computer](#your-development-server), never in production |
+| Redirects | Stay on the site, unless you say otherwise. An address with a control character is refused in every case |
+| Errors | The visitor reads "Internal Server Error". Only a browser on [this computer](#your-development-server) gets the message, while you develop. There, in Studio and in the Admin Console it has no passwords of addresses and no secret settings |
+| Studio, hot reloading | For [this computer](#your-development-server), never in production. [What Studio keeps](studio.md#activity) of mails is for your user only |
+| Demos of others' components | Run only [where the system confines them](studio.md#the-ui-kit-and-the-online-explorer) |
+| Admin console | In production always with a sign-in; ten tries a minute, new session at each one, out at once when the account changes |
 
 ## Headers
 
@@ -37,11 +41,11 @@ There is no `Content-Security-Policy` until you set one. This one fits apps with
 need `'unsafe-inline'`:
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 10.0.0.0/8}]
-        ::lyn::app::use $app [list ::lyn::middleware::security_headers_mw {
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 10.0.0.0/8}]
+        ::lyn::app::use $appId [list ::lyn::middleware::security_headers_mw {
             csp "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'"
             frameOptions SAMEORIGIN
         }]
@@ -50,7 +54,7 @@ namespace eval shop {
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 | Option | Default |
@@ -67,17 +71,20 @@ namespace eval shop {
 `trusted_proxies_mw`, as above, takes addresses and ranges. Only requests from these may say who the visitor is (`X-Forwarded-For`) and that
 HTTPS was used (`X-Forwarded-Proto`). Without it every visitor has the proxy's address, so they share one rate limit.
 
+The proxy has to send them: nginx needs `proxy_set_header Host $host;` and
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, Apache `ProxyPreserveHost On`; Caddy does it by itself.
+
 ## Your development server
 
-Studio, hot reloading, the Admin Console with `requireLogin 0` and its [quick sign-in](admin.md#the-quick-sign-in) answer only you, at this
-computer:
+Studio, hot reloading, the Admin Console while nothing says who may come in, and its [sign-in with one click](admin.md#signing-in-with-one-click)
+answer only you, at this computer, and only you read the message of an error:
 
 - The connection comes from this computer. `trusted_proxies_mw` has no say in that.
 - No header names a visitor elsewhere. Lyn reads `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
   `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` and `X-Forwarded-Host`, which tunnels such as ngrok and cloudflared send. The refusal
   names the one it found.
 
-A `guard` of your own on Studio or the console decides alone, so check there who may come in.
+A `guard` of your own on Studio or the console decides alone, so check there who may come in. It doesn't open the messages of errors.
 
 **What Lyn can't detect:** whatever passes on no address looks like your own browser, and opens these tools to its visitors. Never put one of
 these in front of a development server that others can reach:
@@ -98,7 +105,7 @@ A proxy that sends `Via` or `X-Forwarded-Proto` and no address is refused.
 ## Requests to other servers
 
 ```tcl
-# preview.tcl
+# app/preview.tcl
 namespace eval shop {
     # A visitor gave the address: servers inside your own network are refused
     proc page_title {url} {
@@ -110,6 +117,8 @@ namespace eval shop {
 ```
 
 Redirects aren't followed. `::lyn::outbound::request $method $url $headers $body $timeout 1` lets a call into your own network.
+`::lyn::outbound::validate_url $url` makes no request and only looks at how the address is written: a name that belongs to a server inside your
+network passes it.
 
 ## Secrets
 

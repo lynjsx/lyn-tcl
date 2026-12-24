@@ -186,7 +186,7 @@ namespace eval ::lyn::graph {
     }
 
     proc _display {root path} {
-        if {[string match "$root/*" $path]} { return [string range $path [expr {[string length $root] + 1}] end] }
+        if {[::lyn::util::is_below $root $path]} { return [string range $path [expr {[string length $root] + 1}] end] }
         return $path
     }
 
@@ -305,7 +305,7 @@ namespace eval ::lyn::graph {
                     if {$kind ne "context" || [llength $words] < 1} { continue }
                     if {![regexp {^"?([^"$\[]+)"?$} [_word [lindex $words 0]] -> key]} { continue }
                     set has [expr {[llength $words] > 1}]
-                    lappend decls [list $var $key [expr {$has ? [_word [lindex $words 1]] : ""}] $has]
+                    lappend decls [list $var $key [if {$has} {_word [lindex $words 1]}] $has]
                 }
             }
         }

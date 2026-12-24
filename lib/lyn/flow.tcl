@@ -192,7 +192,7 @@ namespace eval ::lyn::flow {
             foreach {words i} [command $i] {}
             set raw [string range $s $at [expr {$i - 1}]]
             set name [text [lindex $words 0]]
-            set target [expr {[llength $words] > 1 ? [text [lindex $words 1]] : ""}]
+            set target [if {[llength $words] > 1} {text [lindex $words 1]}]
             set plain [regexp {^[A-Za-z_][A-Za-z0-9_]*$} $target]
             switch -- $name {
                 return {

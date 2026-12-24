@@ -122,6 +122,191 @@ proc Home {} {
         foreach {code text} {202 Accepted 408 "Request Timeout" 409 Conflict 502 "Bad Gateway" 299 OK 499 Error} { assert_eq [::lyn::http::status_text $code] $text }
     }
 
+    variable server_app {
+        app/boot.tcl {
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::db::connect sqlite:$rootDir/app.sqlite
+        ::lyn::db::execute {CREATE TABLE IF NOT EXISTS seen (who TEXT)}
+        ::lyn::app::use $appId ::app::who
+    }
+    # Who asks is in a header, as from a proxy that signs people in
+    proc who {req next} {
+        set name [::lyn::http::header $req X-Name ""]
+        if {$name ne ""} { ::lyn::auth::set_propagated_user [dict create id 1 name $name] }
+        return [{*}$next $req]
+    }
+    proc me {} { set u [::lyn::auth::user]; return [expr {$u eq "" ? "nobody" : [dict get $u name]}] }
+}
+}
+        ui/pages/index.lynt {
+namespace eval app::pages {
+    proc Home {} {
+        set note [state "\n\nsecond"]
+        set yes [jbool 1]
+        set list [jarr [list [jint 1]]]
+        return (<form><textarea name="a" value={$note}></textarea><textarea name="b" value={$yes}></textarea><textarea name="c" value={"\r\n<b>"}></textarea><textarea name="d" value={"plain"}></textarea><textarea name="e" value={$list}></textarea></form>)
+    }
+}
+}
+        ui/api/all.lynt {
+namespace eval app::api {
+    # @Route("GET", "/go")
+    proc go {next:string {away:bool false}} { return [::lyn::http::response_redirect $next 302 $away] }
+    # An answer that the app puts together itself, with nobody to look at its headers
+    # @Route("GET", "/by-hand")
+    proc by_hand {next:string {how:string new}} {
+        if {$how eq "new"} { return [::lyn::http::response 302 [list [list location $next]] ""] }
+        if {$how eq "with"} { return [::lyn::http::with_header [::lyn::http::response_text x 302] Location $next] }
+        if {$how eq "set"} { return [::lyn::http::set_header [::lyn::http::response_text x 302] Location $next] }
+        set res [::lyn::http::response_text fine 302]
+        dict lappend res headers [list [if {$how eq "name"} {set next} else {format Location}] $next]
+        return $res
+    }
+    # @Route("GET", "/header")
+    proc header {} { return [::lyn::http::response 200 [list [list X-Name "na\u00efve \u65e5\u012f"]] fine] }
+    # @Route("GET", "/says/{path}")
+    proc says {path:string {text:string ""}} { return [::lyn::json::jstr "$path $text [::app::me]"] }
+    # @Route("POST", "/says")
+    proc says_all {text:string req} { return [::lyn::json::jstr $text] }
+    # @Route("GET", "/slow")
+    proc slow {} {
+        set before [::app::me]
+        ::lyn::db::transaction {
+            ::lyn::db::execute {INSERT INTO seen (who) VALUES (?)} [list $before]
+            after 700 {set ::app::done 1}
+            vwait ::app::done
+        }
+        return "$before, then [::app::me]"
+    }
+    # @Route("GET", "/fast")
+    proc fast {} { ::lyn::db::execute {INSERT INTO seen (who) VALUES (?)} [list [::app::me]]; return [::app::me] }
+    # @Route("GET", "/seen")
+    proc seen {} { return [::lyn::json::from_rows [::lyn::db::query {SELECT who FROM seen}]] }
+    # @Route("GET", "/breaks")
+    proc breaks {} { after 100 {set ::app::done 2}; vwait ::app::done; error "it broke" }
+}
+}
+    }
+    # Sends a request and leaves the connection open: its channel
+    proc _send_to {url path {name ""}} {
+        set c [socket 127.0.0.1 [lindex [split $url :] end]]
+        fconfigure $c -translation binary
+        puts -nonewline $c "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n[if {$name ne ""} {format %s "X-Name: $name\r\n"}]\r\n"
+        flush $c
+        return $c
+    }
+    proc _answer_of {chan} { set text [read $chan]; close $chan; return $text }
+    proc _body_of {answer} { return [string range $answer [expr {[string first "\r\n\r\n" $answer] + 4}] end] }
+
+    test_case "The server: a redirect goes where the app may send people, whatever is in the address, and a header ends where it ends" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            # \u012f and \u010a end in the bytes of a slash and of a line's end
+            foreach {next want} {
+                /%C4%AF/other.example /%C4%AF/other.example /%C4%8D%C4%8ASet-Cookie:a=b /%C4%8D%C4%8ASet-Cookie:a=b /caf%C3%A9?a=%C3%BC /caf%C3%A9?a=%C3%BC /%F0%9F%8D%B5 /%F0%9F%8D%B5 /plain?a=1%26b=2 /plain?a=1&b=2
+            } {
+                set answer [_answer_of [_send_to $url /go?next=$next]]
+                assert_contains $answer "HTTP/1.1 302" $next
+                assert_contains $answer "\r\nLocation: $want\r\n" $next
+                assert_not_contains $answer "\r\nSet-Cookie:a=b" $next
+            }
+            foreach next {//other.example https://other.example %20//other.example %09//other.example /%09/other.example /%0a/other.example %01//other.example %00//other.example /%5Cother.example %5C%5Cother.example /%0d%0aSet-Cookie:a=b %C2%85//other.example /%7F/x} {
+                set answer [_answer_of [_send_to $url /go?next=$next]]
+                assert_true {![regexp -nocase -line {^Location:} $answer]} "$next: [string range $answer 0 200]"
+                assert_not_contains $answer "\r\nSet-Cookie:a=b" $next
+            }
+            # Where the app says that it may go elsewhere: still in one line
+            assert_contains [_answer_of [_send_to $url /go?away=1&next=https://other.example/%C4%AF]] "\r\nLocation: https://other.example/%C4%AF\r\n"
+            set answer [_answer_of [_send_to $url /go?away=1&next=https://other.example/%0d%0aSet-Cookie:a=b]]
+            assert_contains $answer "HTTP/1.1 400"
+            assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} $answer]}
+            foreach how {new with set raw} {
+                foreach {next want} {/%C4%AF/other.example /%C4%AF/other.example /%C4%8D%C4%8ASet-Cookie:a=b /%C4%8D%C4%8ASet-Cookie:a=b /a%2520b /a%20b} {
+                    set answer [_answer_of [_send_to $url /by-hand?how=$how&next=$next]]
+                    assert_contains [string map {location: Location:} $answer] "\r\nLocation: $want\r\n" "$how $next"
+                }
+                set answer [_answer_of [_send_to $url /by-hand?how=$how&next=/%0d%0aSet-Cookie:a=b]]
+                assert_true {[regexp {^HTTP/1.1 [45]00 } $answer]} $how
+                assert_true {![regexp -nocase -line {^(Location|Set-Cookie):} $answer]} $how
+            }
+            assert_contains [_answer_of [_send_to $url /by-hand?how=name&next=a%20b]] "HTTP/1.1 500"
+            assert_contains [_answer_of [_send_to $url /header]] "X-Name: [::lyn::util::utf8 "na\u00efve \u65e5\u012f"]\r\n"
+
+            # What a browser reads in a <textarea>: the first line break isn't part of it, so there is one more
+            set html [_body_of [_answer_of [_send_to $url /]]]
+            foreach {name text} [list a "\n\n\nsecond" b 1 c "\n\r\n&lt;b&gt;" d plain e Array] {
+                assert_true {[regexp "<textarea\[^>\]* name=\"$name\"\[^>\]*>(\[^<\]*)</textarea>" $html -> got]} $name
+                assert_eq $got $text $name
+            }
+        }
+        file delete -force $dir
+    }
+
+    test_case "The server: bytes that aren't UTF-8 are taken as they are in every part of a request, and half a character harms nobody" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        set odd "a\xffz\xc3("
+        set want [::lyn::util::utf8 $odd]
+        with_server $dir {
+            assert_eq [_body_of [_answer_of [_send_to $url /says/a%FFz%C3%28?text=$odd $odd]]] "\"$want $want $want\""
+            foreach {type body} [list application/x-www-form-urlencoded text=$odd application/x-www-form-urlencoded text=a%FFz%C3%28 application/json "{\"text\":\"$odd\"}" \
+                "multipart/form-data; boundary=x" "--x\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n$odd\r\n--x--\r\n"] {
+                set c [socket 127.0.0.1 [lindex [split $url :] end]]
+                fconfigure $c -translation binary
+                puts -nonewline $c "POST /says HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: $type\r\nContent-Length: [string length $body]\r\n\r\n$body"
+                flush $c
+                assert_eq [_body_of [_answer_of $c]] "\"$want\"" $type
+            }
+            # Both halves of an emoji are one character, one of them alone is U+FFFD
+            foreach {given said} [list {\ud83c\udf75} "\xf0\x9f\x8d\xb5" {\uD83C\uDF75x} "\xf0\x9f\x8d\xb5x" {\ud83c} "\xef\xbf\xbd" {\udf75\ud83c} "\xef\xbf\xbd\xef\xbf\xbd" {\ud83c\u007a} "\xef\xbf\xbdz" {\ud83c\ud83c\udf75} "\xef\xbf\xbd\xf0\x9f\x8d\xb5"] {
+                set res [::lyn::outbound::request POST $url/says {Content-Type application/json} "{\"text\":\"$given\"}" 5000 1]
+                assert_eq "[dict get $res status] [dict get $res bytes]" "200 \"$said\"" $given
+            }
+        }
+        file delete -force $dir
+    }
+
+    test_case "The server: a handler that waits keeps its user and its transaction, also when somebody else asks meanwhile" {
+        variable server_app
+        clean_slate
+        set dir [make_project $server_app {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            set one [_send_to $url /slow ann]
+            after 150
+            set two [_send_to $url /fast bob]
+            set three [_send_to $url /fast]
+            # One who doesn't wait for the answer, and one whose handler waits and fails
+            close [_send_to $url /slow eve]
+            set four [_send_to $url /breaks zoe]
+            set five [_send_to $url /fast cat]
+            assert_eq [_body_of [_answer_of $one]] {"ann, then ann"}
+            assert_eq [_body_of [_answer_of $two]] {"bob"}
+            assert_eq [_body_of [_answer_of $three]] {"nobody"}
+            assert_contains [_answer_of $four] "HTTP/1.1 500"
+            assert_eq [_body_of [_answer_of $five]] {"cat"}
+            assert_eq [_body_of [_answer_of [_send_to $url /seen]]] {[{"who":"ann"},{"who":"bob"},{"who":"nobody"},{"who":"eve"},{"who":"cat"}]}
+        }
+        file delete -force $dir
+    }
+
+    test_case "Coroutines: a handler may use one, and it sees the same user" {
+        if {[info commands ::coroutine] eq ""} { return }
+        lassign [_whoami_app] app t
+        ::lyn::rpc::register walk [dict create handler [list apply {{args req} {
+            coroutine ::steps apply {{} { yield [::lyn::auth::user]; yield [::lyn::auth::user] }}
+            set u [::steps]
+            rename ::steps ""
+            return [dict get $u name]
+        }}]]
+        ::lyn::testing::acting_as $t {id 7 name ann}
+        assert_eq [dict get [rpc_json [::lyn::testing::rpc $t walk]] result] ann
+        assert_eq [::lyn::auth::user] ""
+    }
+
     test_case "Layouts: those of a page's folder stand inside the ones above" {
         lassign [make_app {
             ui/pages/layout.lynt "proc Site {children} { Page::title Site\n return (<main>{\$children}</main>) }"
@@ -145,6 +330,20 @@ proc Home {} {
         assert_contains $errors "One page is enough"
     }
 
+    test_case "Pages: read, or sent a form, and nothing else" {
+        lassign [make_app {ui/pages/index.lynt {proc Home {} {
+            set name [state "0 7"]
+            return (<main><b>{initials($name)}</b></main>)
+        }}}] app t
+        foreach {method path status} {GET / 200 HEAD / 200 POST / 200 PUT / 405 DELETE / 405 FOO / 405 FOO /none 404} {
+            set res [::lyn::testing::request $t $method $path]
+            assert_eq [dict get $res status] $status "$method $path"
+            assert_eq [::lyn::http::get_header $res Allow] [if {$status == 405} {format "GET, HEAD, POST"}] "$method $path"
+        }
+        # (07 is no number here)
+        assert_contains [regsub -all {<!--.*?-->} [dict get [::lyn::testing::get $t /] body] ""] ">07</b>"
+    }
+
     test_case "Validation: between counts text and lists, and compares numbers" {
         foreach {value rules ok} {5 integer|between:1,9 1 12 integer|between:1,9 0 2.5 numeric|between:1,9 1 x numeric|between:1,9 0 abc between:1,3 1 abcd between:1,3 0} {
             assert_eq [expr {![catch {::lyn::validator::validate [dict create n $value] [dict create n $rules]}]}] $ok "$value $rules"
@@ -160,8 +359,36 @@ proc Home {} {
             assert_eq [::lyn::schedule::is_due $time $sunday] $due $time
         }
         assert_eq [::lyn::schedule::is_due "0 3 * * 7" [expr {$sunday + 86400}]] 0 Monday
+        # As cron has it: 5/15 is from 5 on, and a day with a step isn't a day that is named
+        foreach {time same} {
+            "5/15 * * * *" "5,20,35,50 * * * *"   "0 20/2 * * *" "0 20,22 * * *"      "0 0 28/2 * *" "0 0 28,30 * *"   "0 0 * 11/1 *" "0 0 * 11,12 *"
+            "0 0 * * 5/1" "0 0 * * 5,6,7"         "0 0 * * 2/5" "0 0 * * 0,2"         "0 0 * * */3" "0 0 * * 0,3,6"    "0 0 * * */7" "0 0 * * 0"
+            "7/2147483648 * * * *" "7 * * * *"    "0 0 1-7/1 * *" "0 0 1-7 * *"
+        } {
+            # (every 23 hours of 2026, so that each hour comes)
+            for {set at 1767225600} {$at < 1767225600 + 366 * 86400} {incr at 82800} {
+                foreach minute {0 5 7 20} {
+                    set when [expr {$at + $minute * 60}]
+                    assert_eq [::lyn::schedule::is_due $time $when] [::lyn::schedule::is_due $same $when] "$time at [clock format $when -gmt 1]"
+                }
+            }
+        }
+        foreach {time dates} {
+            "0 0 */2 * 1"  {2026-06-01 2026-06-15 2026-06-29 2026-07-13}
+            "0 0 13 * */5" {2026-09-13 2026-11-13 2026-12-13 2027-06-13}
+            "0 0 13 * 5"   {2026-06-05 2026-06-12 2026-06-13 2026-06-19}
+            "5/25 9 * * *" {2026-06-01 2026-06-01 2026-06-01 2026-06-02}
+        } {
+            set at [clock scan "2026-05-31 12:00:00" -gmt 1]
+            foreach date $dates {
+                set at [::lyn::schedule::next_run $time $at]
+                assert_eq [clock format $at -format %Y-%m-%d -gmt 1] $date $time
+                assert_eq [::lyn::schedule::is_due $time $at] 1
+            }
+        }
         foreach wrong {nonsense "* * * *" "60 * * * *" "* * * * 8" "a * * * *" "*/0 * * * *" "1- * * * *"} {
-            assert_throws [list ::lyn::schedule::call x $wrong foo] "Can't read the time"
+            assert_contains [::lyn::schedule::problem $wrong] "Can't read the time"
+            assert_eq [::lyn::schedule::next_run $wrong] ""
         }
     }
 
@@ -172,12 +399,12 @@ proc Home {} {
             ::lyn::live::reset
             if {$dsn ne ""} { ::lyn::db::connect $dsn }
             ::lyn::live::channel "room:{id}" {apply {{user params} { expr {[dict get $params id] eq "7"} }}}
-            ::lyn::live::publish room:7 said [::lyn::json::obj text [::lyn::json::jstr hello]]
+            set at [::lyn::live::publish room:7 said [::lyn::json::obj text [::lyn::json::jstr hello]]]
             assert_contains [dict get [::lyn::testing::get $t /_lyn/live?channels=room:7] body] {"event":"said","payload":{"text":"hello"}}
             assert_eq [dict get [::lyn::testing::get $t /_lyn/live?channels=room:8] status] 403
             # More events than one answer holds: the next one goes on where this one ended
             for {set i 0} {$i < 130} {incr i} { ::lyn::live::publish room:7 said $i }
-            set got 0; set at 1
+            set got 0
             for {set i 0} {$i < 3} {incr i} {
                 set answer [::lyn::json::parse [dict get [::lyn::testing::get $t "/_lyn/live?channels=room:7&since=$at"] body]]
                 incr got [llength [::lyn::json::unwrap [::lyn::json::jget $answer events]]]
@@ -186,6 +413,49 @@ proc Home {} {
             assert_eq $got 130
         }
         ::lyn::db::reset
+    }
+
+    test_case "Live: a page that stays open while the server restarts shows what happens next" {
+        clean_slate
+        set dir [make_project {app/boot.tcl {
+namespace eval app {
+    proc boot {appId rootDir} {
+        set ::app::file $rootDir/count.txt
+        ::lyn::db::connect sqlite::memory:
+        ::lyn::live::channel count {apply {{user params} { return 1 }}}
+    }
+}
+} ui/pages/index.lynt {
+# @Server
+proc how_many {} {
+    if {![file exists $::app::file]} { return [jint 0] }
+    set f [open $::app::file]; set n [gets $f]; close $f
+    return [jint $n]
+}
+# @Server
+proc add {} {
+    set n [expr {[::lyn::json::unwrap [how_many]] + 1}]
+    set f [open $::app::file w]; puts $f $n; close $f
+    ::lyn::live::publish count
+    return $n
+}
+proc Home {} {
+    set n [live count [how_many] how_many]
+    return (<p><b id="label">{$n}</b> <button id="add" onClick={() => add()}>add</button></p>)
+}
+}} {{"bootstrap": "app/boot.tcl"}}]
+        with_server $dir {
+            drive $url {/ {#add #add #add #add #add}}
+            set open [dict get [lindex [drive $url {/ {}}] 0] source]
+        }
+        with_server $dir {
+            drive $url {/ {#add}}
+            set page [lindex [drive $url {/ {@live @live}} {} {} $open] 0]
+        }
+        assert_eq [dict get $page errors] {}
+        set labels [list]; foreach s [dict get $page seen] { lappend labels [dict get $s label] }
+        assert_eq $labels {5 6 6}
+        assert_eq [llength [lsearch -all -exact [dict get $page asked] /_lyn/rpc]] 1 "the page asks again once: [dict get $page asked]"
     }
 
     test_case "Endpoints: one with the parameter req takes forms and files, from the same site only" {
@@ -219,13 +489,13 @@ namespace eval shop::api {
         assert_true {[file exists $dir/.gitignore]}
         set fh [open $dir/.env]; set before [read $fh]; close $fh
         assert_true {[catch {exec {*}$lynt new $dir 2>@1} out]}
-        assert_contains $out "has an app already"
+        assert_contains $out "already exists and is not empty"
         set fh [open $dir/.env]; assert_eq [read $fh] $before ".env"; close $fh
         set fh [open $dir/boot.tcl w]; puts $fh "::lyn::queue::register broken {apply {{payload job} { error {no paper} }}}\nproc boot {app dir} { if {\[::lyn::queue::stats\] eq {pending 0 delayed 0 reserved 0 failed 0}} { ::lyn::queue::dispatch broken } }"; close $fh
         set fh [open $dir/lyn.json w]; puts $fh {{"bootstrap": "boot.tcl", "boot": "boot"}}; close $fh
         # DB_DSN in .env is connected before the bootstrap file runs, which adds a job here
         assert_contains [exec {*}$lynt queue:work $dir 2>@1] "Processed 1 job"
-        assert_contains [exec {*}$lynt queue:failed $dir] "no paper"
+        assert_contains [exec {*}$lynt queue:failed $dir 2>@1] "no paper"
         assert_contains [exec {*}$lynt version] "lyn-tcl $::lyn::version"
     }
 }

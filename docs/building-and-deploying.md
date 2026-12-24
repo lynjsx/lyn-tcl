@@ -47,7 +47,7 @@ APP_ENV=production
 
 ## HTTPS
 
-Put a web server in front. With Caddy:
+Put a web server in front, one that says whose request it passes on. Caddy does by itself:
 
 ```text
 shop.example.com {
@@ -55,19 +55,21 @@ shop.example.com {
 }
 ```
 
+nginx needs `proxy_set_header Host $host;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, Apache `ProxyPreserveHost On`.
+
 And tell Lyn to believe it, or every visitor has the proxy's address:
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 ::1}]
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1 ::1}]
     }
 }
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
@@ -77,10 +79,10 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | | Development | Production |
 | --- | --- | --- |
 | Studio, hot reloading | on, for this computer | don't exist |
-| Errors | The message, and the Tcl trace in the log | "Internal Server Error"; the message is in the log |
+| Errors | The message for a browser on this computer, and the Tcl trace in the log | "Internal Server Error"; the message is in the log |
 | Session cookie | `Secure` over HTTPS | always `Secure`: sign-ins need HTTPS, or `localhost` |
 | Mail without a server | goes to a log file | an error |
-| Admin console | `--admin`: open for this computer | asks for a sign-in |
+| [Admin console](admin.md) | on, for this computer; asks for a sign-in when the app has accounts | only with `--admin` or `enable_admin`; always asks for a sign-in |
 
 ## Limits of the server
 
@@ -89,15 +91,17 @@ The proxy can also compress pages and speak HTTP/2, which Lyn doesn't.
 | Connections at the same time | 1000 |
 | A request's head, and each pause in its body | 30 seconds |
 | A server function call | 1 MB, 100 in a batch |
-| Other JSON | 1 MB |
+| A form, and any other body of an endpoint | 1 MB |
 | A form with files | 50 MB, 64 parts |
+
+`set ::lyn::http::max_body_bytes 5000000` in `app/boot.tcl` gives forms and other bodies of the app's endpoints more.
 
 ## Logs
 
 Errors go to stderr, so `journalctl -u shop` has them. Times are UTC:
 
 ```text
-2026-12-18 17:39:23 500 GET /orders: no such table: orders
+2026-12-18 17:39:23 500 GET /orders: no such table: orders (/srv/shop/ui/pages/orders.lynt:4)
 ```
 
 ## One process

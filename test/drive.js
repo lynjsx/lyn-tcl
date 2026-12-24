@@ -2,8 +2,9 @@
 
 // node drive.js < spec: opens pages of a running app in the fake browser and clicks through them. The server's answers
 // are real ones: pages, and the functions that handlers call. Prints what each page shows after each step.
-// A step is a selector to press, "=Text" for the button that says so, or [selector, value] to type. With "signIn" a
-// function is called first, and its session is used for the pages.
+// A step is a selector to press, "=Text" for the button that says so, [selector, value] to type, or "@live" to ask for
+// news of live values now. With "signIn" a function is called first, and its session is used for the pages. "source"
+// is the text of a page that was opened earlier, perhaps before the server restarted.
 //   { "origin": "http://127.0.0.1:1234", "runtime": ".../lyn.js", "pages": [{ "uri": "/a", "steps": ["#inc", ["#name", "Bo"]], "headers": {...} }] }
 
 const fs = require('node:fs');
@@ -13,12 +14,16 @@ const spec = JSON.parse(fs.readFileSync(0, 'utf8'));
 const realFetch = global.fetch;
 
 async function drive(page) {
-  const res = await realFetch(spec.origin + page.uri, { headers: page.headers || {} });
+  const res = page.source
+    ? { status: 200, headers: new Map(), text: async () => page.source }
+    : await realFetch(spec.origin + page.uri, { headers: page.headers || {} });
   const body = await res.text();
   const b = installBrowser({ [page.uri]: { status: res.status, headers: Object.fromEntries(res.headers), body } }, page.uri, spec.origin);
   let calls = 0;
+  const asked = [];
   global.fetch = async (url, init) => {
     calls++;
+    asked.push(new URL(url, spec.origin).pathname);
     try {
       const r = await realFetch(String(new URL(url, spec.origin)), { ...init, headers: { ...init.headers, ...page.headers, Origin: spec.origin } });
       const text = await r.text();
@@ -40,6 +45,13 @@ async function drive(page) {
   const seen = [see()];
   for (const step of page.steps || []) {
     const [sel, value] = Array.isArray(step) ? step : [step];
+    if (sel === '@live') {
+      await global.__lyn.live.refresh();
+      await settle(200); // calls for new values wait up to 150 ms
+      await rest();
+      seen.push(see());
+      continue;
+    }
     const el = sel[0] === '='
       ? b.$$('button').concat(b.$$('a')).find((e) => e.textContent.trim() === sel.slice(1))
       : b.$(sel[0] === '#' ? '[id="' + sel.slice(1) + '"]' : sel);
@@ -57,7 +69,7 @@ async function drive(page) {
     await rest();
     seen.push(see());
   }
-  return { uri: page.uri, status: res.status, source: body, seen, errors: b.errors.map((e) => String((e && e.error) || e)) };
+  return { uri: page.uri, status: res.status, source: body, seen, asked, errors: b.errors.map((e) => String((e && e.error) || e)) };
 }
 
 (async () => {

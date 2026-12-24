@@ -38,7 +38,12 @@ namespace eval ::lyn::testing {
         set hdrList [list]
         dict for {hk hv} $merged { lappend hdrList $hk $hv }
 
-        set req [::lyn::http::request_new $method $uri $hdrList $body [dict get $t remoteAddr]]
+        if {[catch {::lyn::http::request_new $method $uri $hdrList $body [dict get $t remoteAddr]} req opts]} {
+            # What the server answers itself: a form that is too large, or has too many parts
+            foreach {kind status} [dict get $opts -errorcode] break
+            if {$kind ne "LYN_HTTP"} { return -options $opts $req }
+            return [::lyn::http::response_text $req $status]
+        }
         ::lyn::auth::act_as [dict get $t actingUser]
         set rc [catch {::lyn::app::handle [dict get $t appId] $req} res opts]
         ::lyn::auth::act_as ""

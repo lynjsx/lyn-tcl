@@ -72,7 +72,7 @@ namespace eval shop::api {
 | --- | --- |
 | `[dict get $req query]` | The query, as a dict |
 | `[::lyn::http::json_body $req]` | The JSON body |
-| `[dict get $req formFields]`, `[dict get $req files]` | A posted form and its files |
+| `[dict get $req formFields]`, `[dict get $req files]` | A posted form and its files. A parameter `photo:file` gets one of them: [an upload](uploads-and-storage.md#an-upload) |
 | `[dict get $req body]` | The body as bytes |
 | `[::lyn::http::header $req x-trace ""]` | A header, or the last argument |
 | `[::lyn::http::cookie $req theme light]` | A cookie |
@@ -126,16 +126,16 @@ A browser tells where a request comes from, and the server refuses changes (`POS
 ## CORS
 
 ```tcl
-# bootstrap.tcl
-namespace eval shop {
-    proc boot {app dir} {
-        ::lyn::app::use $app [list ::lyn::middleware::cors_mw {origins https://partner.example methods "GET, OPTIONS"}]
+# app/boot.tcl
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId [list ::lyn::middleware::cors_mw {origins https://partner.example methods "GET, OPTIONS"}]
     }
 }
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 | Option | Default |

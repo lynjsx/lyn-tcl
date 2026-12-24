@@ -43,15 +43,25 @@ namespace eval shop::pages {
 Addresses and subjects with a line break are errors, so nobody adds recipients of their own. Escape what visitors wrote with
 `::lyn::html::escape` before it goes into `html`.
 
+`to` and `from` may have a name: `Maya Lin <maya@example.com>`. With a quote, `<` or `>` in it, it has to stand in quotes:
+`"Lin <tea>" <maya@example.com>`, with a `\` before a quote or a `\` of its own. What ends with `<address>` is one recipient, whatever its name
+says, so a name that a visitor chose never adds another. Text may have any character.
+
+There are no copies (`cc`, `bcc`), no `reply_to`, no `headers` of your own and no `attachments`. A message that has one of these goes out without
+it, and the log says so.
+
+While you develop, [Lyn Studio](studio.md#activity) → **Activity → Sent Mail** shows the last 50 mails that the app sent, logged or failed to
+send, also those of `lynt queue:work`.
+
 ## The server
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 ::lyn::mailer::default_from shop@example.com "Tea shop"
 if {[::lyn::env::is_production]} {
     ::lyn::mailer::use_smtp smtp.example.com 587 [dict create user shop password [::lyn::env::get MAIL_PASSWORD]]
 } else {
-    ::lyn::mailer::use_log [file join [file dirname [info script]] mail.txt]
+    ::lyn::mailer::use_log [file join [file dirname [info script]] .. mail.txt]
 }
 ```
 
@@ -60,7 +70,7 @@ if {[::lyn::env::is_production]} {
 | `user`, `password` | none | |
 | `tls` | `starttls` | `implicit` for port 465, `none` without encryption |
 | `caFile` | the system's | A certificate authority of your own |
-| `timeout` | | Seconds |
+| `timeout` | `30` | Seconds |
 
 The server's certificate is checked. `curl` sends the message. Without a server, `send` is an error in production, and while developing it only
 writes to the log.

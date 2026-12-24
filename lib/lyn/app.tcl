@@ -3,6 +3,34 @@
 namespace eval ::lyn::app {
     variable instances [dict create]
     variable seq 0
+    # The database that the last project named, as long as no code connects another one
+    variable project_dsn ""
+
+    # A project's database is opened by the first query. An app that names none, and has none in the usual place, has no database
+    proc _connect_project {proj} {
+        variable project_dsn
+        if {[::lyn::db::is_connected] && ($project_dsn eq "" || [::lyn::db::dsn] ne $project_dsn)} { return }
+        set dsn [::lyn::project::database_dsn $proj]
+        if {[::lyn::env::get DB_DSN ""] eq "" && "database" ni [dict get $proj config given] && ![file exists [string range $dsn 7 end]]} {
+            if {[::lyn::db::is_connected]} { ::lyn::db::reset }
+            return
+        }
+        set project_dsn $dsn
+        ::lyn::db::connect_later $dsn
+    }
+
+    # Runs the bootstrap file, then the procedure in it: ::app::boot, or the one that "boot" in an older lyn.json names
+    proc _boot {appId proj} {
+        set file [dict get $proj bootstrapFile]
+        if {$file eq ""} { return }
+        set named [dict get $proj bootProc]
+        # (another app in this process may have left its own)
+        if {[info commands ::app::boot] ne ""} { rename ::app::boot "" }
+        uplevel #0 [list source -encoding utf-8 $file]
+        if {$named ne "" && [info commands $named] eq ""} { error "$file defines no procedure '$named', which \"boot\" in lyn.json names" }
+        set command [expr {$named ne "" ? $named : "::app::boot"}]
+        if {[info commands $command] ne ""} { uplevel #0 [list $command $appId [dict get $proj rootDir]] }
+    }
 
     proc new {{opts {}}} {
         variable instances
@@ -31,16 +59,9 @@ namespace eval ::lyn::app {
             onProjectRefresh "" \
         ]
         dict set instances $id $app
-        # Run project bootstrap script if configured in lyn.json (`bootstrap` / `boot`)
         if {$proj ne ""} {
-            set bf [expr {[dict exists $proj bootstrapFile] ? [dict get $proj bootstrapFile] : ""}]
-            set bp [expr {[dict exists $proj bootProc] ? [dict get $proj bootProc] : ""}]
-            if {$bf ne "" && [file isfile $bf]} {
-                uplevel #0 [list source $bf]
-                if {$bp ne "" && [info commands $bp] ne ""} {
-                    uplevel #0 [list $bp $id [dict get $proj rootDir]]
-                }
-            }
+            _connect_project $proj
+            _boot $id $proj
         }
         # A project whose boot procedure didn't load its .lynt files, or that has none
         set cur [get $id]
@@ -126,26 +147,14 @@ namespace eval ::lyn::app {
         set_field $appId profiler $prof
         set allowedHosts [expr {[dict exists $opts allowedHosts] ? [dict get $opts allowedHosts] : [list]}]
         set guardCmd [expr {[dict exists $opts guard] ? [dict get $opts guard] : ""}]
-        set adminObj [dict get $app admin]
-        set adminPref [expr {$adminObj ne "" ? [dict get $adminObj prefix] : ""}]
-        set st [::lyn::studio::new $appId $prof $allowedHosts $guardCmd $adminPref]
-        set_field $appId studio $st
+        set_field $appId studio [::lyn::studio::new $appId $prof $allowedHosts $guardCmd]
         return $appId
     }
 
-    # Fail-closed Admin Console in production unless guarded/requireLogin
+    # The Admin Console, at /_lyn/admin. Options: guard ability authenticate title builtInLogin requireLogin autoDiscover includeAll
+    # allowedHosts prefix studioUrl
     proc enable_admin {appId {cfg {}}} {
-        set app [get $appId]
-        if {![dict exists $cfg studioUrl] && [dict get $app studio] ne ""} {
-            dict set cfg studioUrl "/_lyn/studio"
-        }
-        set adm [::lyn::admin::new $appId $cfg]
-        set_field $appId admin $adm
-        if {[dict get $app studio] ne ""} {
-            set st [dict get $app studio]
-            dict set st adminPrefix [dict get $adm prefix]
-            set_field $appId studio $st
-        }
+        set_field $appId admin [::lyn::admin::new $appId $cfg]
         return $appId
     }
 
@@ -153,6 +162,7 @@ namespace eval ::lyn::app {
     # transaction) is cleared before it starts and again after it ends.
     proc handle {appId req} {
         _reset_request_state
+        ::lyn::db::check_files
         set grant [::lyn::permissions::grant_state]
         set rc [catch {_handle $appId $req} res opts]
         _reset_request_state
@@ -162,7 +172,7 @@ namespace eval ::lyn::app {
 
     proc _reset_request_state {} {
         variable _captured_queries [list]
-        variable _route_meta [list app ""]
+        note_route app "" ""
         ::lyn::auth::begin_request
         ::lyn::mesh::begin_request
         ::lyn::session::finish
@@ -177,14 +187,20 @@ namespace eval ::lyn::app {
     proc _log_error {req msg info {status 500}} {
         variable log_errors
         if {!$log_errors} { return }
-        set line "[::lyn::util::datetime_iso] $status [dict get $req method] [dict get $req path]: $msg"
+        set line "[::lyn::util::datetime_iso] $status [dict get $req method] [dict get $req path]: [::lyn::places::told $msg $info]"
         # Tcl's trace repeats arguments (passwords too), so production logs leave it out
-        if {$info ne "" && ![::lyn::env::is_production]} { append line "\n$info" }
+        if {$info ne "" && ![::lyn::env::is_production]} {
+            # (it begins with the place and the message, which stand above already)
+            foreach said [list "[::lyn::places::marked $info]: $msg\n" "$msg\n"] {
+                if {[string first $said $info] == 0} { set info [string range $info [string length $said] end]; break }
+            }
+            append line "\n$info"
+        }
         catch {puts stderr $line}
     }
 
     proc _handle {appId req} {
-        set startMs [clock milliseconds]
+        set startUs [clock microseconds]
         if {[::lyn::mesh::is_node]} { return [::lyn::mesh::serve_node $req] }
         ::lyn::session::start $req
         set app [get $appId]
@@ -201,13 +217,13 @@ namespace eval ::lyn::app {
         }
         set hmr [dict get $app hmr]
         if {$hmr ne "" && $path eq "/_lyn/hmr"} {
+            # Only the developer's own browser asks whether the files changed
             if {$st ne ""} {
                 set ref [::lyn::studio::refuse_request $st $req]
                 if {$ref ne ""} { return $ref }
-            } else {
-                if {[::lyn::env::is_production] || [::lyn::http::not_this_computer $req] ne "" || [::lyn::http::is_cross_site $req]} {
-                    return [::lyn::http::response_text "Forbidden" 403]
-                }
+            } elseif {[::lyn::env::is_production] || ![::lyn::visitor::is_local $req] || [::lyn::http::is_cross_site $req] ||
+                [::lyn::visitor::unknown_host [dict get $req host] [::lyn::visitor::names [::lyn::env::get LYN_STUDIO_HOSTS ""]]] ne ""} {
+                return [::lyn::http::response_text "Forbidden" 403]
             }
             return [::lyn::dev::hmr_response $hmr $req]
         }
@@ -219,7 +235,7 @@ namespace eval ::lyn::app {
             ::lyn::db::set_query_listener ::lyn::app::_record_query
         }
 
-        set ::lyn::app::_route_meta [list "app" $path]
+        note_route app "" $path
         set errMsg ""
         set rc [catch {
             ::lyn::middleware::run $req [dict get $app middlewares] [list ::lyn::app::_dispatch_core $appId]
@@ -229,16 +245,16 @@ namespace eval ::lyn::app {
         if {$rc != 0 && [lindex [dict get $opts -errorcode] 0] eq "LYN_HTTP"} {
             set res [_error_response $res $opts $req]
         } elseif {$rc != 0} {
-            set errMsg $res
-            _log_error $req $res [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
-            if {$hmr ne "" && ![::lyn::env::is_production]} {
-                set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries]
+            set trace [expr {[dict exists $opts -errorinfo] ? [dict get $opts -errorinfo] : ""}]
+            _log_error $req $res $trace
+            set errMsg [::lyn::places::told $res $trace]
+            if {$hmr ne "" && [tells_errors $req]} {
+                set res [::lyn::dev::render_error_page $res $req $::lyn::app::_captured_queries $trace]
+            } elseif {[::lyn::http::expects_json $req]} {
+                set res [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Internal Server Error"]] 500]
             } else {
-                if {[::lyn::http::expects_json $req]} {
-                    set res [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Internal Server Error"]] 500]
-                } else {
-                    set res [::lyn::http::response_html "<!doctype html><html><body><h1>500 Internal Server Error</h1></body></html>" 500 [list [list "Cache-Control" "no-store"]]]
-                }
+                set res [::lyn::http::response_error "Internal Server Error" 500 {} \
+                    [if {$hmr ne ""} {format %s "What went wrong is said where the server runs: in its terminal, and in a browser on that computer."}]]
             }
         }
 
@@ -252,11 +268,15 @@ namespace eval ::lyn::app {
         }
 
         if {$prof ne "" && ![string match "/_lyn/lyn.js*" $path] && $path ne "/_lyn/hmr"} {
-            set dur [expr {[clock milliseconds] - $startMs}]
-            ::lyn::dev::profiler_record $prof $req $res $dur [lindex $::lyn::app::_route_meta 0] [lindex $::lyn::app::_route_meta 1] $::lyn::app::_captured_queries $errMsg
+            set dur [::lyn::util::round2 [expr {([clock microseconds] - $startUs) / 1000.0}]]
+            ::lyn::dev::profiler_record $prof $req $res $dur $::lyn::app::_route $::lyn::app::_captured_queries $errMsg
         }
         return $res
     }
+
+    # Whether this visitor may read what an unexpected error says, without its passwords and keys: only the developer at this
+    # computer. An error names files, code and data of the app. Everybody else gets what production gives, and the log has it all
+    proc tells_errors {req} { return [expr {![::lyn::env::is_production] && [::lyn::visitor::is_local $req]}] }
 
     # The answer to ::lyn::throw_http 422 "…", or to an unexpected error, whose text goes to the log only
     proc _error_response {msg opts req} {
@@ -271,7 +291,13 @@ namespace eval ::lyn::app {
         if {[::lyn::http::expects_json $req]} {
             return [::lyn::http::response_json [::lyn::json::obj ok [::lyn::json::jbool 0] error [::lyn::json::jstr $msg]] $status]
         }
-        return [::lyn::http::response_html "<!doctype html><html><body><h1>$status [::lyn::html::escape $msg]</h1></body></html>" $status {{Cache-Control no-store}}]
+        return [::lyn::http::response_error $msg $status]
+    }
+
+    # What answers this request, for the profiler: kind is page, endpoint, rpc or something of Lyn itself
+    variable _route {kind app pattern {} handler {} params {}}
+    proc note_route {kind pattern handler {params {}}} {
+        variable _route [dict create kind $kind pattern $pattern handler $handler params $params]
     }
 
     proc _record_query {qEntry} {
@@ -285,7 +311,7 @@ namespace eval ::lyn::app {
 
         # 1. RPC (`POST /_lyn/rpc`)
         if {$path eq [dict get $app rpcPath]} {
-            set ::lyn::app::_route_meta [list "rpc" "ServerRegistry"]
+            note_route rpc $path ""
             return [::lyn::rpc::handle $req]
         }
 
@@ -294,20 +320,20 @@ namespace eval ::lyn::app {
         if {$adm ne ""} {
             set ap [dict get $adm prefix]
             if {$path eq $ap || [string match "${ap}/*" $path]} {
-                set ::lyn::app::_route_meta [list "admin" "AdminPanel"]
+                note_route admin $ap ::lyn::admin::handle
                 return [::lyn::admin::handle $adm $req]
             }
         }
 
         # 3. Realtime Live Hub (`GET /_lyn/live`)
         if {$path eq "/_lyn/live"} {
-            set ::lyn::app::_route_meta [list "live" "Live"]
+            note_route live $path ::lyn::live::handle
             return [::lyn::live::handle $req]
         }
 
         # 4. Embedded Browser Runtime (`GET /_lyn/lyn.js`)
         if {$path eq [dict get $app runtimePath]} {
-            set ::lyn::app::_route_meta [list "runtime" "BrowserRuntime"]
+            note_route runtime $path ::lyn::browser_runtime::handle_request
             return [::lyn::browser_runtime::handle_request $req]
         }
 
@@ -316,7 +342,7 @@ namespace eval ::lyn::app {
         if {($meth eq "GET" || $meth eq "HEAD") && $proj ne "" && [dict get $proj publicDir] ne ""} {
             set sres [::lyn::server::serve_static_file $path [dict get $proj publicDir] [expr {$meth eq "HEAD"}]]
             if {$sres ne ""} {
-                set ::lyn::app::_route_meta [list "static" $path]
+                note_route static $path public
                 return $sres
             }
         }
@@ -324,25 +350,15 @@ namespace eval ::lyn::app {
         # 5. Dev HMR incremental refresh
         set compileHdr ""
         if {[dict get $app hmr] ne "" && $proj ne ""} {
-            foreach {cnt ms} [::lyn::project::refresh proj 0] {}
-            set_field $appId project $proj
-            if {$cnt > 0} {
-                set_field $appId routes [dict get $proj routes]
-                set cb [dict get $app onProjectRefresh]
-                if {$cb ne ""} { uplevel #0 $cb }
-            }
+            foreach {cnt ms} [refresh $appId] {}
             set compileHdr "lyn-compile;dur=${ms}.00;desc=\"$cnt file(s)\""
         }
 
         set tbl [routes $appId]
         # 6. Endpoints first, then Pages
         foreach {matched epRes} [::lyn::routing::handle_endpoint $tbl $req] {}
-        if {$matched} {
-            set ::lyn::app::_route_meta [list "endpoint" $path]
-            return $epRes
-        }
+        if {$matched} { return $epRes }
 
-        set ::lyn::app::_route_meta [list "page" $path]
         set t0 [clock milliseconds]
         set hmrP [expr {[dict get $app hmr] ne "" ? "/_lyn/hmr" : ""}]
         set pageRes [::lyn::routing::handle_page $tbl $req $hmrP [dict get $app rpcPath] [dict get $app cspNonce]]
@@ -353,11 +369,27 @@ namespace eval ::lyn::app {
         return $pageRes
     }
 
+    # Compiles what changed in the .lynt files since the last time. {number of files, milliseconds}
+    proc refresh {appId} {
+        set app [get $appId]
+        set proj [dict get $app project]
+        if {$proj eq ""} { return {0 0} }
+        foreach {cnt ms} [::lyn::project::refresh proj 0] {}
+        set_field $appId project $proj
+        if {$cnt > 0} {
+            set_routes $appId [dict get $proj routes]
+            set cb [dict get $app onProjectRefresh]
+            if {$cb ne ""} { uplevel #0 $cb }
+        }
+        return [list $cnt $ms]
+    }
+
     proc serve {appId {host "127.0.0.1"} {port 8080} {blocking 1}} {
         set app [get $appId]
         set proj [dict get $app project]
         set pub [expr {$proj ne "" ? [dict get $proj publicDir] : ""}]
         set srv [::lyn::server::start $host $port [list ::lyn::app::handle $appId] $pub]
+        if {[dict get $app studio] ne "" && $proj ne ""} { ::lyn::activity::start [dict get $proj cacheDir] }
         if {$blocking} {
             vwait ::lyn::server::_forever
         }

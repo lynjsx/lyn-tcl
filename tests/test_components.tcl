@@ -151,6 +151,52 @@ proc Home {{first:int 0}} {
         }
     }
 
+    test_case "Parameters: the path counts before the query, and what isn't of the type gives the default, itself of that type" {
+        lassign [make_app {
+            {ui/pages/item/[id].lynt} "proc Item {id:int {tab one}} { return (<p>{\$id + 1}|{\$tab}</p>) }"
+            {ui/pages/unit/[n].lynt} "proc Unit {n:integer} { return (<p>{\$n + 1}</p>) }"
+            {ui/pages/rest/[...more].lynt} "proc Rest {more {page:int 1}} { return (<p>{\$more}|{\$page}</p>) }"
+            ui/pages/wrap.lynt "proc Wrap {{children x}} { return (<p>{\$children ?? 'nobody'}</p>) }"
+            ui/pages/need.lynt "proc Need {page:int who} { return (<p>{typeof \$page}|{\$page}|{\$who}</p>) }"
+            ui/pages/list.lynt {
+proc Lister {{page:int 1} {open:bool false} {price:float 2.50} {size:number 3} {n:integer 4} {on:boolean yes} {tags:array ""} {code 007} {zip:string 12} {children ""}} {
+    set offset [expr {($page - 1) * 20}]
+    return (<p>{[$page + 1, $offset, $open ? 'open' : 'shut', $price + 1, $size + 1, $n + 1, $on ? 'on' : 'off', $tags ? $tags.length : 'none', $code + 1, $zip + 1].join('|')}</p>)
+}
+}
+            ui/components/row.lynt {
+proc Row {{count:int 2} {price:float 2.50} {off:bool false} {zip:string 12} {any 5} {empty:int ""}} {
+    return (<b>{$count + 1}|{$price + 1}|{$off ? 'off' : 'on'}|{$zip + 1}|{$any + 1}|{$empty === '' ? 'nothing' : 'something'}</b>)
+}
+}
+            ui/pages/rows.lynt {
+proc Rows {} {
+    set open [state false]
+    return (<div><Row /><button id="show" onClick={() => $open = true}>show</button><p id="label">{$open ? <Row /> : 'closed'}</p></div>)
+}
+}
+        }] app t dir
+        set shown [list apply {{t uri} { set r [::lyn::testing::get $t $uri]; return [expr {[regexp {<p>(.*?)</p>} [dict get $r body] -> text] ? $text : [dict get $r status]}] }} $t]
+        foreach {uri want} {
+            /item/7 8|one    /item/7?id=50&tab=two 8|two    /item/7?id=x 8|one    /item/x 404    /item/010 404
+            /unit/5 6    /unit/x 404    /rest/a/b?more=c a/b|1    /rest/a?page=2 a|2
+            /need string||    /need?page=2&who=me number|2|me    /need?page=x string||    /wrap nobody    /wrap?children=y nobody
+            /need?page=2&page=3&who=me&who=you number|3|you    /need?page=2&page=x string||    /need?page[]=2 string||
+        } { assert_eq [{*}$shown $uri] $want $uri }
+        # (in the order of the page's parameters)
+        set usual {2 0 shut 3.5 4 5 on none 0071 121}
+        assert_eq [split [{*}$shown /list] |] $usual
+        assert_eq [split [{*}$shown {/list?page=3&open=On&price=.5&size=1e2&n=0&on=no&tags=["a","b"]&code=1&zip=1&children=x}] |] {4 40 open 1.5 101 1 off 2 11 11}
+        foreach {name values} [list page {x 0x10 010 1e3 true NaN "" 1.0 %201 99999999999999999999 1%00} open {maybe 2 "" %00} price {x 0x10 NaN Inf 1e999 ""} size {""} n {x 1.5} on {maybe} tags {a "" 7 {{"a":1}} {["a"}}] {
+            foreach v $values { assert_eq [split [{*}$shown "/list?$name=$v"] |] $usual "$name=$v" }
+        }
+        # The browser draws a component with the same defaults
+        with_server $dir { set page [lindex [drive $url {/rows {#show}}] 0] }
+        assert_eq [dict get $page errors] {}
+        assert_eq [dict get [lindex [dict get $page seen] 1] label] {3|3.5|on|121|6|nothing}
+        assert_contains [dict get $page source] <b>3|3.5|on|121|6|nothing</b>
+    }
+
     test_case "A namespace around a file: names are found without it, places in errors stay right" {
         clean_slate
         lassign [make_app {
@@ -256,16 +302,38 @@ proc P {} {
         assert_not_contains $html s3cret-hash
     }
 
-    test_case "Expressions: the browser shows what the server showed" {
+    # A line of test/expressions.txt is an expression of markup, or after `tcl` a command of Tcl that follows the state
+    test_case "Expressions: the browser shows what the server showed, and both what Tcl gives" {
         clean_slate
         set fh [open [file join [::lyn::root_dir] test expressions.txt]]
         fconfigure $fh -encoding utf-8
         set lines [split [string trim [read $fh]] \n]
         close $fh
         set cases [list]
+        set tea [::lyn::util::text "\xf0\x9f\x8d\xb5"]
+        set named 0
         foreach line $lines {
-            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n return (<p>\{$line\}</p>)\n\}"
+            set tcl [regexp {^tcl (.*)$} $line -> command]
+            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n set m \[state \[obj b \[jint 1\] 10 \[jint 2\] 9 \[jint 3\] 010 \[obj 2 \[jint 4\] 1 \[jint 5\]\]\]\]\n"
+            if {$tcl} { append source " set b \[state true\]\n set list {a a,b}\n set shown \[$command\]\n" }
+            set start $source
+            append source " return (<p>\{[if {$tcl} {format %s {$shown}} else {set line}]\}</p>)\n\}"
             set html [shown $source]
+            # true, null and the like show nothing: then their names are compared, or a wrong one would look like a right one
+            if {!$tcl && [regexp {^(?:<div[^>]*>)?(?:<!--.*?-->)*<p[^>]*>(?:<!--.*?-->)*</p>} $html]} {
+                set line String($line)
+                set html [shown "$start return (<p>\{$line\}</p>)\n\}"]
+                incr named
+            }
+            # (how often Tcl itself counts a character beyond \uffff depends on its version: markup counts two, like the browser)
+            if {$tcl && ![regexp {^j(?:str|int|double|bool) } $command] && [string first $tea $command] < 0} {
+                set real [apply {{command s n f e l o m b list} { eval $command }} $command a,b 3 2.5 "" {3 1 2} {a 1 b x} {b 1 10 2 9 3 010 {2 4 1 5}} 1 {a a,b}]
+                # (a whole number has no .0 in the browser)
+                if {[string is double -strict $real]} { regsub {\.0$} $real "" real }
+                regsub -all {<!--.*?-->} $html "" text
+                regexp {<p[^>]*>(.*?)</p>} $text -> text
+                assert_eq $text [::lyn::html::escape $real] $line
+            }
             set js [dict get [::lyn::component::get P] minifiedJs]
             lappend cases [::lyn::json::obj src [::lyn::json::jstr $line] html [::lyn::json::jstr $html] js [::lyn::json::jstr $js]]
         }
@@ -275,8 +343,60 @@ proc P {} {
             helpers [::lyn::json::jstr [::lyn::compiler::_emit_helpers_prelude {hasAwait 0 usesNav 0 usesCan 0 usesFmt 1 usesFmtMoney 1 usesFmtPhp 1 usesInitials 1 usesUpload 0}]] \
             cases [::lyn::json::jarr $cases]]]
         set res [::lyn::json::parse_plain [node_with compare.js $spec]]
-        assert_eq [dict get $res different] {}
-        assert_true {[dict get $res compared] > 100}
+        assert_eq [join [dict get $res different] \n] ""
+        assert_eq [dict get $res compared] [llength $lines]
+        assert_true {$named > 100} "only $named expressions show nothing"
+    }
+
+    test_case "Expressions: what the server can't work out is an error with its place, never silence" {
+        clean_slate
+        foreach {line message} {
+            {$o.zz.y} "x.lynt:7:11: Can't read 'y' of undefined"
+            {$o.zz[0]} "x.lynt:7:10: Can't read an element of undefined"
+            {$s.name} "x.lynt:7:8: Can't read 'name' of text. A Tcl dict becomes an object with"
+            {$o.zz.y()} "Can't call 'y' of undefined"
+            {$o.zz()} "'zz' isn't a function: this object has no such key"
+            {$o.a()} "This isn't a function"
+            {$n()} "This isn't a function"
+            {$l.find((x) => x > 9)()} "This isn't a function: it is undefined"
+            {[...$n]} "Expected a list but this is int"
+            {(() => { const [a] = $n; return a })()} "Expected a list but this is int"
+            {(() => { const {a} = null; return a })()} "Can't read 'a' of null"
+            {[].reduce((a, b) => a)} "reduce() of an empty list needs a first value"
+            {$l.copyWithin(0)} "The server can't work out .copyWithin() of array: use it in a handler"
+            {$s.normalize()} "The server can't work out .normalize() of string"
+            {$n.toExponential()} "The server can't work out .toExponential() of a number"
+            {Math.cbrt(8)} "The server can't work out Math.cbrt(): use it in a handler"
+            {$s.replace("a", (x) => x)} "replace() with a function isn't worked out on the server"
+            {$n.toLocaleString("en", {style: "percent"})} "toLocaleString() with a style isn't worked out on the server"
+            {window.innerWidth} "'window' only exists in the browser: use it in a handler, not in markup"
+            {new Date()} "'Date' only exists in the browser: use it in a handler, not in markup"
+            {(() => { throw "no " + $n })()} "no 3"
+            {(() => { while (true) {} })()} "This markup doesn't come to an end"
+            {(() => { const f = (x) => f(x + 1); return f(0) })()} "These functions call each other without end"
+            {(() => { try { return 1 } catch (e) { return 2 } })()} "'try' can't be used in markup"
+            {(() => { f().x = 1; function f() { return {} } })()} "This can't be assigned to here"
+            {delete $o.a} "'delete' can't be used in markup"
+            {(function () { return this })()} "The server can't work out 'this'"
+            {(function () { return arguments.length })(1)} "'arguments' only exists in the browser"
+            {(() => { $n.x.y = 1 })()} "Markup can't change n"
+            {(() => { let q = 1; q() })()} "This isn't a function"
+            {new Map()} "'Map' only exists in the browser: use it in a handler, not in markup"
+            {(async () => await 1)()} "wait for the server"
+            {$n instanceof Object} "'Object' only exists in the browser: use it in a handler, not in markup"
+        } {
+            set ::lyn::ssr::max_steps 3000
+            set rc [catch {shown "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set l \[state \[jarr \[list \[jint 3\]\]\]\]\n set o \[state \[obj a \[jint 1\]\]\]\n return (\n<p>\{$line\}</p>)\n\}"} err]
+            set ::lyn::ssr::max_steps 2000000
+            assert_eq $rc 1 $line
+            assert_contains [string map {<inline> x.lynt} $err] $message $line
+        }
+        # The same in a function that the markup calls
+        foreach {body message} {
+            {return new Map()} "<inline>:2:18: 'new' only works in the browser: use it in a handler, not in markup"
+            {$n = 2; return 1} "'$n' can't be changed while the markup is worked out: change it in a handler"
+            {return window.innerWidth} "'window' only exists in the browser"
+        } { assert_throws {shown "proc P {} { set n \[state 1]\nfn f {} { $body }\nreturn (<p>\u007bf()\u007d</p>) }"} [string map {\$n n} $message] }
     }
 
     test_case "Development: a changed, new or removed file is taken in, and nothing of it stays" {
@@ -317,8 +437,15 @@ proc P {} {
             binary scan [::lyn::util::utf8 [encoding convertfrom utf-8 [binary format H* $hex]]] H* got
             assert_eq $got $hex
         }
-        binary scan [::lyn::util::utf8 [::lyn::json::parse_plain {"\ud83d\ude42!"}]] H* got
+        set smile [::lyn::json::parse_plain {"\ud83d\ude42!"}]
+        binary scan [::lyn::util::utf8 $smile] H* got
         assert_eq $got f09f998221
+        if {[info tclversion] < 9} { return }
+        # Tcl 9 has these characters: one from JSON or JavaScript is the same as one from a file. Four letters of Latin-1 are four letters
+        assert_eq [string length $smile] 2
+        foreach text [list $smile [::lyn::json::codepoint 0x1f642]! [::lyn::js::unescape {\ud83d\ude42!}] [::lyn::js::unescape {\u{1f642}!}]] { assert_eq $text [encoding convertfrom utf-8 "\xf0\x9f\x99\x82!"] }
+        binary scan [::lyn::util::utf8 "\u00f0\u009f\u0099\u0082"] H* got
+        assert_eq $got c3b0c29fc299c282
     }
 
     test_case "lynt: what it generates compiles, and the editor server knows the project" {
@@ -329,7 +456,7 @@ proc P {} {
         foreach c [::lyn::uikit::list_components] { exec {*}$lynt ui:add [dict get $c name] $dir }
         assert_contains [exec {*}$lynt check $dir] "0 errors"
         exec {*}$lynt migrate $dir
-        assert_contains [exec {*}$lynt split:plan $dir] "note_add, note_delete"
+        assert_contains [exec {*}$lynt split:plan $dir] "delete_note, list_notes, save_note"
         assert_true {[catch {exec {*}$lynt ui:add Nope $dir 2>@1} out] && [string match "*no UI Kit component*" $out]}
 
         set uri "file://$dir/ui/pages/index.lynt"

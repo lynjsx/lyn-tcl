@@ -1,9 +1,15 @@
 {
-  "sources": { "ui": "Site" },
+  "name": "Tea Shop",
+  "sources": {
+    "ui": "app::site"
+  },
   "pages": "ui/pages",
-  "bootstrap": "bootstrap.tcl",
-  "boot": "::app::site::boot",
+  "components": "ui/components",
   "public": "public",
   "cache": ".lyn-cache",
-  "navigation": "spa"
+  "navigation": "spa",
+  "bootstrap": "app/boot.tcl",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }

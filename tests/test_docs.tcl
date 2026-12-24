@@ -40,7 +40,8 @@ namespace eval ::lyntest {
     proc _doc_project {file text} {
         set files [dict create]
         foreach {lang at code} [_doc_blocks $text] {
-            if {$lang in {bash text}} { continue }
+            # (`shapes`: the answers of Studio and the console, which test_studio.tcl and test_admin.tcl compare with real ones)
+            if {$lang in {bash text shapes}} { continue }
             if {$lang eq "json"} {
                 if {[catch {::lyn::json::parse $code} err]} { error "$file:$at: $err" }
                 if {[regexp {"(bootstrap|sources|pages)"} $code]} { dict set files lyn.json $code }
@@ -95,22 +96,23 @@ namespace eval ::lyntest {
         foreach path [dict keys $files] { incr n [string match *.lynt $path] }
         if {[string match "*ui/components/*" [dict keys $files]]} { dict set files ui/pages/tried.lynt [_doc_try $files]; incr n }
         # What the guide shows as plain Tcl is loaded too, also where it leaves that to the reader
-        set boot [expr {[dict exists $files bootstrap.tcl] ? [dict get $files bootstrap.tcl] : ""}]
+        set boot [expr {[dict exists $files app/boot.tcl] ? [dict get $files app/boot.tcl] : ""}]
         foreach path [dict keys $files *.tcl] {
-            if {$path eq "bootstrap.tcl" || [string match tests/* $path]} { continue }
-            set word [expr {[string match */* $path] ? [file dirname $path] : [file rootname $path]}]
-            if {![regexp "\\m$word\\M" $boot]} { append boot "\nsource \[file join \[file dirname \[info script\]\] $path\]" }
+            if {$path eq "app/boot.tcl" || [string match tests/* $path]} { continue }
+            regsub {^app/} $path "" rel
+            set word [expr {[string match */* $rel] ? [file dirname $rel] : [file rootname $rel]}]
+            if {![regexp "\\m$word\\M" $boot]} { append boot "\nsource \[file join \[file dirname \[info script\]\] .. $path\]" }
         }
-        if {$boot ne ""} { dict set files bootstrap.tcl $boot }
+        if {$boot ne ""} { dict set files app/boot.tcl $boot }
         if {![dict exists $files lyn.json]} {
-            dict set files lyn.json [expr {[dict exists $files bootstrap.tcl] ? {{"bootstrap": "bootstrap.tcl"}} : "{}"}]
+            dict set files lyn.json [expr {[dict exists $files app/boot.tcl] ? {{"bootstrap": "app/boot.tcl"}} : "{}"}]
         }
         if {$file ne "README.md"} {
             dict set files .env "APP_KEY=[string repeat k 40]\nDB_DSN=sqlite:database/app.sqlite\nS3_KEY=k\nS3_SECRET=s\nGITHUB_ID=i\nGITHUB_SECRET=s\nMAIL_PASSWORD=p\nREDIS_PASSWORD=\"redis pass\""
         }
-        if {[dict exists $files bootstrap.tcl]} {
+        if {[dict exists $files app/boot.tcl]} {
             # No Redis here: the stand-in listens elsewhere
-            dict set files bootstrap.tcl [string map [list "127.0.0.1 6379" "127.0.0.1 [dict get [stand_ins] redis]"] [dict get $files bootstrap.tcl]]
+            dict set files app/boot.tcl [string map [list "127.0.0.1 6379" "127.0.0.1 [dict get [stand_ins] redis]"] [dict get $files app/boot.tcl]]
         }
         set config [dict get $files lyn.json]
         dict unset files lyn.json
@@ -122,7 +124,7 @@ namespace eval ::lyntest {
             clean_slate
             lassign [_doc_app @FILE@ [_doc_read @FILE@]] dir n files
             if {[dict size $files] == 0} { return }
-            assert_eq [string map [list $dir/ ""] [_doc_lynt_try check $dir]] "OK: $n .lynt file(s) checked with 0 errors."
+            assert_eq [string map [list $dir/ ""] [_doc_lynt_try check $dir]] "OK: $n source file(s) checked with 0 errors."
             if {[file isdirectory [file join $dir database migrations]]} { _doc_lynt migrate $dir }
             foreach path [dict keys $files] {
                 if {![string match tests/*.tcl $path]} { continue }
@@ -155,9 +157,7 @@ namespace eval ::lyntest {
 
     test_case "Docs: names of Lyn, commands of lynt, links and anchors exist" {
         clean_slate
-        regexp {proc main .*?\n    \}\n} [_doc_read bin/lynt] main
-        set commands [list]
-        foreach {_ names} [regexp -all -inline -line {^            ([a-z][\w: -]*?) \{} $main] { foreach n $names { if {$n ne "-"} { lappend commands $n } } }
+        set commands [concat [dict keys $::lyn::cli::commands] {help version test}]
         set wrong [list]
         foreach f [_doc_files] {
             set text [_doc_read $f]
@@ -181,7 +181,7 @@ namespace eval ::lyntest {
 
     test_case "Docs: a block that doesn't name its file is an error, and so is a file twice" {
         set f "```"
-        assert_eq [dict keys [_doc_project x.md "${f}tcl\n# bootstrap.tcl\nset a 1\n$f\n${f}bash\nls\n$f"]] bootstrap.tcl
+        assert_eq [dict keys [_doc_project x.md "${f}tcl\n# app/boot.tcl\nset a 1\n$f\n${f}bash\nls\n$f"]] app/boot.tcl
         assert_throws { _doc_project x.md "Text\n${f}tcl\nset a 1\n$f" } "x.md:2: the first line has to be a comment"
         assert_throws { _doc_project x.md "${f}tcl\n# a.lynt\n$f\n${f}tcl\n# a.lynt\n$f" } "twice"
         assert_throws { _doc_project x.md "$f\nset a 1\n$f" } "without a language"

@@ -4,6 +4,13 @@
 set _tests_dir [file dirname [file normalize [info script]]]
 source [file join $_tests_dir .. lib lyn lyn.tcl]
 
+# Temporary files of a run go into a folder of its own: other runs at the same time don't see them. It is removed at the end, by
+# tidy.sh when the run was stopped before
+set _tests_tmp [file join [::lyn::util::temp_dir] "lyn-tcl-tests-[pid]-[clock clicks]"]
+file mkdir $_tests_tmp
+set ::env(TMPDIR) $_tests_tmp
+exec /bin/sh [file join $_tests_dir tidy.sh] [pid] $_tests_tmp </dev/null >/dev/null 2>/dev/null &
+
 namespace eval ::lyntest {
     variable passed 0
     variable failed 0
@@ -45,8 +52,9 @@ namespace eval ::lyntest {
         variable passed
         variable failed
         variable failures
-        set rc [catch {uplevel 1 $body} err opts]
-        if {$rc == 0} {
+        # With variables of its own: none that an earlier test left is there, or is an array where this one wants a text
+        set rc [catch {apply [list {} $body ::lyntest]} err opts]
+        if {$rc in {0 2}} {
             incr passed
             puts "  \[PASS\] $name"
         } else {
@@ -173,15 +181,16 @@ proc Home {} {
     }
 
     # Opens pages of a running app in the fake browser and presses things: {uri steps …}. The server's answers are
-    # real ones. signIn {name args}: a function to call first. Gives for each page {uri status source seen {{label title html}…} errors}.
-    proc drive {url pages {headers {}} {signIn {}}} {
+    # real ones. signIn {name args}: a function to call first. source: the text of a page that is open already.
+    # Gives for each page {uri status source seen {{label title html}…} asked errors}.
+    proc drive {url pages {headers {}} {signIn {}} {source ""}} {
         set list [list]
         foreach {uri steps} $pages {
             set typed [list]
             foreach s $steps {
                 lappend typed [expr {![string match =* $s] && [llength $s] == 2 ? [::lyn::json::jarr [list [::lyn::json::jstr [lindex $s 0]] [::lyn::json::jstr [lindex $s 1]]]] : [::lyn::json::jstr $s]}]
             }
-            lappend list [::lyn::json::obj uri [::lyn::json::jstr $uri] steps [::lyn::json::jarr $typed] headers [::lyn::json::from_dict $headers]]
+            lappend list [::lyn::json::obj uri [::lyn::json::jstr $uri] steps [::lyn::json::jarr $typed] headers [::lyn::json::from_dict $headers] source [::lyn::json::jstr $source]]
         }
         set root [::lyn::root_dir]
         set spec [::lyn::json::encode [::lyn::json::obj origin [::lyn::json::jstr $url] runtime [::lyn::json::jstr $root/runtime/dist/lyn.js] pages [::lyn::json::jarr $list] \
@@ -201,15 +210,26 @@ proc Home {} {
 
 set _suites {
     test_security.tcl
+    test_secrets.tcl
     test_compiler_reactivity.tcl
     test_components.tcl
+    test_language.tcl
     test_batteries.tcl
     test_bulk_writes.tcl
     test_requests.tcl
+    test_places.tcl
     test_guards.tcl
-    test_visitor.tcl
     test_services.tcl
-    test_consoles.tcl
+    test_studio.tcl
+    test_activity.tcl
+    test_connections.tcl
+    test_admin.tcl
+    test_visitor.tcl
+    test_ui.tcl
+    test_pages.tcl
+    test_project.tcl
+    test_kit.tcl
+    test_library.tcl
     test_studio_graph.tcl
     test_docs.tcl
     test_demos_parity.tcl
@@ -217,16 +237,25 @@ set _suites {
 }
 
 # Names of suites on the command line run only those
-if {[llength $argv] > 0} { set _suites $argv }
+if {[llength $argv] > 0} { set _suites $argv } else {
+    # (a file that isn't in the list would never run, and nobody would see it)
+    foreach f [lsort [glob -tails -directory $_tests_dir test_*.tcl]] {
+        if {$f ni $_suites} { ::lyntest::test_case $f [list error "Not in the list of tests/run_all.tcl"] }
+    }
+}
 foreach s $_suites {
     set sp [file join $_tests_dir $s]
     if {[file isfile $sp]} {
         puts "\n=== Suite: $s ==="
-        source $sp
+        # (one that can't be read to its end is a failure, and the others still run)
+        if {[catch {source $sp} err opts]} { ::lyntest::test_case "$s" [list return -code error -errorinfo [dict get $opts -errorinfo] $err] }
+    } else {
+        ::lyntest::test_case $s [list error "There is no such suite"]
     }
 }
 
 ::lyntest::stop_stand_ins
+catch {file delete -force $_tests_tmp}
 
 puts "\n========================================"
 puts "TOTAL: $::lyntest::passed passed, $::lyntest::failed failed"

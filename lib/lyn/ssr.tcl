@@ -39,6 +39,33 @@ namespace eval ::lyn::ssr {
         return -code error -errorcode [list LYN_RENDER_ERROR $where] "[expr {$where ne {} ? "$where: " : {}}]$msg"
     }
 
+    # JavaScript counts a character beyond \uffff as two halves, and so does Tcl 8.6. Tcl 9 counts one, and Tcl 8.5 the four bytes
+    # that it keeps (see ::lyn::util::utf8). What markup counts, cuts, compares or searches has the halves there, and what comes of
+    # it has whole characters again
+    variable counted_otherwise [switch -- [info tclversion] {
+        8.5 { format %s "\[\xf0-\xf4\]\[\x80-\xbf\uff80-\uffbf\]{3}" }
+        8.6 { format %s "" }
+        default { format {[%c-%c]} 0x10000 0x10ffff }
+    }]
+    proc has_others {text} { variable counted_otherwise; return [expr {$counted_otherwise ne "" && [regexp $counted_otherwise $text]}] }
+    proc halves {v} {
+        variable counted_otherwise
+        if {![has_others $v]} { return $v }
+        set map [list]
+        foreach c [lsort -unique [regexp -all -inline $counted_otherwise $v]] {
+            ::binary scan [::lyn::util::utf8 $c] cu4 bytes
+            foreach {b1 b2 b3 b4} $bytes {}
+            set cp [expr {((($b1 & 7) << 18) | (($b2 & 63) << 12) | (($b3 & 63) << 6) | ($b4 & 63)) - 0x10000}]
+            lappend map $c [format %c%c [expr {0xd800 + ($cp >> 10)}] [expr {0xdc00 + ($cp & 0x3ff)}]]
+        }
+        return [string map $map $v]
+    }
+    proc whole {v} {
+        set map [list]
+        foreach pair [lsort -unique [regexp -all -inline {[\ud800-\udbff][\udc00-\udfff]} $v]] { lappend map $pair [::lyn::util::text [::lyn::util::utf8 $pair]] }
+        return [string map $map $v]
+    }
+
     # ------------------------------------------------------------------ conversions, as JavaScript does them
 
     proc truthy {v} {
@@ -86,7 +113,7 @@ namespace eval ::lyn::ssr {
 
     # A typed number: whole ones are ints, as JavaScript writes them
     proc num {x} {
-        if {[string is wideinteger -strict $x]} {
+        if {[string is wideinteger -strict $x] && abs($x) < 9223372036854775808} {
             return [list $::lyn::json::tag int $x]
         }
         if {$x eq "NaN"} { return [list $::lyn::json::tag double NaN] }
@@ -96,12 +123,17 @@ namespace eval ::lyn::ssr {
     }
 
     proc number_text {x} {
-        if {[string is wideinteger -strict $x]} { return $x }
+        if {[string is wideinteger -strict $x] && abs($x) < 9223372036854775808} { return $x }
         if {$x eq "NaN"} { return NaN }
         if {$x eq "Inf"} { return Infinity }
         if {$x eq "-Inf"} { return -Infinity }
-        if {abs($x) < 1e21 && $x == floor($x)} { return [format %.0f $x] }
         set s [expr {double($x)}]
+        if {abs($x) < 1e21 && $x == floor($x)} {
+            # The digits that tell it from its neighbours, and zeros after them
+            if {![regexp {^(-?)([0-9.]+)e\+([0-9]+)$} $s -> neg m e]} { return [format %.0f $x] }
+            set digits [string map {. ""} $m]
+            return "$neg$digits[string repeat 0 [expr {$e + 1 - [string length $digits]}]]"
+        }
         if {[regexp {^(-?)([0-9.]+)e([+-])0*([0-9]+)$} $s -> neg m sign e]} {
             if {$sign eq "-" && $e <= 6} {
                 set digits [string map {. ""} $m]
@@ -125,13 +157,38 @@ namespace eval ::lyn::ssr {
             undefined { return undefined }
             array {
                 set out [list]
-                foreach it $p { lappend out [expr {[lindex $it 1] in {null undefined} ? "" : [str $it]}] }
+                foreach it $p { lappend out [if {[lindex $it 1] in {null undefined}} {} else {str $it}] }
                 return [join $out ,]
             }
             object { return "\[object Object\]" }
             html { return [lindex $p 0] }
         }
         return ""
+    }
+
+    # The keys and values of an object in the order that JavaScript lists them: whole numbers first, by size, then the others as
+    # they were added. A dict of Tcl keeps the order it was written in, and markup would show another one than the browser
+    proc js_order {pairs} {
+        set numbers [list]
+        set others [list]
+        foreach {k v} $pairs {
+            if {[string is digit -strict $k] && [string length $k] < 11 && ($k eq "0" || [string index $k 0] ne "0") && $k < 4294967295} {
+                lappend numbers [list $k $v]
+            } else { lappend others $k $v }
+        }
+        if {![llength $numbers]} { return $pairs }
+        return [concat {*}[lsort -integer -index 0 $numbers] $others]
+    }
+
+    # The same for a value and all that is in it
+    proc js_ordered {v} {
+        set out [list]
+        switch -- [lindex $v 1] {
+            object { foreach {k x} [js_order [lindex $v 2]] { lappend out $k [js_ordered $x] } }
+            array { foreach x [lindex $v 2] { lappend out [js_ordered $x] } }
+            default { return $v }
+        }
+        return [list [lindex $v 0] [lindex $v 1] $out]
     }
 
     proc string_value {v} { return [::lyn::json::jstr [str $v]] }
@@ -327,9 +384,16 @@ namespace eval ::lyn::ssr {
                         }
                     }
                 }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
-            fn { return [list $::lyn::json::tag function [list [lindex $e 2] [lindex $e 3] [lindex $e 4] $sc]] }
+            fn {
+                # (one with a name of its own can call itself)
+                set name [lindex $e 7]
+                if {$name ne ""} { set sc [linsert $sc 2 [new_frame [dict create]]] }
+                set f [list $::lyn::json::tag function [list [lindex $e 2] [lindex $e 3] [lindex $e 4] $sc]]
+                if {$name ne ""} { dict set ::lyn::ssr::F([lindex $sc 2]) $name $f }
+                return $f
+            }
             tcl { return [tcl_op [lindex $e 2] [lindex $e 3] $sc [lindex $e 1]] }
             assign { return [assign $e $sc] }
             pre - post {
@@ -363,6 +427,7 @@ namespace eval ::lyn::ssr {
                 if {[regexp {^(0|[1-9][0-9]*)$} $name] && $name < [llength $p]} { return [lindex $p $name] }
             }
             string {
+                set p [halves $p]
                 if {$name eq "length"} { return [num [string length $p]] }
                 if {[regexp {^(0|[1-9][0-9]*)$} $name] && $name < [string length $p]} { return [::lyn::json::jstr [string index $p $name]] }
             }
@@ -383,7 +448,11 @@ namespace eval ::lyn::ssr {
         if {$ta in {int double} && $tb in {int double}} {
             return [expr {[lindex $a 2] eq "NaN" || [lindex $b 2] eq "NaN" ? 0 : [lindex $a 2] == [lindex $b 2]}]
         }
-        return [expr {$ta eq $tb && [lindex $a 2] eq [lindex $b 2]}]
+        if {$ta ne $tb} { return 0 }
+        set x [lindex $a 2]
+        set y [lindex $b 2]
+        # (Tcl 8.5 can hold the same text in two ways)
+        return [expr {$x eq $y || ($ta eq "string" && [has_others "$x$y"] && [halves $x] eq [halves $y])}]
     }
 
     proc loose {a b} {
@@ -414,7 +483,7 @@ namespace eval ::lyn::ssr {
             - - * - / - % - ** { return [arith $op $a $b] }
             < - > - <= - >= {
                 if {[lindex $a 1] eq "string" && [lindex $b 1] eq "string"} {
-                    set c [string compare [lindex $a 2] [lindex $b 2]]
+                    set c [string compare [halves [lindex $a 2]] [halves [lindex $b 2]]]
                     return [::lyn::json::jbool [switch -- $op { < { expr {$c < 0} } > { expr {$c > 0} } <= { expr {$c <= 0} } >= { expr {$c >= 0} } }]]
                 }
                 set x [number $a]
@@ -463,8 +532,9 @@ namespace eval ::lyn::ssr {
         switch -- [lindex $v 1] {
             array { return [lindex $v 2] }
             string {
+                # A character beyond U+FFFF is two in Tcl 8.6, and four in Tcl 8.5: here it is one
                 set out [list]
-                foreach c [split [lindex $v 2] ""] { lappend out [::lyn::json::jstr $c] }
+                foreach c [regexp -all -inline {(?:[\ud800-\udbff][\udc00-\udfff]|[\u00f0-\u00f4][\u0080-\u00bf]{3}|.)} [lindex $v 2]] { lappend out [::lyn::json::jstr $c] }
                 return $out
             }
         }
@@ -497,7 +567,7 @@ namespace eval ::lyn::ssr {
                 if {[lindex $pattern 3] ne ""} {
                     set rest [dict create]
                     if {[lindex $value 1] eq "object"} { foreach {k x} [lindex $value 2] { if {$k ni $used} { dict set rest $k $x } } }
-                    bind [lindex $pattern 3] [list $::lyn::json::tag object $rest] vars $sc
+                    bind [lindex $pattern 3] [list $::lyn::json::tag object [js_order $rest]] vars $sc
                 }
             }
             arrpat {
@@ -550,7 +620,13 @@ namespace eval ::lyn::ssr {
         return $v
     }
 
+    # What a call can't do, such as JSON.parse with something else than JSON, has its place too
     proc call {e sc} {
+        set rc [catch {_call $e $sc} v opts]
+        if {$rc == 1 && [lindex [dict get $opts -errorcode] 0] ne "LYN_RENDER_ERROR"} { fail [lindex $sc 0] [lindex $e 1] $v }
+        return -options $opts $v
+    }
+    proc _call {e sc} {
         set callee [::lyn::js::strip [lindex $e 2]]
         set inst [lindex $sc 0]
         set at [lindex $e 1]
@@ -568,6 +644,8 @@ namespace eval ::lyn::ssr {
             if {[lindex $o 1] eq "object" && [dict exists [lindex $o 2] $name]} {
                 return [apply_fn [dict get [lindex $o 2] $name] [args $e $sc] $inst $at]
             }
+            # value.name?.(): nothing when there is no such function
+            if {[lindex $e 4] && [lindex $o 1] eq "object" && $name ni {hasOwnProperty toString valueOf}} { return [list $::lyn::json::tag short {}] }
             return [method $o $name [args $e $sc] $target $sc [lindex $callee 1]]
         }
         if {[lindex $callee 0] eq "id" && [lindex $callee 2] eq "Page::path"} {
@@ -643,7 +721,7 @@ namespace eval ::lyn::ssr {
         set a [arg $args 0]
         switch -- $name {
             Number { if {[llength $args] == 0} { return [num 0] }; return [num [number $a]] }
-            String { return [::lyn::json::jstr [expr {[llength $args] == 0 ? "" : [str $a]}]] }
+            String { return [::lyn::json::jstr [if {[llength $args] == 0} {} else {str $a}]] }
             Boolean { return [::lyn::json::jbool [truthy $a]] }
             isNaN { return [::lyn::json::jbool [expr {[number $a] eq "NaN"}]] }
             parseInt {
@@ -659,12 +737,12 @@ namespace eval ::lyn::ssr {
             can { return [::lyn::json::jbool [::lyn::permissions::allowed [str $a]]] }
             initials {
                 set out ""
-                foreach w [regexp -all -inline {\S+} [expr {[truthy $a] ? [str $a] : ""}]] { append out [string index $w 0] }
+                foreach w [regexp -all -inline {\S+} [if {[truthy $a]} {str $a}]] { append out [string index $w 0] }
                 set out [string toupper [string range $out 0 1]]
-                return [::lyn::json::jstr [expr {$out eq "" ? "??" : $out}]]
+                return [::lyn::json::jstr [if {$out eq ""} {format ??} else {set out}]]
             }
             fmt - fmtPhp - fmtMoney {
-                set x [expr {[truthy $a] ? [number $a] : 0}]
+                set x [if {[truthy $a]} {number $a} else {set k 0}]
                 switch -- $name {
                     fmt { set s [localized $x 2 2] }
                     fmtPhp { set s "\u20b1[localized $x 2 2]" }
@@ -720,7 +798,7 @@ namespace eval ::lyn::ssr {
             }
             Object.keys - Object.values - Object.entries {
                 set out [list]
-                set pairs [expr {[lindex $a 1] eq "object" ? [lindex $a 2] : [list]}]
+                set pairs [expr {[lindex $a 1] eq "object" ? [js_order [lindex $a 2]] : [list]}]
                 if {[lindex $a 1] eq "array"} { set k -1; foreach it [lindex $a 2] { lappend pairs [incr k] $it } }
                 foreach {k v} $pairs {
                     set jk [::lyn::json::jstr $k]
@@ -731,15 +809,15 @@ namespace eval ::lyn::ssr {
             Object.assign {
                 set d [expr {[lindex $a 1] eq "object" ? [lindex $a 2] : [dict create]}]
                 foreach o [lrange $args 1 end] { if {[lindex $o 1] eq "object"} { foreach {k v} [lindex $o 2] { dict set d $k $v } } }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
             Object.fromEntries {
                 set d [dict create]
                 foreach it [items $a [list $inst 0] $at] { dict set d [str [member $it 0]] [member $it 1] }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
-            JSON.stringify { return [::lyn::json::jstr [::lyn::json::encode $a]] }
-            JSON.parse { return [::lyn::json::parse [str $a]] }
+            JSON.stringify { return [::lyn::json::jstr [::lyn::json::encode [js_ordered $a]]] }
+            JSON.parse { return [js_ordered [::lyn::json::parse [str $a]]] }
         }
         fail $inst $at "The server can't work out $object.$name\(): use it in a handler, or work the value out above the return"
     }
@@ -761,6 +839,13 @@ namespace eval ::lyn::ssr {
 
     # o.name(...args); target is the tree of o, for the methods that change it
     proc method {o name args target sc at} {
+        if {[lindex $o 1] in {string regex} && ([has_others [lindex $o 2]] || [has_others $args])} {
+            return [whole [_method [halves $o] $name [halves $args] $target $sc $at]]
+        }
+        return [_method $o $name $args $target $sc $at]
+    }
+
+    proc _method {o name args target sc at} {
         set inst [lindex $sc 0]
         set p [lindex $o 2]
         set a [arg $args 0]
@@ -798,16 +883,18 @@ namespace eval ::lyn::ssr {
                 }
                 includes - indexOf {
                     set k 0
+                    # (includes finds NaN, indexOf doesn't)
+                    set nan [expr {$name eq "includes" && [lrange $a 1 2] eq "double NaN"}]
                     foreach it $p {
-                        if {[same $it $a]} { return [expr {$name eq "includes" ? [::lyn::json::jbool 1] : [num $k]}] }
+                        if {[same $it $a] || ($nan && [lrange $it 1 2] eq "double NaN")} { return [expr {$name eq "includes" ? [::lyn::json::jbool 1] : [num $k]}] }
                         incr k
                     }
                     return [expr {$name eq "includes" ? [::lyn::json::jbool 0] : [num -1]}]
                 }
                 join {
                     set out [list]
-                    foreach it $p { lappend out [expr {[lindex $it 1] in {null undefined} ? "" : [str $it]}] }
-                    return [list $T string [join $out [expr {[llength $args] ? [str $a] : ","}]]]
+                    foreach it $p { lappend out [if {[lindex $it 1] in {null undefined}} {} else {str $it}] }
+                    return [list $T string [join $out [if {[llength $args]} {str $a} else {format %s ","}]]]
                 }
                 slice {
                     foreach {x y} [range_of $args [llength $p]] {}
@@ -891,10 +978,10 @@ namespace eval ::lyn::ssr {
                 concat { foreach v $args { append p [str $v] }; return [list $T string $p] }
                 padStart - padEnd {
                     set want [expr {int([number $a]) - $len}]
-                    set fill [expr {[llength $args] > 1 ? [str [lindex $args 1]] : " "}]
+                    set fill [if {[llength $args] > 1} {str [lindex $args 1]} else {format %s " "}]
                     if {$want <= 0 || $fill eq ""} { return $o }
                     set pad [string range [string repeat $fill $want] 0 [expr {$want - 1}]]
-                    return [list $T string [expr {$name eq "padStart" ? "$pad$p" : "$p$pad"}]]
+                    return [list $T string [if {$name eq "padStart"} {format %s "$pad$p"} else {format %s "$p$pad"}]]
                 }
                 split {
                     if {[llength $args] == 0} { return [list $T array [list $o]] }
@@ -908,12 +995,15 @@ namespace eval ::lyn::ssr {
                         lappend out [::lyn::json::jstr $p]
                     } else {
                         set sep [str $a]
-                        if {$sep eq ""} { return [list $T array [items $o $sc $at]] }
-                        while {[set k [string first $sep $p]] >= 0} {
-                            lappend out [::lyn::json::jstr [string range $p 0 [expr {$k - 1}]]]
-                            set p [string range $p [expr {$k + [string length $sep]}] end]
+                        if {$sep eq ""} {
+                            for {set k 0} {$k < $len} {incr k} { lappend out [::lyn::json::jstr [string index $p $k]] }
+                        } else {
+                            while {[set k [string first $sep $p]] >= 0} {
+                                lappend out [::lyn::json::jstr [string range $p 0 [expr {$k - 1}]]]
+                                set p [string range $p [expr {$k + [string length $sep]}] end]
+                            }
+                            lappend out [::lyn::json::jstr $p]
                         }
-                        lappend out [::lyn::json::jstr $p]
                     }
                     if {[llength $args] > 1} { set out [lrange $out 0 [expr {int([number [lindex $args 1]]) - 1}]] }
                     return [list $T array $out]
@@ -990,7 +1080,7 @@ namespace eval ::lyn::ssr {
     proc sorted {list args inst at} {
         if {[llength $args] == 0} {
             set keyed [list]
-            foreach it $list { lappend keyed [list [str $it] $it] }
+            foreach it $list { lappend keyed [list [halves [str $it]] $it] }
             set out [list]
             foreach k [lsort -index 0 $keyed] { lappend out [lindex $k 1] }
             return $out
@@ -1017,12 +1107,12 @@ namespace eval ::lyn::ssr {
                 fail [lindex $sc 0] [lindex $target 1] "'$name' can't be changed while the markup is worked out: change it in a handler"
             }
             mem - idx {
-                set key [expr {[lindex $target 0] eq "mem" ? [lindex $target 3] : [str [ev [lindex $target 3] $sc]]}]
+                set key [if {[lindex $target 0] eq "mem"} {lindex $target 3} else {str [ev [lindex $target 3] $sc]}]
                 set o [ev [lindex $target 2] $sc]
                 if {[lindex $o 1] eq "object"} {
                     set d [lindex $o 2]
                     dict set d $key $value
-                    store [lindex $target 2] [list $::lyn::json::tag object $d] $sc
+                    store [lindex $target 2] [list $::lyn::json::tag object [js_order $d]] $sc
                     return
                 }
                 if {[lindex $o 1] eq "array" && [string is integer -strict $key]} {
@@ -1177,8 +1267,10 @@ namespace eval ::lyn::ssr {
         if {$op eq "||"} { return [list $T int [expr {[tcl_true [ev [lindex $args 0] $sc]] || [tcl_true [ev [lindex $args 1] $sc]]}]] }
         set typed [list]
         set v [list]
+        set counts [expr {$op in {length first last index range match compare < > <= >=}}]
         foreach a $args {
             set x [ev $a $sc]
+            if {$counts} { set x [halves $x] }
             lappend typed $x
             lappend v [plain $x]
         }
@@ -1203,7 +1295,8 @@ namespace eval ::lyn::ssr {
                 fmod { set r [expr {fmod($a, $b)}] } pow { set r [expr {pow($a, $b)}] }
                 max { set r [::tcl::mathfunc::max {*}$v] } min { set r [::tcl::mathfunc::min {*}$v] }
                 length { set r [string length $a] }
-                trim - trimleft - trimright - tolower - toupper - totitle - reverse { return [list $T string [string $op $a]] }
+                trim - trimleft - trimright - tolower - toupper - totitle { return [list $T string [string $op $a]] }
+                reverse { return [list $T string [join [lreverse [regexp -all -inline {[\ud800-\udbff][\udc00-\udfff]|.} [halves $a]]] ""]] }
                 first - last { set r [string $op $a $b] }
                 index { return [list $T string [string index $a $b]] }
                 range { return [list $T string [string range $a $b [lindex $v 2]]] }
@@ -1222,7 +1315,7 @@ namespace eval ::lyn::ssr {
                     }
                     return [::lyn::compiler::_to_jval [lindex $a $b]]
                 }
-                join { return [list $T string [join $a [expr {[llength $v] > 1 ? $b : " "}]]] }
+                join { return [list $T string [join $a [if {[llength $v] > 1} {set b} else {format %s " "}]]] }
                 dictget - dictexists {
                     set cur [lindex $typed 0]
                     foreach k [lrange $v 1 end] {
@@ -1240,7 +1333,7 @@ namespace eval ::lyn::ssr {
                 jdouble { return [::lyn::json::jdouble $a] }
                 jbool { return [::lyn::json::jbool $a] }
                 jnull { return [::lyn::json::jnull] }
-                jval { return [::lyn::compiler::_to_jval [expr {[lindex $typed 0 1] eq "string" ? $a : [lindex $typed 0]}]] }
+                jval { return [::lyn::compiler::_to_jval [if {[lindex $typed 0 1] eq "string"} {set a} else {lindex $typed 0}]] }
                 list { return [list $T array $typed] }
                 jarr { return [list $T array [lindex $typed 0 2]] }
                 obj {
@@ -1251,7 +1344,7 @@ namespace eval ::lyn::ssr {
                 default { error "'$op' isn't worked out here" }
             }
         } err]
-        if {$rc == 2} { return $err }
+        if {$rc == 2} { return [expr {$counts ? [whole $err] : $err}] }
         if {$rc} { fail [lindex $sc 0] $at $err }
         return [num $r]
     }
@@ -1339,7 +1432,7 @@ namespace eval ::lyn::ssr {
     }
 
     proc permitted {a sc} {
-        set need [expr {[dict get $a kind] eq "expr" ? [str [ev [dict get $a js] $sc]] : [dict get $a value]}]
+        set need [if {[dict get $a kind] eq "expr"} {str [ev [dict get $a js] $sc]} else {dict get $a value}]
         return [::lyn::permissions::allowed $need]
     }
 
@@ -1355,10 +1448,12 @@ namespace eval ::lyn::ssr {
                 set name [dict get $a name]
                 if {$name eq "html"} {
                     set v [attr_value $a $sc]
-                    return "<$tag$attrs data-pe-html=\"\">[expr {[lindex $v 1] in {null undefined} || $v eq [::lyn::json::jbool 0] ? "" : [shown $v]}]</$tag>"
+                    return "<$tag$attrs data-pe-html=\"\">[if {[lindex $v 1] in {null undefined} || $v eq [::lyn::json::jbool 0]} {} else {shown $v}]</$tag>"
                 }
                 if {$name eq "value" && $lower eq "textarea"} {
-                    return "<$tag$attrs>[::lyn::html::escape [shown [attr_value $a $sc]]]</$tag>"
+                    set text [shown [attr_value $a $sc]]
+                    # (a browser leaves out the first line break after <textarea>)
+                    return "<$tag$attrs>[expr {[string index $text 0] in [list \n \r] ? "\n" : ""}][::lyn::html::escape $text]</$tag>"
                 }
                 if {$name eq "value" && $lower eq "select"} {
                     lappend select_values [shown [attr_value $a $sc]]

@@ -1,5 +1,6 @@
 .lyn-cache/
 examples/*/data/
+examples/*/storage/
 *.sqlite*
 .env
 node_modules/

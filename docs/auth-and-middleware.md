@@ -62,7 +62,7 @@ DROP TABLE users;
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 namespace eval shop {
     # Who is signed in, read again for each request
     proc current_user {} {
@@ -127,7 +127,7 @@ namespace eval shop::pages {
 | `# @Auth("staff")`, `# @Can("staff")` | Whom the gate allows |
 | `# @Permission("orders.refund")` | Who has the permission |
 | `# @Middleware("active")` | Whom the middleware lets through |
-| `# @RateLimit(30, 60)` | 30 requests in 60 seconds, for each address |
+| `# @RateLimit(30, 60)` | 30 requests in 60 seconds, for each address. With IPv6, for each /64 network: a visitor has all of its addresses |
 
 - Several guards must all agree. A visitor who isn't signed in is sent to the sign-in page, or gets 401 from a function; others get 403.
 - **Guard the functions too.** A page's guard doesn't cover the functions its buttons call.
@@ -137,7 +137,7 @@ namespace eval shop::pages {
 ## Gates
 
 ```tcl
-# gates.tcl
+# app/gates.tcl
 ::lyn::auth::define_gate staff {apply {{user args} { expr {[dict get $user role] eq "staff"} }}}
 # with a value: ::lyn::auth::can owns [list $order]
 ::lyn::auth::define_gate owns {apply {{user order} { expr {[dict get $order user_id] == [dict get $user id]} }}}
@@ -150,7 +150,7 @@ namespace eval shop::pages {
 They live in tables of the database, which Lyn makes when they are first used.
 
 ```tcl
-# roles.tcl
+# app/roles.tcl
 namespace eval shop {
     proc make_roles {} {
         ::lyn::permissions::define orders.refund "Give money back" Orders
@@ -187,12 +187,13 @@ namespace eval shop::pages {
   protects.
 - `create_role` and `create_group` give a dict with the `id`. `*` and `orders.*` are wildcards, `a|b` means one of them.
 - In Tcl: `::lyn::permissions::allowed orders.refund`. Groups: `::lyn::permissions::create_group "Night shift" night "" $roleIds $userIds`.
+- An account whose `role` is the short name of a role, `clerk`, has that role's permissions without `assign_role_to_user`.
 - The [admin console](admin.md#roles-and-permissions) has screens for roles, groups and permissions.
 
 ## Middleware
 
 ```tcl
-# middlewares.tcl
+# app/middlewares.tcl
 namespace eval shop {
     # for pages and functions that name it: # @Middleware("active")
     proc only_active {req next} {
@@ -207,22 +208,24 @@ namespace eval shop {
         puts "[dict get $res status] [dict get $req method] [dict get $req path] [expr {[clock milliseconds] - $start}] ms"
         return $res
     }
-
-    proc boot {app dir} {
-        ::lyn::app::use $app ::shop::log_requests
-        make_roles
-    }
 }
 ::lyn::middleware::register_named active ::shop::only_active
 ```
 
 ```json
-{ "bootstrap": "bootstrap.tcl", "boot": "::shop::boot" }
+{ "bootstrap": "app/boot.tcl" }
 ```
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 foreach file {gates roles middlewares} { source [file join [file dirname [info script]] $file.tcl] }
+
+namespace eval app {
+    proc boot {appId rootDir} {
+        ::lyn::app::use $appId ::shop::log_requests
+        ::shop::make_roles
+    }
+}
 ```
 
 A middleware that isn't registered refuses: `lynt check` names it, and the page answers 403.
@@ -239,7 +242,7 @@ there for one more request: `::lyn::session::pull_flash note`.
 The cookie holds a random id only; the data stays in the server's memory, so a restart signs everybody out.
 
 ```tcl
-# sessions.tcl
+# app/sessions.tcl
 ::lyn::session::configure -lifetime 43200 -maxSessions 50000
 ```
 
@@ -267,7 +270,11 @@ too.
 
 - For one purpose: `::lyn::auth::issue_token $claims 900 reset`, read with `::lyn::auth::verify_token $token reset`, which is an error when
   the token isn't good.
-- `::lyn::auth::revoke_token $jti` ends one, `::lyn::auth::revoke_user_tokens $id` all of a user.
+- `::lyn::auth::revoke_token $jti` ends one, `::lyn::auth::revoke_user_tokens $id` all of a user. Which ones is in a file beside the
+  database's (`database/app.sqlite-revoked`), so it goes for every process of the app and after a restart. An app without a database names
+  a file with `::lyn::auth::configure -revocationFile storage/revoked.sqlite`; without either, the server's memory has them until it stops.
+  - Where the file is there and can't be read, every token is refused and the server's log says why. Delete the file to begin a new
+    list: the tokens in it that haven't expired are good again then, unless `APP_KEY` changes too.
 
 ## OAuth
 
@@ -290,7 +297,7 @@ namespace eval shop::api {
 ```
 
 ```tcl
-# oauth.tcl
+# app/oauth.tcl
 ::lyn::oauth::provider github [dict create \
     client_id [::lyn::env::get GITHUB_ID] \
     client_secret [::lyn::env::get GITHUB_SECRET] \

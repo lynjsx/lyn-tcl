@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.2.4 doesn't do, or does differently than you may expect.
+What version 0.3.0 doesn't do, or does differently than you may expect.
 
 ## One process
 
@@ -9,6 +9,8 @@ What version 0.2.4 doesn't do, or does differently than you may expect.
   [jobs](queue-and-schedule.md), which run in a process of their own.
 - Sessions, rate limits, ended tokens and the memory cache are in its memory. A restart signs everybody out, and two servers don't share them.
   Only the cache can move to [Redis](cache.md#redis).
+- Requests are answered one after another. A handler that waits with `vwait` keeps the next ones waiting, and one that waits for an answer of
+  its own server never gets it.
 - Uploads are held in memory while they arrive.
 
 ## Accounts
@@ -34,15 +36,19 @@ What version 0.2.4 doesn't do, or does differently than you may expect.
 - Failed jobs aren't tried again by themselves. `lynt queue:work` and `lynt schedule:run` stop when they are done: cron has to start them.
 - Scheduled times are UTC.
 - Mail has no attachments and no copies (cc, bcc).
+- SQLite is the only database.
+- There are no workflows and no traces, so Studio doesn't have their tabs.
 - Links to files on a local disk need [an endpoint of yours](uploads-and-storage.md#an-upload).
 - The connection to Redis isn't encrypted.
 
 ## Tools
 
 - Changes in `.tcl` files need a restart of `lynt serve`.
-- The language server shows errors and completes a few names; it has no definitions or hover texts. There is no VS Code extension yet.
+- `lynt new` has one kind of app.
+- Tcl 8.5 can't open folders and files whose names have characters such as emojis. Tcl 8.6 and 9 can.
+- The language server shows errors and completes a few names; it has no definitions or hover texts. The [VS Code extension](editors.md#vs-code) doesn't know `.ltcl` files yet.
 
 ## Not tested
 
-The tests run with Tcl 8.5.9 and 8.6 on macOS, and with Tcl 8.6 on Ubuntu in CI. Tcl 9 and Windows aren't tested, nor real S3, SMTP, Redis and
-OAuth services: the tests use stand-ins on the same computer.
+The tests run in CI with Tcl 8.6 on Ubuntu (x86-64 and ARM64), with Tcl 9.0 on Ubuntu and with Tcl 8.5.9 on macOS. Windows isn't tested, nor
+real S3, SMTP, Redis and OAuth services: the tests use stand-ins on the same computer.

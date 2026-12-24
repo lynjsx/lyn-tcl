@@ -8,7 +8,7 @@ namespace eval ::app::coop {
         set r [_q1 $sql $binds]
         if {$r eq ""} { return $def }
         set v [lindex [dict values $r] 0]
-        return [expr {$v eq "" ? $def : $v}]
+        return [if {$v eq ""} {set def} else {set v}]
     }
     proc _cnt {tbl {where {}}} {
         set q [::lyn::db::qb $tbl]
@@ -34,12 +34,11 @@ namespace eval ::app::coop {
     }
     proc _ensure_db {projectDir} {
         variable data_dir
+        # The database is the one of lyn.json, and files go to storage/. COOP_DATA_DIR puts both in another folder
         set dir [::lyn::env::get COOP_DATA_DIR ""]
-        if {$dir eq ""} { set dir [file join $projectDir data] }
-        file mkdir $dir
-        set dbPath [file join $dir coop.sqlite]
-        ::lyn::db::connect "sqlite:${dbPath}"
-        set data_dir $dir
+        set data_dir [expr {$dir ne "" ? $dir : [file join $projectDir storage]}]
+        file mkdir $data_dir
+        if {$dir ne ""} { ::lyn::db::connect "sqlite:[file join $dir coop.sqlite]" }
         _init_schema
         _seed_if_empty
     }
@@ -506,13 +505,13 @@ namespace eval ::app::coop {
 
     proc _register_endpoints {tblVar} {
         upvar 1 $tblVar tbl
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/health" name health handler ::app::coop::_api_health sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/summary" name summary handler ::app::coop::_api_summary sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/loan-configs" name loanConfigs handler ::app::coop::_api_loan_configs sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/loan-quote" name loanQuote handler ::app::coop::_api_loan_quote sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/store/products" name storeProducts handler ::app::coop::_api_store_products sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/raffles" name raffles handler ::app::coop::_api_raffles sourceFile bootstrap.tcl]
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/export/ledger.csv" name exportLedger attributes {requireAuth 1 abilities member} handler ::app::coop::_api_export_ledger sourceFile bootstrap.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/health" name health handler ::app::coop::_api_health sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/summary" name summary handler ::app::coop::_api_summary sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/loan-configs" name loanConfigs handler ::app::coop::_api_loan_configs sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/loan-quote" name loanQuote handler ::app::coop::_api_loan_quote sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/store/products" name storeProducts handler ::app::coop::_api_store_products sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/v1/raffles" name raffles handler ::app::coop::_api_raffles sourceFile app/boot.tcl]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/export/ledger.csv" name exportLedger attributes {requireAuth 1 abilities member} handler ::app::coop::_api_export_ledger sourceFile app/boot.tcl]
     }
 
     proc _adm_members {argsDict req} {
@@ -573,3 +572,6 @@ namespace eval ::app::coop {
         }
     }
 }
+
+# `lynt` calls this once at the start
+proc ::app::boot {appId rootDir} { ::app::coop::boot $appId $rootDir }

@@ -19,13 +19,18 @@ namespace eval ::lyn::upload {
         set s [regsub {^.*[/\\]} $s ""]
         set s [regsub -all {[\x00-\x1f\x7f]} $s ""]
         set s [string trimleft $s ". \t"]
-        set s [string trim $s]
-        # No more than 200 characters fit in 200 bytes: cut there first, so that a long name costs no time
-        set s [string range $s 0 199]
-        while {[string length [::lyn::util::utf8 $s]] > 200} {
+        set s [::lyn::util::trim $s]
+        # What is too long is cut before its ending, which says what the file is. No more than 200 characters fit in 200 bytes:
+        # cut there first, so that a long name costs no time
+        set end ""
+        if {[string length $s] > 66 && [regexp {\.[A-Za-z0-9]{1,16}$} [string range $s end-16 end] end]} { set s [string range $s 0 end-[string length $end]] }
+        set room [expr {200 - [string length $end]}]
+        set s [string range $s 0 [expr {$room - 1}]]
+        while {[string length [::lyn::util::utf8 $s]] > $room} {
             set s [string range $s 0 end-1]
         }
-        return [expr {$s ne "" ? $s : "upload.bin"}]
+        append s $end
+        return [if {$s ne ""} {set s} else {format %s "upload.bin"}]
     }
 
     # H-29: Server-side magic-byte MIME sniffing (never trusts client Content-Type alone)
@@ -66,14 +71,14 @@ namespace eval ::lyn::upload {
         }
         # UTF-8 text check (no NUL byte)
         if {[string first "\x00" [string range $binData 0 2047]] < 0} {
-            set txt [string tolower [string trim [encoding convertfrom utf-8 [string range $binData 0 2047]]]]
+            set txt [string tolower [::lyn::util::trim [::lyn::util::text [string range $binData 0 2047]]]]
             if {[string match "<svg*" $txt] || ([string match "<?xml*" $txt] && [string first "<svg" $txt] >= 0)} {
                 return "image/svg+xml"
             }
             if {[string match "<!doctype html*" $txt] || [string match "<html*" $txt] || [string match "<script*" $txt]} {
                 return "text/html"
             }
-            if {([string match "\{*" $txt] || [string match "\[*]" $txt]) && ![catch {::lyn::json::parse [encoding convertfrom utf-8 $binData]}]} {
+            if {[regexp {^[\{\[]} $txt] && ![catch {::lyn::json::parse [::lyn::util::text $binData]}]} {
                 return "application/json"
             }
             if {[string match -nocase "*.csv" $fallbackName]} {
@@ -100,7 +105,7 @@ namespace eval ::lyn::upload {
         return [dict create \
             fieldName $fieldName \
             name $cleanName \
-            clientMime [string tolower [string trim $clientMime]] \
+            clientMime [string tolower [::lyn::util::trim $clientMime]] \
             sniffedMime $sniffed \
             data $data \
             size [string length $data] \
@@ -130,7 +135,7 @@ namespace eval ::lyn::upload {
         if {[llength $allowedMimes] > 0} {
             set ok 0
             foreach rule $allowedMimes {
-                set r [string tolower [string trim $rule]]
+                set r [string tolower [::lyn::util::trim $rule]]
                 if {$r eq $mime} { set ok 1; break }
                 if {$r eq "image/*"} {
                     if {[string match "image/*" $mime] && $mime ne "image/svg+xml"} { set ok 1; break }
@@ -160,19 +165,8 @@ namespace eval ::lyn::upload {
 namespace eval ::lyn::http {
     variable default_max_upload_bytes 52428800 ;# 50 MB (H-06)
     variable max_multipart_parts 64            ;# H-06 part cap
+    variable max_body_bytes 1048576            ;# any other body of an endpoint, and every form
     variable forwarded_https 0                 ;# a trusted proxy says that the visitor came over HTTPS
-
-    # Why a tool for this computer only (Studio, the admin console without a login) doesn't answer, or "".
-    # The connection alone doesn't tell: a proxy on this computer passes on visitors from anywhere, and a
-    # page of another site can point its own host name here.
-    proc not_this_computer {req {allowedHosts {}}} {
-        set why [::lyn::visitor::elsewhere $req]
-        if {$why ne ""} { return "it only answers this computer, and $why" }
-        set host [::lyn::visitor::bare [dict get $req host]]
-        foreach h [split [::lyn::env::get LYN_STUDIO_HOSTS ""] ","] { lappend allowedHosts [string tolower [string trim $h]] }
-        if {[::lyn::visitor::is_local_host $host] || [::lyn::visitor::is_address $host] || ($host ne "" && $host in $allowedHosts)} { return "" }
-        return "it doesn't answer to the host '$host'. To allow it: LYN_STUDIO_HOSTS=$host in .env"
-    }
 
     proc normalized_origin_host_port {origin} {
         if {![regexp -nocase {^(https?)://([^/?#]+)} $origin -> scheme hostport]} {
@@ -184,7 +178,7 @@ namespace eval ::lyn::http {
     }
 
     proc normalized_host_header {hostHeader {defaultPort 80}} {
-        set h [string tolower [string trim $hostHeader]]
+        set h [string tolower [::lyn::util::trim $hostHeader]]
         if {$h eq "" || [::lyn::html::has_ctrl $h]} { return "" }
         if {[regexp {^(\[[0-9a-f:]+\])(?::([0-9]+))?$} $h -> ip6 port]} {
             return "${ip6}:[expr {$port ne {} ? $port : $defaultPort}]"
@@ -231,22 +225,23 @@ namespace eval ::lyn::http {
                 set fileName ""
                 set ctype "application/octet-stream"
                 foreach hl [split $hdrText "\n"] {
-                    set hl [string trim $hl]
+                    set hl [::lyn::util::trim $hl]
+                    # (browsers send names in UTF-8, as they are)
                     if {[regexp -nocase {^Content-Disposition:.*?\yname="([^"]*)"} $hl -> fn]} {
-                        set fieldName $fn
+                        set fieldName [::lyn::util::text $fn]
                     }
                     if {[regexp -nocase {^Content-Disposition:.*?\yfilename="([^"]*)"} $hl -> fname]} {
-                        set fileName $fname
+                        set fileName [::lyn::util::text $fname]
                     }
                     if {[regexp -nocase {^Content-Type:\s*(.+)$} $hl -> ct]} {
-                        set ctype [string trim $ct]
+                        set ctype [::lyn::util::trim $ct]
                     }
                 }
                 if {$fieldName ne ""} {
                     if {$fileName ne ""} {
                         dict set files $fieldName [::lyn::upload::new $fieldName $fileName $ctype $partData]
                     } else {
-                        dict set fields $fieldName [encoding convertfrom utf-8 $partData]
+                        dict set fields $fieldName [::lyn::util::text $partData]
                     }
                 }
             }
@@ -255,9 +250,17 @@ namespace eval ::lyn::http {
         return [list $fields $files]
     }
 
+    # The largest body that is read at all, by its Content-Type. A form is taken apart before anybody knows whose it is, so it may
+    # have at any address what an endpoint takes, and no more
+    proc body_limit {contentType most} {
+        variable max_body_bytes
+        return [expr {[_base_type $contentType] eq "application/x-www-form-urlencoded" ? min($most, $max_body_bytes) : $most}]
+    }
+    proc _base_type {contentType} { return [string tolower [::lyn::util::trim [lindex [split $contentType ";"] 0]]] }
+
     # remoteAddr: the address that connected. A request without one is nobody's at this computer
     proc request_new {method uri {headers {}} {body ""} {remoteAddr ""}} {
-        set meth [string toupper [string trim $method]]
+        set meth [string toupper [::lyn::util::trim $method]]
         set qIdx [string first "?" $uri]
         if {$qIdx >= 0} {
             set rawPath [string range $uri 0 [expr {$qIdx - 1}]]
@@ -272,7 +275,7 @@ namespace eval ::lyn::http {
         # Normalize headers (lowercase key -> value)
         set hdrs [dict create]
         foreach {k v} $headers {
-            dict set hdrs [string tolower [string trim $k]] [string trim $v]
+            dict set hdrs [string tolower [string trim $k " \t"]] [string trim $v " \t"]
         }
         set host [expr {[dict exists $hdrs host] ? [dict get $hdrs host] : "127.0.0.1:8080"}]
 
@@ -282,8 +285,8 @@ namespace eval ::lyn::http {
             foreach pair [split [dict get $hdrs cookie] ";"] {
                 set eq [string first "=" $pair]
                 if {$eq > 0} {
-                    set ck [string trim [string range $pair 0 [expr {$eq - 1}]]]
-                    set cv [string trim [string range $pair [expr {$eq + 1}] end]]
+                    set ck [::lyn::util::trim [string range $pair 0 [expr {$eq - 1}]]]
+                    set cv [::lyn::util::trim [string range $pair [expr {$eq + 1}] end]]
                     dict set cookies $ck $cv
                 }
             }
@@ -291,20 +294,21 @@ namespace eval ::lyn::http {
 
         # Content-Type & Multipart / Form parsing
         set ct [expr {[dict exists $hdrs content-type] ? [dict get $hdrs content-type] : ""}]
-        set baseCt [string tolower [string trim [lindex [split $ct ";"] 0]]]
+        set baseCt [_base_type $ct]
+        if {[string length $body] > [body_limit $ct [string length $body]]} { ::lyn::throw_http 413 "Payload Too Large" }
         set formFields [dict create]
         set files [dict create]
         if {$baseCt eq "multipart/form-data" && [regexp -nocase {boundary=(?:"([^"]+)"|([^\s;]+))} $ct -> b1 b2]} {
-            set boundary [expr {$b1 ne "" ? $b1 : $b2}]
+            set boundary [if {$b1 ne ""} {set b1} else {set b2}]
             foreach {formFields files} [parse_multipart $body $boundary] {}
         } elseif {$baseCt eq "application/x-www-form-urlencoded"} {
-            set formFields [::lyn::html::parse_query [encoding convertfrom utf-8 $body]]
+            set formFields [::lyn::html::parse_query [::lyn::util::text $body]]
         }
 
         # Bearer token
         set bearer ""
         if {[dict exists $hdrs authorization] && [regexp -nocase {^Bearer\s+(.+)$} [dict get $hdrs authorization] -> tok]} {
-            set bearer [string trim $tok]
+            set bearer [::lyn::util::trim $tok]
         }
 
         return [dict create \
@@ -365,7 +369,7 @@ namespace eval ::lyn::http {
         if {$sfs ne "" && $sfs ne "same-origin" && $sfs ne "none"} {
             return 1
         }
-        set orig [string trim [header $req origin ""]]
+        set orig [::lyn::util::trim [header $req origin ""]]
         if {$orig ne ""} {
             if {[string tolower $orig] eq "null"} { return 1 }
             set defPort [expr {[is_secure $req] ? 443 : 80}]
@@ -379,7 +383,7 @@ namespace eval ::lyn::http {
     proc json_body {req {maxDepth 64}} {
         set b [dict get $req body]
         if {$b eq ""} { return [::lyn::json::jobj [dict create]] }
-        set text [encoding convertfrom utf-8 $b]
+        set text [::lyn::util::text $b]
         if {[catch {::lyn::json::parse $text $maxDepth} val opts]} {
             set ec [lindex [dict get $opts -errorcode] 0]
             if {$ec eq "LYN_JSON_DEPTH"} {
@@ -398,9 +402,15 @@ namespace eval ::lyn::http {
             set k [lindex $pair 0]
             set v [lindex $pair 1]
             ::lyn::html::check_header $k $v
-            lappend cleanHeaders [list $k $v]
+            lappend cleanHeaders [list $k [_header_value $k $v]]
         }
         return [dict create status $status headers $cleanHeaders body $body]
+    }
+
+    # Whether an answer's body is characters, which leave in UTF-8. A file from public/ and every other type are bytes already
+    proc is_text {res} {
+        set type [get_header $res Content-Type ""]
+        return [expr {![dict exists $res bytes] && ($type eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $type])}]
     }
 
     proc response_text {text {status 200} {extraHeaders {}}} {
@@ -415,6 +425,15 @@ namespace eval ::lyn::http {
         return [response $status $hdrs $html]
     }
 
+    # The page for a visitor whose request is refused or failed. note: a sentence below it
+    proc response_error {message status {extraHeaders {}} {note ""}} {
+        set title "$status [::lyn::html::escape $message]"
+        set body "<h1>$title</h1>"
+        # (over an open page, hmr.js shows the title or, for this one, the text)
+        if {$note ne ""} { append body "\n<p>[::lyn::html::escape $note]</p>"; set title "Lyn error" }
+        return [response_html "<!doctype html><html><head><meta charset=\"utf-8\"><title>$title</title></head><body>$body</body></html>" $status [concat {{Cache-Control no-store}} $extraHeaders]]
+    }
+
     proc response_json {jval {status 200} {extraHeaders {}}} {
         set hdrs [list [list "Content-Type" "application/json; charset=utf-8"] [list "Cache-Control" "no-store"]]
         foreach p $extraHeaders { lappend hdrs $p }
@@ -424,12 +443,16 @@ namespace eval ::lyn::http {
         return [response $status $hdrs [::lyn::json::encode $jval]]
     }
 
+    # allowExternal: also an address of another site, one that the app itself wrote
     proc response_redirect {location {status 302} {allowExternal 0}} {
         if {$allowExternal ? [::lyn::html::has_ctrl $location] : ![::lyn::html::is_safe_redirect $location]} {
             ::lyn::throw_http 400 "Unsafe redirect target rejected (H-09)"
         }
-        return [response $status [list [list "Location" [ascii_url $location]]] ""]
+        return [response $status [list [list "Location" $location]] ""]
     }
+
+    # A header's value as it is sent. An address goes out in ASCII, also one that the app sets itself
+    proc _header_value {name value} { return [if {[string equal -nocase $name Location]} {ascii_url $value} else {set value}] }
 
     # An address with what isn't ASCII as %C3%A9: a header holds bytes, not characters
     proc ascii_url {url} {
@@ -450,7 +473,7 @@ namespace eval ::lyn::http {
     proc with_header {res name value} {
         ::lyn::html::check_header $name $value
         set hdrs [dict get $res headers]
-        lappend hdrs [list $name $value]
+        lappend hdrs [list $name [_header_value $name $value]]
         dict set res headers $hdrs
         return $res
     }
@@ -464,7 +487,7 @@ namespace eval ::lyn::http {
                 lappend out $pair
             }
         }
-        lappend out [list $name $value]
+        lappend out [list $name [_header_value $name $value]]
         dict set res headers $out
         return $res
     }
@@ -488,6 +511,15 @@ namespace eval ::lyn::http {
             }
         }
         return $out
+    }
+
+    # Says that the answer depends on this header of the request, next to what Vary says already
+    proc add_vary {res field} {
+        set fields [join [all_headers $res Vary] ", "]
+        foreach f [split $fields ,] {
+            if {[string tolower [::lyn::util::trim $f]] in [list * [string tolower $field]]} { return $res }
+        }
+        return [set_header $res Vary [expr {$fields eq "" ? $field : "$fields, $field"}]]
     }
 
     proc status_text {code} {

@@ -8,17 +8,17 @@ namespace eval ::app::kanban {
         set proxies [split [string map {, " "} [::lyn::env::get TRUSTED_PROXIES ""]]]
         if {[llength $proxies]} { ::lyn::app::use $appId [list ::lyn::middleware::trusted_proxies_mw $proxies] }
         variable data_dir
+        # The database is the one of lyn.json, and files go to storage/. KANBAN_DATA_DIR puts both in another folder
         set d [::lyn::env::get KANBAN_DATA_DIR ""]
-        if {$d eq ""} { set d [file join $projectDir data] }
-        set data_dir $d
-        set storageDir [file join $d storage]
+        set data_dir [expr {$d ne "" ? $d : [file join $projectDir storage]}]
+        set storageDir [file join $data_dir [expr {$d ne "" ? "storage" : "files"}]]
         file mkdir $storageDir
 
-        ::lyn::db::connect "sqlite:[file join $d kanban.sqlite]"
+        if {$d ne ""} { ::lyn::db::connect "sqlite:[file join $d kanban.sqlite]" }
         _migrate_and_seed
 
         ::lyn::storage::register_local local $storageDir "/storage"
-        ::lyn::mailer::use_log [file join $d mail.log]
+        ::lyn::mailer::use_log [file join $data_dir mail.log]
         ::lyn::mailer::default_from "digest@sprintflow.io" "SprintFlow Digest"
 
         _configure_auth_rbac
@@ -536,20 +536,20 @@ namespace eval ::app::kanban {
         ::lyn::admin::group "Operations" settings 4 "Queue worker, overdue task audit, and live buffer pruning"
 
         # 1. GET /api/health, shown in the admin console as well
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern /api/health name health sourceFile bootstrap.tcl handler ::app::kanban::_ep_health]
-        ::lyn::admin::register_endpoint "endpoint:GET:/api/health" GET /api/health health [dict create group Dashboard type stats title "Workspace Health" description "Live counts of projects, tasks, users, and pending jobs." order 1] bootstrap.tcl
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern /api/health name health sourceFile app/boot.tcl handler ::app::kanban::_ep_health]
+        ::lyn::admin::register_endpoint GET /api/health [dict create group Dashboard type stats title "Workspace Health" description "Live counts of projects, tasks, users, and pending jobs." order 1]
 
         # 2. GET /api/projects/metrics
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern /api/projects/metrics name project_metrics attributes {requireAuth 1} sourceFile bootstrap.tcl handler ::app::kanban::_ep_metrics]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern /api/projects/metrics name project_metrics attributes {requireAuth 1} sourceFile app/boot.tcl handler ::app::kanban::_ep_metrics]
 
         # 3. POST /api/tasks/{taskId}/attachments (multipart)
-        ::lyn::routing::add_endpoint tbl [dict create method POST pattern "/api/tasks/{taskId}/attachments" name upload_task_attachment acceptsUpload 1 attributes {requireAuth 1} params [list [dict create name taskId type int]] sourceFile bootstrap.tcl handler ::app::kanban::_ep_upload]
+        ::lyn::routing::add_endpoint tbl [dict create method POST pattern "/api/tasks/{taskId}/attachments" name upload_task_attachment acceptsUpload 1 attributes {requireAuth 1} params [list [dict create name taskId type int]] sourceFile app/boot.tcl handler ::app::kanban::_ep_upload]
 
         # 4. GET /api/attachments/{id}/download
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/attachments/{id}/download" name download_attachment attributes {requireAuth 1} params [list [dict create name id type int]] sourceFile bootstrap.tcl handler ::app::kanban::_ep_download_att]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/attachments/{id}/download" name download_attachment attributes {requireAuth 1} params [list [dict create name id type int]] sourceFile app/boot.tcl handler ::app::kanban::_ep_download_att]
 
         # 5. GET /api/exports/{jobId}/download
-        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/exports/{jobId}/download" name download_export attributes {requireAuth 1} params [list [dict create name jobId type int]] sourceFile bootstrap.tcl handler ::app::kanban::_ep_download_export]
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/exports/{jobId}/download" name download_export attributes {requireAuth 1} params [list [dict create name jobId type int]] sourceFile app/boot.tcl handler ::app::kanban::_ep_download_export]
     }
 
     proc _ep_health {req params} {
@@ -597,3 +597,6 @@ namespace eval ::app::kanban {
         return [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_export_${jid}.csv\""] [list Cache-Control no-store]] $data]
     }
 }
+
+# `lynt` calls this once at the start
+proc ::app::boot {appId rootDir} { ::app::kanban::boot $appId $rootDir }

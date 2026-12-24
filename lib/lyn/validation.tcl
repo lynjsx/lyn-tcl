@@ -16,7 +16,7 @@ namespace eval ::lyn::validator {
             set ruleList [split $rawRules "|"]
             set ruleNames [list]
             foreach r $ruleList {
-                set rn [string tolower [string trim [lindex [split $r ":"] 0]]]
+                set rn [string tolower [::lyn::util::trim [lindex [split $r ":"] 0]]]
                 if {$rn ne ""} {
                     if {$rn ni $known_rules} {
                         return -code error -errorcode {LYN_UNKNOWN_RULE} "Unknown validation rule '$rn' on field '$field' (H-23)"
@@ -25,7 +25,7 @@ namespace eval ::lyn::validator {
                 }
             }
             set exists [dict exists $dataDict $field]
-            set rawVal [expr {$exists ? [dict get $dataDict $field] : ""}]
+            set rawVal [if {$exists} {dict get $dataDict $field}]
             set jtype "string"
             if {[::lyn::json::is_jval $rawVal]} {
                 set jtype [::lyn::json::jtype $rawVal]
@@ -38,6 +38,7 @@ namespace eval ::lyn::validator {
             set isNullable [expr {"nullable" in $ruleNames}]
             set isNumeric [expr {"int" in $ruleNames || "integer" in $ruleNames || "numeric" in $ruleNames || "float" in $ruleNames}]
             set isArray [expr {"array" in $ruleNames}]
+            set num [if {$isNumeric && $jtype ne "bool"} {::lyn::util::decimal $val}]
 
             if {$isSometimes && !$exists} { continue }
             if {$isNullable && (!$exists || $jtype eq "null" || $val eq "")} {
@@ -49,10 +50,10 @@ namespace eval ::lyn::validator {
             foreach rawRule $ruleList {
                 set col [string first ":" $rawRule]
                 if {$col >= 0} {
-                    set rname [string tolower [string trim [string range $rawRule 0 [expr {$col - 1}]]]]
+                    set rname [string tolower [::lyn::util::trim [string range $rawRule 0 [expr {$col - 1}]]]]
                     set param [string range $rawRule [expr {$col + 1}] end]
                 } else {
-                    set rname [string tolower [string trim $rawRule]]
+                    set rname [string tolower [::lyn::util::trim $rawRule]]
                     set param ""
                 }
                 if {$rname eq "" || $rname in {nullable sometimes}} { continue }
@@ -67,12 +68,12 @@ namespace eval ::lyn::validator {
                         if {$jtype ni {string}} { lappend fieldErrs "The $field field must be a string." }
                     }
                     int - integer {
-                        if {$jtype eq "bool" || ![string is wideinteger -strict "$val"]} {
+                        if {$jtype eq "bool" || [::lyn::util::whole $val] eq ""} {
                             lappend fieldErrs "The $field field must be an integer."
                         }
                     }
                     numeric - float {
-                        if {$jtype eq "bool" || ![string is double -strict "$val"]} {
+                        if {$num eq ""} {
                             lappend fieldErrs "The $field field must be numeric."
                         }
                     }
@@ -90,7 +91,7 @@ namespace eval ::lyn::validator {
                         }
                     }
                     url {
-                        if {![regexp -nocase {^https?://[^\s/$.?#].[^\s]*$} "$val"]} {
+                        if {![regexp -nocase {^https?://[^\s/$.?#][^\s]*$} "$val"]} {
                             lappend fieldErrs "The $field field must be a valid URL."
                         }
                     }
@@ -100,7 +101,7 @@ namespace eval ::lyn::validator {
                             set sz [llength $val]
                             if {$sz < $lim} { lappend fieldErrs "The $field field must have at least $param items." }
                         } elseif {$isNumeric} {
-                            if {![string is double -strict "$val"] || double($val) < $lim} {
+                            if {$num eq "" || $num < $lim} {
                                 lappend fieldErrs "The $field field must be at least $param."
                             }
                         } else {
@@ -115,7 +116,7 @@ namespace eval ::lyn::validator {
                             set sz [llength $val]
                             if {$sz > $lim} { lappend fieldErrs "The $field field may not have more than $param items." }
                         } elseif {$isNumeric} {
-                            if {![string is double -strict "$val"] || double($val) > $lim} {
+                            if {$num eq "" || $num > $lim} {
                                 lappend fieldErrs "The $field field may not be greater than $param."
                             }
                         } else {
@@ -129,7 +130,7 @@ namespace eval ::lyn::validator {
                         set lo [expr {double([lindex $bounds 0])}]
                         set hi [expr {double([lindex $bounds 1])}]
                         if {$isNumeric} {
-                            set sz [expr {[string is double -strict "$val"] ? double($val) : $lo - 1}]
+                            set sz [expr {$num ne "" ? $num : $lo - 1}]
                         } else {
                             set sz [expr {$isArray ? [llength $val] : [string length "$val"]}]
                         }
@@ -167,15 +168,15 @@ namespace eval ::lyn::validator {
                     }
                     confirmed {
                         set confKey "${field}_confirmation"
-                        set confVal [expr {[dict exists $dataDict $confKey] ? [::lyn::json::unwrap [dict get $dataDict $confKey]] : ""}]
+                        set confVal [if {[dict exists $dataDict $confKey]} {::lyn::json::unwrap [dict get $dataDict $confKey]}]
                         if {"$val" ne "$confVal"} { lappend fieldErrs "The $field confirmation does not match." }
                     }
                     same {
-                        set other [expr {[dict exists $dataDict $param] ? [::lyn::json::unwrap [dict get $dataDict $param]] : ""}]
+                        set other [if {[dict exists $dataDict $param]} {::lyn::json::unwrap [dict get $dataDict $param]}]
                         if {"$val" ne "$other"} { lappend fieldErrs "The $field and $param must match." }
                     }
                     different {
-                        set other [expr {[dict exists $dataDict $param] ? [::lyn::json::unwrap [dict get $dataDict $param]] : ""}]
+                        set other [if {[dict exists $dataDict $param]} {::lyn::json::unwrap [dict get $dataDict $param]}]
                         if {"$val" eq "$other"} { lappend fieldErrs "The $field and $param must be different." }
                     }
                 }
@@ -184,7 +185,8 @@ namespace eval ::lyn::validator {
             if {[llength $fieldErrs] > 0} {
                 dict set errors $field $fieldErrs
             } elseif {$exists} {
-                dict set validated $field $val
+                # A number is given back as Tcl counts with it: 08 would be an error in expr, and 010 would be 8
+                dict set validated $field [if {$num ne ""} {set num} else {set val}]
             }
         }
 

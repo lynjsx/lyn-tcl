@@ -43,10 +43,42 @@ Values always go through `?`, never into the text.
 
 `[::lyn::json::jnull]` as a value is `NULL`. A `NULL` in a row reads as an empty text.
 
+## Which file
+
+| `DB_DSN`, `"database"` in `lyn.json`, `::lyn::db::connect` | |
+| --- | --- |
+| `database/app.sqlite`, `sqlite:database/app.sqlite`, `sqlite://database/app.sqlite`, `file:database/app.sqlite` | A path. In the first two places it counts from the app's folder |
+| `/srv/data/app.sqlite`, `sqlite:/srv/data/app.sqlite`, `sqlite:///srv/data/app.sqlite`, `file:///srv/data/app.sqlite` | A whole path |
+| `sqlite::memory:` | None: gone when the process ends |
+
+The address of another database, such as `postgres://…`, is an error when the app starts. So are parameters (`file:app.sqlite?mode=ro`).
+
+When another file is put in its place while the app runs (`mv copy.sqlite app.sqlite`), the next request opens the new one. When it is removed, every
+query is an error until there is one again. A transaction that is open at that moment is an error, and `lynt queue:work` waits up to 30 seconds for the
+file to come back. Don't write over the file with `cp` while the app runs: it stays the same file for SQLite, whose `-wal` file still has the old
+changes, and they win. A copy of a running app's file needs its `-wal` file, too, or is made with SQLite's `VACUUM INTO`.
+
+When SQLite ends a transaction by itself, because the disk is full for example, every later statement in the same `::lyn::db::transaction` is an
+error: nothing of it is kept.
+
+## More than one database
+
+```tcl
+# app/reports.tcl
+::lyn::db::connect_later sqlite:[file join [file dirname [file dirname [file normalize [info script]]]] database reports.sqlite] reports
+
+namespace eval shop {
+    proc yearly {} { return [::lyn::db::query {SELECT year, total FROM years ORDER BY year} {} reports] }
+}
+```
+
+`connect_later` opens the file at the first question, `connect` at once. Lyn Studio [shows every one](studio.md) of them; `lynt migrate` works on
+the default one.
+
 ## Without writing SQL
 
 ```tcl
-# models/lists.tcl
+# app/models/lists.tcl
 namespace eval shop {
     proc latest {{word ""}} {
         set q [::lyn::db::qb teas]
@@ -77,20 +109,25 @@ Table and column names are checked: only letters, digits and `_`.
 ## Transactions
 
 ```tcl
-# models/transfer.tcl
+# app/models/transfer.tcl
 namespace eval shop {
     proc move_money {from to cents} {
         ::lyn::db::transaction {
             set changed [::lyn::db::execute {UPDATE accounts SET cents = cents - ? WHERE id = ? AND cents >= ?} [list $cents $from $cents]]
             if {!$changed} { ::lyn::throw_http 422 "There isn't enough in the account" }
             ::lyn::db::execute {UPDATE accounts SET cents = cents + ? WHERE id = ?} [list $cents $to]
-            ::lyn::db::after_commit { ::lyn::live::publish accounts }
+            ::lyn::live::publish accounts
+            ::lyn::db::after_commit { ::lyn::cache::forget totals }
         }
     }
 }
 ```
 
-An error undoes everything. A transaction inside another is a savepoint. `after_commit` runs when the outermost one is written.
+An error undoes everything. `return` ends the transaction, which is then written, and gives its value to whoever started it: the lines after
+the transaction still run. A transaction inside another is a savepoint.
+
+`after_commit` runs a command when the outermost transaction is written, and never when one that it stands in is undone. When the command
+fails, the log says so, and what was written stays. [Live events](live.md) don't need it: they go with the transaction by themselves.
 
 ## Migrations
 
@@ -116,7 +153,7 @@ Files run in the order of their names, each once and in a transaction. `migrate:
 ## Models
 
 ```tcl
-# models/Member.tcl
+# app/models/Member.tcl
 ::lyn::model::define Member {table members fillable {name email}}
 
 namespace eval shop {
@@ -128,11 +165,12 @@ namespace eval shop {
 `::lyn::model::find Member 7` gives one row, `::lyn::model::all Member` every row. `guarded {role}` instead of `fillable` names the columns
 that a form can't set, `hidden {password}` those that `find` and `all` leave out, `primaryKey` another key than `id`.
 
-Source the files in `models/` from the [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file):
+`lynt make:model Member` writes such a file. The [bootstrap file](getting-started.md#plain-tcl-the-bootstrap-file) of `lynt new` sources what is
+in `app/models/`; in an older app add it:
 
 ```tcl
-# bootstrap.tcl
-foreach file [glob -directory [file join [file dirname [info script]] models] *.tcl] { source $file }
+# app/boot.tcl
+foreach file [glob -nocomplain -directory [file join [file dirname [info script]] models] *.tcl] { source -encoding utf-8 $file }
 ```
 
 ## Good to know

@@ -52,7 +52,7 @@ answer.
 A channel is closed until `::lyn::live::channel` opens it. The command gets the user (an empty text for a visitor) and the parts of the name:
 
 ```tcl
-# bootstrap.tcl
+# app/boot.tcl
 ::lyn::live::channel notes {apply {{user params} { return 1 }}}
 
 ::lyn::live::channel "room:{id}" {apply {{user params} {
@@ -83,12 +83,22 @@ namespace eval board::pages {
 
 The function that fetches the data has to ask for itself who may read it: the channel only says that something changed.
 
+## Seeing the events
+
+[Lyn Studio](studio.md#activity) → **Activity → Live Hub** lists the channels and the last 50 events, and sends one to try a page.
+
 ## Good to know
 
 - `[live "tasks,columns" …]` listens to several channels, 32 at most.
 - Pages ask the server for news: every 1.5 seconds while things change, and down to every 10 seconds when they don't. There is no open
   connection.
 - With a database, events are stored there, so `lynt queue:work` in another process can publish too. Events older than a day are removed.
-- Publish after the change is written: `::lyn::db::after_commit { ::lyn::live::publish notes }` inside a transaction.
+- A page may stay open while the app restarts: it goes on with what is published next. When events are gone that a page hasn't seen, because
+  it slept for more than a day or the database was replaced, it asks once for all its live values again.
+- Publish where you write, also inside `::lyn::db::transaction`: pages hear of it when that is written, and not when it is undone. Only a
+  transaction that you begin with a statement on [another database](database.md#more-than-one-database) isn't known here: publish after its
+  `COMMIT`.
+- While the events can't be read, because the database is locked for example, pages are shown with the values they have. The log says so.
 - `::lyn::live::publish notes added $value` sends an event with a name and a `::lyn::json::` value, for a program that reads
-  `/_lyn/live?channels=notes` itself.
+  `/_lyn/live?channels=notes` itself. With `&since=` and the `cursor` of the last answer it gets what came after that. With `&stream=1` an `EventSource` reads it, and goes on after the last event that it had. When events in
+  between are gone, each channel has a `change` without a value first.

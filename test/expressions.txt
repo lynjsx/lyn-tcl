@@ -103,3 +103,542 @@ Math.trunc(-3.7)
 (1.25).toFixed(1)
 (0.125).toFixed(2)
 (0.05).toFixed(1)
+(() => { let a = 1; a += 2; a *= $n; a -= 1; a /= 2; a %= 3; a **= 2; return a })()
+(() => { let a = null; a ??= 5; let b = 0; b ||= 7; let c = 1; c &&= 9; return [a, b, c].join() })()
+(() => { let i = 0, t = ""; for (let k = 0; k < 5; k++) { if (k === 1) continue; if (k === 4) break; t += k; i++ } return t + i })()
+(() => { let t = ""; for (const x of $l) { if (x === 1) continue; t += x } return t })()
+(() => { for (const x of $l) if (x < 3) return "first " + x; return "none" })()
+(() => { let t = ""; for (const k in $o) t += k; for (const k in $l) t += k; return t })()
+(() => { let t = ""; for (const c of "añ😀") t += c + "."; return t })()
+(() => { let k = 3, t = ""; while (k > 0) { k--; if (k === 1) continue; t += k } return t })()
+(() => { let k = 0; while (true) { if (++k > 4) break } return k })()
+(() => { let k = 0; do { k += 2; if (k === 2) continue; if (k > 6) break } while (k < 20); return k })()
+(() => { let k = 0; do { if (k > 2) return "do " + k; k++ } while (true) })()
+(() => { let k = 0; while (true) { if (k > 2) return "while " + k; k++ } })()
+(() => { let k = 0; for (;;) { if (k > 2) return "for " + k; ++k } })()
+(() => { let k; for (k = 9; k > 5; k -= 2) {} return k })()
+((x) => { switch (x) { case 1: return "one"; case 3: { return "three" } default: return "many" } })($n)
+((x) => { let t = ""; switch (x) { case 3: t += "a"; case 4: t += "b"; break; default: t += "c" } return t })($n)
+((x) => { let t = ""; switch (x) { default: t += "d"; case 4: t += "4" } return t })($n)
+((x) => { let t = ""; switch (x) { case "3": t = "text"; break; case 9: t = "nine" } return t || "nothing" })($n)
+(() => { const p = {a: 1}; p.b = 2; p["c" + 1] = 3; p.a++; return Object.entries(p).join("|") })()
+(() => { const l = [1, 2]; l[3] = 9; l[0] += 5; return l.join("-") + l.length })()
+(() => { const p = {q: {r: [1]}}; p.q.r[0] = 7; return p.q.r[0] + p["q"].r.length })()
+(() => { const l = [3, 1, 2]; l.push(8, 9); l.unshift(0); const a = l.pop(), b = l.shift(); return [a, b, l.length].concat(l).join() })()
+(() => { const l = []; return [l.pop(), l.shift(), l.length].map((x) => typeof x).join() })()
+(() => { const l = [3, 1, 2]; l.sort(); l.reverse(); return l.join() })()
+(() => { const {a, zz = 5, ...rest} = $o; return a + zz + Object.keys(rest).join() })()
+(() => { const [x, , y = 4, ...more] = [1, 2]; return x + y + more.length })()
+(() => { const [x, ...more] = $l; return x + ":" + more.join() })()
+(() => { const {b: {length}} = $o; return length })()
+(() => { function twice(x) { return x * 2 } return twice(twice($n)) })()
+(() => { function f(n) { return n < 2 ? 1 : n * f(n - 1) } return f(6) })()
+(() => { const add = (a, b = 10, ...c) => a + b + c.length; return [add(1), add(1, 2), add(1, 2, 3, 4)].join() })()
+(() => { let x = 1; { let x = 2; x++ } return x })()
+(() => { let x = 1; if ($n > 2) { x = 2 } else x = 3; if (x > 5) x = 0; else if (x === 2) x = "two"; return x })()
+(() => { return })() ?? "nothing"
+(() => {})() === undefined
+(() => { ; let a = (1, 2, 3); return a })()
+(() => { let a = 5; const b = a++ + ++a; const c = a-- - --a; return [a, b, c].join() })()
+$n & 1
+$n | 8
+$n ^ 1
+~$n
+~~-7.9
+$n << 30
+-9 >> 1
+-9 >>> 28
+"a" in $o
+"zz" in $o
+1 in $l
+9 in $l
+!$e
+!!$s
+-$s
++"  12 "
++""
++"0x1f"
++"1e3"
++"-Infinity"
++"12a"
+-"5"
++true
++null
++[]
++[5]
++[1, 2]
+typeof $s
+typeof $l
+typeof $e
+typeof null
+typeof undefined
+typeof (() => 1)
+typeof $o.nothing
+typeof ($n > 1)
+void 0
+"B" < "a"
+$n >= "3"
+$n <= NaN
+null == 0
+"" == 0
+"1" == 1
+[1] == 1
+"1" === 1
+$n != "3"
+$n !== "3"
+NaN === NaN
+NaN != NaN
+1 + null
+1 + undefined
+1 + true
+"a" + null
+"a" + undefined
+"a" + true
+[] + 1
+[1, 2] + "x"
+[1, null, 3] + ""
+({}) + ""
+5 % 0
+-5 / 0
+0 / 0
+2 ** -1
+5.5 % 2
+9007199254740993 + 0
+0.1 * 3
+1e300 * 1e10
+100 * 1.1
+1 / 3 * 3
+String()
+String(undefined)
+String([1, [2, 3]])
+Number()
+Number(" ")
+Number(false)
+Number("1,5")
+Boolean("")
+Boolean("0")
+Boolean([])
+isNaN("x")
+isNaN("5")
+parseInt("-42.9")
+parseInt("  7")
+parseFloat("3.14abc")
+parseFloat(".5")
+parseFloat("-1e2x")
+parseFloat("abc")
+decodeURIComponent("a%20b%C3%A9+c")
+encodeURIComponent("!'()*~-_.")
+Math.max()
+Math.max(1, "x")
+Math.min(4, "2", $n)
+Math.round("x")
+Math.round(0.5)
+Math.floor(-0.5)
+Math.floor(NaN)
+Math.ceil(1.2)
+Math.ceil(-1.2)
+Math.ceil(Infinity)
+Math.trunc(-4.7)
+Math.trunc(NaN)
+Math.abs(-3.5)
+Math.abs("x")
+Math.sqrt(16)
+Math.sign(-3)
+Math.sign("x")
+Math.pow(2, 0.5)
+Number.isInteger(5)
+Number.isInteger(5.5)
+Number.isInteger("5")
+Number.isFinite(1 / 0)
+Number.isFinite(5)
+Number.isFinite("5")
+Number.isNaN(NaN)
+Number.isNaN("x")
+Number.parseInt("5px")
+Number.parseFloat("5.5px")
+Array.isArray($l)
+Array.isArray($s)
+Array.of(1, 2).join("+")
+Array.from("abc").join("+")
+Array.from({length: 3}, (_, i) => i * i).join()
+Array.from({length: 2}).length
+Array.from($l, (x) => x * 2).join()
+Object.keys($l).join()
+Object.values($o).join()
+Object.values($l).join()
+Object.entries($l).join("|")
+Object.keys("").length
+Object.values(Object.assign({x: 1}, $o, {a: 9})).join()
+Object.fromEntries([["p", 1], ["q", 2]]).q
+JSON.stringify({s: "a\"b", l: [1, null, true], n: 1.5})
+JSON.parse("[1,2,{\"a\":3}]")[2].a
+[1, 2, 3, 4].every((x) => x > 0)
+[1, 2, 3, 4].every((x) => x > 1)
+[1, 2, 3].some((x) => x > 2)
+[1, 2, 3].some((x) => x > 5)
+[5, 6, 7].findIndex((x) => x === 6)
+[5, 6, 7].findIndex((x) => x === 1)
+[5, 6].find((x) => x === 1) === undefined
+[5, 6, 5].indexOf(5)
+[5, 6].indexOf(7)
+["1", 1].indexOf(1)
+[NaN].includes(NaN)
+[1, NaN].indexOf(NaN)
+[1, [2, [3]]].flat().length
+[1, 2].flatMap((x) => [x, x * 10]).join()
+[1, 2, 3].at(-1)
+[1, 2, 3].at(5) ?? "none"
+[..."ab".split("").keys()].join()
+[1, 2, 3].concat(4, [5, [6]]).length
+[1, 2, 3].slice(1).join()
+[1, 2, 3].slice(-2, -1).join()
+[1, 2, 3].slice(2, 1).length
+[3, 1, 2].toSorted().join()
+[3, 1, 2].toReversed().join()
+[10, 9, 1].sort().join()
+[10, 9, 1].sort((a, b) => a - b).join()
+["b", "a", "C"].sort().join()
+[3, 1, 2].reduce((a, b) => a + b)
+[1, null, undefined, 2].join("-")
+[1, 2].toString()
+[[1, 2], [3]].map(([a, b = 0]) => a + b).join()
+[{a: 1}, {a: 2}].map(({a}) => a).join()
+"  x y ".trim()
+"|" + "  x ".trimStart() + "|"
+"|" + "  x ".trimEnd() + "|"
+"abc".charAt(1)
+"abc".charAt(9)
+"abc".charCodeAt(1)
+"abc".charCodeAt(9)
+"abc".at(9) ?? "none"
+"abc"[1]
+"abc".length
+"abc".substring(2, 0)
+"abc".substring(1)
+"abcdef".substr(1, 3)
+"abcdef".substr(-2)
+"abcdef".slice(1, -1)
+"abcdef".slice(4, 2)
+"abcabc".indexOf("c", 3)
+"abcabc".lastIndexOf("b")
+"abc".includes("bc")
+"abc".includes("")
+"abc".startsWith("ab")
+"abc".startsWith("b")
+"abc".endsWith("bc")
+"abc".endsWith("abcd")
+"ab".repeat(3)
+"ab".concat("c", 1)
+"5".padStart(3, "0")
+"5".padEnd(3) + "|"
+"abcd".padStart(2, "0")
+"5".padStart(6, "ab")
+"a-b-c".split("-", 2).join()
+"abc".split("").join()
+"abc".split().length
+"a1b22c".split(/[0-9]+/).join()
+"a, b,c".split(/,\s*/).join("|")
+"a-b-c".replace("x", "+")
+"a1b2".replace(/[0-9]/g, "#")
+"aAbB".replace(/a/gi, "-")
+"john smith".replace(/(\w+) (\w+)/, "$2 $1")
+"a.b".replace(/./, "[$&]")
+"ab".localeCompare("ab")
+"é".toUpperCase()
+"ÄB".toLowerCase()
+"abc".toString()
+/^[a-z]+$/.test("abc")
+/^[a-z]+$/.test("ABC")
+/^[a-z]+$/i.test("ABC")
+(12.345).toFixed(2)
+(-1.5).toFixed(0)
+(0.000001).toString()
+(1e21).toString()
+(5).toFixed(2)
+(0).toFixed()
+(NaN).toFixed(2)
+true.toString()
+$f.toLocaleString()
+(1234.5678).toLocaleString()
+(-1234.5).toLocaleString("en-US", {maximumFractionDigits: 0})
+(5).toLocaleString("en-US", {minimumFractionDigits: 2})
+(NaN).toLocaleString()
+(1 / 0).toLocaleString()
+$o.hasOwnProperty("a")
+$o.hasOwnProperty("zz")
+fmt("x")
+fmt(-1234.567)
+fmt(0)
+fmtMoney(-5.5)
+fmtPhp(1e6)
+initials("")
+initials("maya")
+initials("ann bea cara")
+$o?.["a"]
+$o?.zz?.[0]?.q
+$o.zz?.()
+$l?.map?.((x) => x).length
+$l["length"]
+$l[1]
+$l[9] ?? "none"
+({...$o, b: 1}).b
+({["k" + $n]: 5}).k3
+({n: $n}).n
+[...$s].length
+[...$l, 9, ...[8]].join()
+((...a) => a.length)(...$l, 1)
+($n, $s)
+`a${1 + 1}b${`c${$n}`}`
+"\u00e9\x41\t|"
+'it\'s'
+0b101 + 0o17 + 0xff
+1_000 + 1
+.5 + 1.
+0xff_ff + 0b1_0 + 1_0.5_0
+[..."a😀b"].length
+"😀é".split("").length
+"🍵x".length
+"🍵x".slice(2)
+"🍵x".slice(0, 2) === "🍵"
+"x🍵".slice(-2) === "🍵"
+"🍵x".substring(2, 3)
+"🍵x".substr(2, 1)
+"🍵x".charAt(2)
+"🍵x".at(-1)
+"🍵x"[2]
+"🍵x".charCodeAt(0)
+"🍵x🍵".indexOf("x")
+"🍵x🍵".lastIndexOf("🍵")
+"a🍵b🍵c".split("🍵").join("|")
+"a🍵b".split("").join("")
+"abc".split("", 2).join("-")
+"abc".split("b", 1).join("-")
+"".split("").length
+"x".padEnd(5, "🍵")
+"🍵".padStart(4, "-")
+"🍵x".replace("🍵", "tea")
+"tea x".replace("tea", "🍵")
+"🍵🍵".replaceAll("🍵", "-")
+"🍵x".replace(/./g, "-")
+/^.{3}$/.test("🍵x")
+/🍵$/.test("a🍵")
+"🍵x".startsWith("🍵")
+"x🍵".endsWith("🍵")
+"🍵x".includes("🍵")
+"🍵".repeat(2).length
+"x".concat("🍵").length
+"🍵x".toUpperCase()
+["！", "🍵", "日", "é"].sort().join("")
+"！" > "🍵"
+"日" < "🍵"
+"🍵" === "\ud83c\udf75"
+"🍵" === "\u{1f375}"
+"line\nbreak".split("\n").length
+"x".concat($o.zz)
+[3, 1, 2].filter((x, i) => i > 0).join()
+[1, 2, 3].forEach((x) => x)
+[4, 5].map((x, i) => i).join()
+[1, 2, 3].includes(5)
+["a", "b"].join("")
+["a", "b"].indexOf("b")
+["b", "a"].sort((a, b) => a.localeCompare(b)).join()
+["b", "a"].sort((a, b) => a < b ? -1 : 1).join()
+["b", "a"].sort(() => NaN).join()
+"b".localeCompare("a")
+"a".localeCompare("b")
+"a".localeCompare("B")
+"abcabc".replaceAll("b", "$")
+"a\\b".replace("\\", "/")
+"a&b".replace(/&/g, "\\&")
+"ab12".replace(/([a-z]+)(\d+)/, "$2$1")
+"x".replace(/y/, "z")
+"A-B".split("-").map((x) => x.toLowerCase()).join("")
+"abc".indexOf("z")
+"abc".slice()
+"abc".slice(undefined, 2)
+[1, 2, 3].slice().length
+"abc".substring(-5, 2)
+"a,b,".split(",").length
+"".split(",").length
+",".split(",").length
+(25).toString()
+(255).toString().length
+(1234.5).toLocaleString("en-US", {maximumFractionDigits: 1})
+(0.5).toLocaleString("en-US", {maximumFractionDigits: 0})
+(-0.4).toFixed(0)
+(1e20).toFixed(2)
+(0.1 + 0.2).toFixed(10)
+$n > 5 || "small"
+$n > 1 && $n < 5 ? "between" : "out"
+$n ? $s ? "both" : "n" : "none"
+$n - -1
+- -$n
+!!!$e
+1 - (2 - 3)
+(1 + 2) * 3
+2 ** 3 ** 2
+(-2) ** 2
+-(2 ** 2)
+10 - 4 - 3
+100 / 10 / 5
+1 < 2 == true
+$e ?? ($o.zz ?? "deep")
+{a: 1}.a
+$l.concat($s).length
+[undefined, null, false, true, "", 0, NaN].map(String).join()
+[undefined, null, false, true, "", 0, NaN, "a"].filter(Boolean).join()
+["1", "2", "3"].map(Number).join()
+["1", "2", "3"].map(parseFloat).join()
+$l.map(($x) => $x + 1).join()
+$l.reduce((m, x) => ({...m, ["k" + x]: x}), {}).k2
+$l.map((x) => ({x})).map((o) => o.x).join()
+$l.map((x) => { const y = x * 2; return y + 1 }).join()
+$l.map(function (x) { return x + 1 }).join()
+$l.some((x) => { if (x > 2) return true; return false })
+Object.entries({b: 1, a: 2}).sort((x, y) => x[0].localeCompare(y[0])).join("|")
+Object.entries($o).map(([k, v]) => ({k, v})).length
+$o.a === 1 && $o["b"] === "x"
+<>{$n}<b>{$s}</b></>
+$l.map((x, i) => <i key={i}>{x > 1 ? <b>{x}</b> : "-"}</i>)
+$l.length > 0 && $l.map((x) => <i key={x}>{x}</i>)
+[<i key="1">a</i>, "b"]
++ +$s
+!!($n - 3)
+-(-$n)
+tcl expr {$n + 1}
+tcl expr {$n - 1.5}
+tcl expr {$n * $f}
+tcl expr {$n / 2}
+tcl expr {-7 / $n + 0 * $n}
+tcl expr {$n / 2.0}
+tcl expr {-7 % $n}
+tcl expr {$n ** 2}
+tcl expr {$n & 1}
+tcl expr {$n | 8}
+tcl expr {$n ^ 1}
+tcl expr {$n << 3}
+tcl expr {-9 >> ($n - 2)}
+tcl expr {~$n}
+tcl expr {!$n}
+tcl expr {-$n}
+tcl expr {+$n}
+tcl expr {$n == 3}
+tcl expr {$n != 3}
+tcl expr {$n < 10}
+tcl expr {$n > 10}
+tcl expr {$n <= 3}
+tcl expr {$n >= 4}
+tcl expr {$s eq "a,b"}
+tcl expr {$s ne "a,b"}
+tcl expr {$s < "b"}
+tcl expr {$s == "a,b"}
+tcl expr {$n in {1 2 3}}
+tcl expr {$n ni {1 2 3}}
+tcl expr {$s in $list}
+tcl expr {$n > 1 && $f > 2}
+tcl expr {$n > 5 || $f > 5}
+tcl expr {$n > 5 || $f > 2}
+tcl expr {$n > 5 ? "big" : "small"}
+tcl expr {$n > 1 ? $n > 2 ? "three" : "two" : "one"}
+tcl expr {abs(-$n)}
+tcl expr {int($f)}
+tcl expr {int(-$f)}
+tcl expr {wide($f)}
+tcl expr {round($f)}
+tcl expr {round(-$f)}
+tcl expr {double($n)}
+tcl expr {floor($f)}
+tcl expr {ceil($f)}
+tcl expr {sqrt($n + 1)}
+tcl expr {bool($n)}
+tcl expr {fmod($n, 2)}
+tcl expr {pow($n, 2)}
+tcl expr {max($n, 7, 2)}
+tcl expr {min($n, 7, 2)}
+tcl expr {double($n) / 2}
+tcl expr {($n + 1) * 2}
+tcl expr {$f * 2}
+tcl expr {1 / 3.0 * $n}
+tcl expr {$n * 100000000000}
+tcl expr {"$n" eq "3"}
+tcl expr {$b ? "yes" : "no"}
+tcl expr {!$b}
+tcl string length $s
+tcl string trim "  $s  "
+tcl string trimleft "  $s "
+tcl string trimright "  $s "
+tcl string tolower "A$s"
+tcl string toupper $s
+tcl string totitle $s
+tcl string reverse $s
+tcl string first b $s
+tcl string first z $s
+tcl string last , $s
+tcl string index $s 0
+tcl string index $s end
+tcl string index $s end-1
+tcl string index $s 9
+tcl string range $s 0 1
+tcl string range $s 1 end
+tcl string range $s $n end
+tcl string match a* $s
+tcl string match {[a-c]?b} $s
+tcl string match b* $s
+tcl string equal $s "a,b"
+tcl string compare $s "b"
+tcl string compare "b" $s
+tcl string repeat $s 2
+tcl string repeat $s 0
+tcl llength $l
+tcl llength $s
+tcl lindex $l 0
+tcl lindex $l end
+tcl lindex $l 9
+tcl lindex $l $n
+tcl lindex "x $s z" 1
+tcl join $l
+tcl join $l -
+tcl join "a $s" +
+tcl dict get $o a
+tcl dict exists $o a
+tcl dict exists $o zz
+tcl jstr $n
+tcl jint $n
+tcl jdouble $f
+tcl jbool $n
+tcl expr {[string length $s] + [llength $l]}
+tcl expr {[string index $s 0] eq "a" && [lindex $l 1] == 1}
+tcl string toupper [string range $s 0 0]
+tcl string length "🍵$s"
+tcl string index "🍵$s" 2
+tcl string range "🍵$s" 0 2
+tcl string range "${s}🍵" 3 end
+tcl string first b "🍵$s"
+tcl string last 🍵 "${s}🍵"
+tcl string reverse "🍵$s"
+tcl string match ??a* "🍵$s"
+tcl string compare ！ "🍵$s"
+tcl string compare 日 "🍵$s"
+tcl expr {"🍵$s" < "！"}
+tcl expr {[string range "🍵$s" 0 1] eq "🍵"}
+(function up(k) { return k ? k + up(k - 1) : 0 })(4)
+({ a: 1, twice(x) { return x * 2 } }).twice(4)
+[1, 2].map(function (x) { return x + 1 }).join()
+Object.keys($m).join()
+Object.values({...$m, 8: 7, "010": null}).join()
+Object.entries($m).map(([k, v]) => k + "=" + v).join("&")
+JSON.stringify($m)
+JSON.stringify({b: 1, 10: [{2: 1, 1: 2}], 9: 3, "-1": 4, 4294967295: 5, 4294967294: 6})
+JSON.stringify(JSON.parse('{"b": 1, "10": 2, "9": {"2": 1, "1": 2}}'))
+Object.keys(Object.assign({}, $m, {3: 1})).join()
+JSON.stringify(Object.fromEntries([["b", 1], [10, 2], [9, 3]]))
+(() => { const o = {b: 1, 10: 2}; o[9] = 3; return Object.keys(o).join() })()
+(() => { const {b, ...rest} = $m; return Object.keys(rest).join() })()
+(() => { let t = ""; for (const k in $m) t += k + " "; return t })()
+tcl join $m ,
+tcl string length $m
+tcl lindex $m 2
+tcl string length [list $m "" "a b" x]
+tcl string range [list "#x" $l "{ " "a ]" {"q} {x"y} {a;b}] 0 end
+tcl string range [list $l "#x" {[x} {a{b}c} {$x} "" "a}b{" {p\ q} "p\\" "x{\"" {]} "a\nb" "{\n"] 0 end
+tcl llength $m

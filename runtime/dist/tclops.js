@@ -2,8 +2,14 @@
    they do on the server is in lib/lyn/ssr.tcl (tcl_op). */
 window.__lynT=window.__lynT||(()=>{
 
+// The runtime's maps keep the order of their keys, as a dict does: a plain object lists whole numbers first
+let maps=null;
+if(window.__lyn)window.__lyn.extend('tclops',({php})=>{maps=php;return{};});
+const pairs=(o)=>(maps?maps.ownKeys(o):Object.keys(o)).flatMap((k)=>[k,o[k]]);
+// An element of a list as Tcl writes it: in braces when it has spaces and the like, with backslashes where braces can't do it
+const el=(v,i)=>{const t=s(v);if(t==='')return'{}';let d=0,must=false,brace=/^["{]|[\s$;[\\]/.test(t)||(i===0&&t[0]==='#');for(let j=0;j<t.length;j++){const c=t[j];if(c==='{')d++;else if(c==='}'){if(--d<0)must=true;}else if(c==='\\'){const x=t[++j];if(x===undefined||x==='\n')must=true;}}if(d!==0)must=true;if(!must&&!brace&&!/[\]"]/.test(t))return t;return brace&&!must?'{'+t+'}':t.replace(/[\s{}[\]$;\\"]|^#/g,(c)=>({'\n':'\\n','\t':'\\t','\r':'\\r','\v':'\\v','\f':'\\f'}[c]||'\\'+c));};
 // A value as Tcl text
-const s=(v)=>v===null||v===undefined?'':v===true?'1':v===false?'0':Array.isArray(v)?v.map(s).join(' '):typeof v==='object'?Object.keys(v).map((k)=>k+' '+s(v[k])).join(' '):String(v);
+const s=(v)=>v===null||v===undefined?'':v===true?'1':v===false?'0':Array.isArray(v)?v.map(el).join(' '):typeof v==='object'?pairs(v).map(el).join(' '):String(v);
 const NUM=/^\s*[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*$/;
 const isNum=(v)=>typeof v==='number'||typeof v==='boolean'||(typeof v==='string'&&NUM.test(v));
 const n=(v)=>{if(!isNum(v))throw new Error('expected a number but got "'+s(v)+'"');return Number(v);};
@@ -12,7 +18,7 @@ const cmp=(x,y)=>{if(isNum(x)&&isNum(y)){const p=Number(x),q=Number(y);return p<
 const int=(v)=>{const x=n(v);if(!Number.isInteger(x))throw new Error("can't use floating-point value as operand");return x;};
 const whole=(x,y)=>Number.isInteger(x)&&Number.isInteger(y);
 // The elements of a list: an array, or text that Tcl would read as one
-const list=(v)=>{if(Array.isArray(v))return v;const t=s(v);const out=[];let i=0;const ws=/\s/;while(i<t.length){while(i<t.length&&ws.test(t[i]))i++;if(i>=t.length)break;if(t[i]==='{'){let d=1,j=i+1;while(j<t.length&&d>0){if(t[j]==='\\')j++;else if(t[j]==='{')d++;else if(t[j]==='}')d--;j++;}out.push(t.slice(i+1,j-1));i=j;}else if(t[i]==='"'){let j=i+1;while(j<t.length&&t[j]!=='"'){if(t[j]==='\\')j++;j++;}out.push(t.slice(i+1,j));i=j+1;}else{let j=i;while(j<t.length&&!ws.test(t[j])){if(t[j]==='\\')j++;j++;}out.push(t.slice(i,j).replace(/\\(.)/g,'$1'));i=j;}}return out;};
+const list=(v)=>{if(Array.isArray(v))return v;if(v!==null&&typeof v==='object')return pairs(v);const t=s(v);const out=[];let i=0;const ws=/\s/;while(i<t.length){while(i<t.length&&ws.test(t[i]))i++;if(i>=t.length)break;if(t[i]==='{'){let d=1,j=i+1;while(j<t.length&&d>0){if(t[j]==='\\')j++;else if(t[j]==='{')d++;else if(t[j]==='}')d--;j++;}out.push(t.slice(i+1,j-1));i=j;}else if(t[i]==='"'){let j=i+1;while(j<t.length&&t[j]!=='"'){if(t[j]==='\\')j++;j++;}out.push(t.slice(i+1,j));i=j+1;}else{let j=i;while(j<t.length&&!ws.test(t[j])){if(t[j]==='\\')j++;j++;}out.push(t.slice(i,j).replace(/\\(.)/g,'$1'));i=j;}}return out;};
 const at=(i,len)=>{const t=s(i).trim();const m=/^end(?:([+-])(\d+))?$/.exec(t);if(m)return len-1+(m[1]?Number(m[1]+m[2]):0);return int(i);};
 const chars=(c)=>c===undefined?null:new Set(Array.from(s(c)));
 const trimL=(t,set)=>{let i=0;while(i<t.length&&(set?set.has(t[i]):/\s/.test(t[i])))i++;return t.slice(i);};
@@ -39,5 +45,5 @@ index:(x,i)=>{const t=s(x);return t.charAt(at(i,t.length));},range:(x,i,j)=>{con
 match:(p,t)=>glob(s(p),s(t))?1:0,equal:(x,y)=>s(x)===s(y)?1:0,compare:(x,y)=>{const p=s(x),q=s(y);return p<q?-1:p>q?1:0;},repeat:(x,c)=>s(x).repeat(Math.max(0,int(c))),cat:(...v)=>v.map(s).join(''),
 llength:(x)=>list(x).length,lindex:(x,i)=>{const l=list(x);const v=l[at(i,l.length)];return v===undefined?'':jval(v);},join:(x,j)=>list(x).map(s).join(j===undefined?' ':s(j)),
 dictget:(d,...k)=>{const r=dig(d,k);if(!r.ok)throw new Error('key "'+r.key+'" not known in dictionary');return r.v;},dictexists:(d,...k)=>dig(d,k).ok?1:0,
-jstr:(x)=>s(x),jint:(x)=>Math.trunc(n(x)),jdouble:(x)=>n(x),jbool:(x)=>b(x),jval,list:(...v)=>v,jarr:(x)=>list(x),obj:(...v)=>{const o={};for(let i=0;i+1<v.length;i+=2)o[s(v[i])]=v[i+1];return o;}};
+jstr:(x)=>s(x),jint:(x)=>Math.trunc(n(x)),jdouble:(x)=>n(x),jbool:(x)=>b(x),jval,list:(...v)=>v,jarr:(x)=>list(x),obj:(...v)=>{const o={};for(let i=0;i+1<v.length;i+=2)maps?maps.setKey(o,s(v[i]),v[i+1]):(o[s(v[i])]=v[i+1]);return o;}};
 })();

@@ -18,7 +18,7 @@ namespace eval ::lyn::json {
         if {[string is boolean -strict $v]} {
             return [list $::lyn::json::tag bool [expr {$v ? 1 : 0}]]
         }
-        return [list $::lyn::json::tag bool [expr {$v != 0 ? 1 : 0}]]
+        return [list $::lyn::json::tag bool [expr {$v ne "" && $v != 0 ? 1 : 0}]]
     }
     proc jint {v} { return [list $::lyn::json::tag int [expr {wide($v)}]] }
     proc jdouble {v} { return [list $::lyn::json::tag double [expr {double($v)}]] }
@@ -31,7 +31,8 @@ namespace eval ::lyn::json {
     }
 
     proc jtype {v} { return [expr {[is_jval $v] ? [lindex $v 1] : ""}] }
-    proc jval {v} { return [expr {[is_jval $v] ? [lindex $v 2] : $v}] }
+    # (`expr {c ? $a : $b}` would make 7 of the text 007 and 1.5 of 1.50: `if` hands a text on as it is, here and elsewhere)
+    proc jval {v} { return [if {[is_jval $v]} {lindex $v 2} else {set v}] }
 
     # Unwrap typed jval recursively into plain Tcl values (dict/list/scalar)
     proc unwrap {v} {
@@ -60,13 +61,26 @@ namespace eval ::lyn::json {
         return $p
     }
 
-    # The character with a code point; those beyond \uffff as two halves, which this Tcl can hold
+    # The character with a code point; those beyond \uffff as two halves where Tcl has no others
     proc codepoint {cp} {
-        if {$cp > 0xffff && $cp <= 0x10ffff} {
+        if {$cp > 0xffff && $cp <= 0x10ffff && !$::lyn::util::tcl9} {
             incr cp -0x10000
             return [format %c%c [expr {0xd800 + ($cp >> 10)}] [expr {0xdc00 + ($cp & 0x3ff)}]]
         }
         return [format %c $cp]
+    }
+
+    # The character of \ud83c\udf75 or \u00e9 in JSON and JavaScript. `i` is where the first four digits begin, and then what follows
+    proc escaped {s iVar} {
+        upvar 1 $iVar i
+        scan [string range $s $i [expr {$i + 3}]] %x cp
+        incr i 4
+        if {$cp >= 0xd800 && $cp < 0xdc00 && [regexp {\A\\u([dD][c-fC-F][0-9a-fA-F]{2})} [string range $s $i [expr {$i + 5}]] -> half]} {
+            incr i 6
+            scan $half %x low
+            set cp [expr {0x10000 + (($cp - 0xd800) << 10) + $low - 0xdc00}]
+        }
+        return [codepoint $cp]
     }
 
     # Key lookup on typed object jval
@@ -231,9 +245,7 @@ namespace eval ::lyn::json {
                         if {[string length $hex] != 4 || ![string is xdigit -strict $hex]} {
                             return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid \\uXXXX escape at offset $i"
                         }
-                        incr i 4
-                        scan $hex %x cp
-                        append out [format %c $cp]
+                        append out [escaped $s i]
                     }
                     default {
                         return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid JSON escape '\\$esc'"
@@ -244,8 +256,10 @@ namespace eval ::lyn::json {
                 if {$code < 0x20} {
                     return -code error -errorcode {LYN_JSON_SYNTAX} "Unescaped control char in JSON string at offset $i"
                 }
-                append out $ch
-                incr i
+                # All the ordinary characters that follow, at once
+                set to [expr {[regexp -indices -start $i {["\\\x00-\x1f]} $s m] ? [lindex $m 0] : $n}]
+                append out [string range $s $i [expr {$to - 1}]]
+                set i $to
             }
         }
         return -code error -errorcode {LYN_JSON_SYNTAX} "Unterminated JSON string"
@@ -255,14 +269,13 @@ namespace eval ::lyn::json {
         upvar 1 $stateVar state
         set s [lindex $state 0]
         set i [lindex $state 1]
-        set sub [string range $s $i end]
-        if {![regexp {^(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][+-]?[0-9]+)?} $sub match intPart fracPart expPart]} {
+        if {![regexp -start $i {\A(-?(?:0|[1-9][0-9]*))(\.[0-9]+)?([eE][+-]?[0-9]+)?} $s match intPart fracPart expPart]} {
             return -code error -errorcode {LYN_JSON_SYNTAX} "Invalid JSON number at offset $i"
         }
         lset state 1 [expr {$i + [string length $match]}]
         if {$fracPart eq "" && $expPart eq ""} {
             # wide() wraps silently, so a number that doesn't fit becomes a double
-            if {![string is wideinteger -strict $match]} {
+            if {$match > 9223372036854775807 || $match < -9223372036854775808} {
                 return [list $::lyn::json::tag double [expr {double($match)}]]
             }
             return [list $::lyn::json::tag int [expr {wide($match)}]]
@@ -381,6 +394,26 @@ namespace eval ::lyn::json {
         return "\"$out\""
     }
 
+    # A value for a <script> or an attribute of a page, whatever is in it: < > & ' and " leave as \u003C \u003E \u0026 \u0027 \u0022
+    proc encode_script {v} {
+        switch -- [jtype $v] {
+            array {
+                set out [list]
+                foreach it [jval $v] { lappend out [encode_script $it] }
+                return "\[[join $out ,]\]"
+            }
+            object {
+                set out [list]
+                foreach {k it} [jval $v] { lappend out "[encode_script [jstr $k]]:[encode_script $it]" }
+                return "\{[join $out ,]\}"
+            }
+            string {
+                return "\"[string map {\\\\ \\\\ \\\" \\u0022 < \\u003C > \\u003E & \\u0026 ' \\u0027} [string range [escape_string [jval $v]] 1 end-1]]\""
+            }
+        }
+        return [encode $v]
+    }
+
     proc encode {v {htmlSafe 0} {pretty 0} {indent 0}} {
         if {![is_jval $v]} {
             return [escape_string $v $htmlSafe]
@@ -453,6 +486,14 @@ namespace eval ::lyn::json {
     }
 
     # Build typed object from plain Tcl dict (strings/ints/doubles/nulls)
+    # An id as a number or a text, whichever it is: JavaScript would round a number past 2^53
+    proc jid {v} {
+        return [expr {[regexp {^(?:0|-?[1-9][0-9]{0,15})$} $v] && abs($v) <= 9007199254740991 ? [jint $v] : [jstr $v]}]
+    }
+
+    # A text, or null for an empty one
+    proc jmaybe {v} { return [expr {$v eq "" ? [jnull] : [jstr $v]}] }
+
     proc from_dict {d {intKeys {}} {doubleKeys {}} {boolKeys {}} {nullKeys {}}} {
         set out [dict create]
         dict for {k v} $d {
@@ -460,10 +501,10 @@ namespace eval ::lyn::json {
                 dict set out $k [jnull]
             } elseif {$k in $boolKeys} {
                 dict set out $k [jbool $v]
-            } elseif {$k in $intKeys && [string is wideinteger -strict $v]} {
-                dict set out $k [jint $v]
-            } elseif {$k in $doubleKeys && [string is double -strict $v]} {
-                dict set out $k [jdouble $v]
+            } elseif {$k in $intKeys && [::lyn::util::whole $v] ne ""} {
+                dict set out $k [jint [::lyn::util::whole $v]]
+            } elseif {$k in $doubleKeys && [::lyn::util::decimal $v] ne ""} {
+                dict set out $k [jdouble [::lyn::util::decimal $v]]
             } elseif {[is_jval $v]} {
                 dict set out $k $v
             } else {

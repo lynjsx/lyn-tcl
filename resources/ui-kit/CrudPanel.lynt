@@ -1,0 +1,87 @@
+namespace eval ui {
+    # A list with a form to add, change and delete, in the memory of the page: for a first version. `lynt make:crud Member` writes
+    # one that keeps its rows in the database. columns: objects with key, label and required; rows: objects with an id
+    proc CrudPanel {title:string columns {rows ""} {per_page:int 10}} {
+        if {$rows eq ""} { set rows [jarr {}] }
+        set items [state $rows]
+        set search [state ""]
+        set page [state 1]
+        set draft [state [jnull]]
+        set error [state ""]
+        set found [derived {$items.filter(r => $search.trim() === "" || $columns.some(c => String(r[c.key] ?? "").toLowerCase().includes($search.trim().toLowerCase())))}]
+        set last [derived {Math.max(1, Math.ceil($found.length / $per_page))}]
+        set now [derived {Math.min($last, $page)}]
+
+        fn save {e} {
+            e.preventDefault();
+            const missing = $columns.find(c => c.required && String($draft[c.key] ?? "").trim() === "");
+            if (missing) { $error = missing.label + " is required"; return; }
+            if ($draft.id) {
+                $items = $items.map(r => r.id === $draft.id ? $draft : r);
+            } else {
+                $items = [...$items, { ...$draft, id: $items.reduce((most, r) => Math.max(most, Number(r.id) || 0), 0) + 1 }];
+            }
+            $draft = null;
+            $error = "";
+        }
+
+        return (
+            <section style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                    <strong style="font-size:16px">{$title}</strong>
+                    <div style="display:flex;gap:8px;align-items:center">
+                        <input type="search" value={$search} placeholder="Search" aria-label="Search" onInput={e => { $search = e.target.value; $page = 1; }} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit" />
+                        <button type="button" onClick={() => { $draft = {}; $error = ""; }} style="padding:7px 12px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">New</button>
+                    </div>
+                </div>
+                {$draft ? (
+                    <form onSubmit={save} style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
+                        <strong>{$draft.id ? "Change #" + $draft.id : "New"}</strong>
+                        {$error !== "" ? <p role="alert" style="color:#dc2626;margin:8px 0 0;font-size:13px">{$error}</p> : null}
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:10px 0 12px">
+                            {$columns.map(c => (
+                                <label key={c.key} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
+                                    <span>{c.label}</span>
+                                    <input name={c.key} value={String($draft[c.key] ?? "")} onInput={e => $draft = { ...$draft, [c.key]: e.target.value }} style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;background:#fff" />
+                                </label>
+                            ))}
+                        </div>
+                        <button style="padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer">Save</button>{" "}
+                        <button type="button" onClick={() => $draft = null} style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Cancel</button>
+                    </form>
+                ) : null}
+                <div style="overflow-x:auto">
+                    <table style="width:100%;border-collapse:collapse;font-size:13px">
+                        <thead>
+                            <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+                                {$columns.map(c => <th key={c.key} style="padding:10px 14px;text-align:left;color:#475569">{c.label}</th>)}
+                                <th style="padding:10px 14px;text-align:right;color:#475569">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {$found.length === 0
+                                ? <tr><td colspan={$columns.length + 1} style="padding:20px;text-align:center;color:#64748b">No records yet.</td></tr>
+                                : $found.slice(($now - 1) * $per_page, $now * $per_page).map(r => (
+                                    <tr key={r.id} style="border-bottom:1px solid #f1f5f9">
+                                        {$columns.map(c => <td key={c.key} style="padding:10px 14px">{String(r[c.key] ?? "")}</td>)}
+                                        <td style="padding:10px 14px;text-align:right;white-space:nowrap">
+                                            <button type="button" onClick={() => { $draft = { ...r }; $error = ""; }} style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer">Edit</button>{" "}
+                                            <button type="button" onClick={() => $items = $items.filter(x => x.id !== r.id)} style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                                        </td>
+                                    </tr>
+                                ))}
+                        </tbody>
+                    </table>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+                    <span style="color:#64748b">{$found.length} total</span>
+                    <div style="display:flex;gap:8px;align-items:center">
+                        <button type="button" disabled={$now <= 1} onClick={() => $page = $now - 1} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Prev</button>
+                        <span>{$now} / {$last}</span>
+                        <button type="button" disabled={$now >= $last} onClick={() => $page = $now + 1} style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer">Next</button>
+                    </div>
+                </div>
+            </section>
+        )
+    }
+}

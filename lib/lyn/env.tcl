@@ -3,54 +3,75 @@
 namespace eval ::lyn::env {
     variable overrides [dict create]
     variable unset_keys [dict create]
+    variable loaded [dict create]    ;# what .env files said, for Studio
+    variable unreadable 0            ;# the last .env file is there, but can't be read
+    variable told [list]             ;# {name value} of the environments that nobody knows and that were named already
 
     proc reset {} {
         variable overrides
         variable unset_keys
+        variable loaded [dict create]
+        variable unreadable 0
+        variable told [list]
         set overrides [dict create]
         set unset_keys [dict create]
     }
 
     proc parse {content} {
         set out [dict create]
-        foreach rawLine [split $content "\n"] {
-            set line [string trim $rawLine]
+        # Windows editors put a mark in front of the first name
+        foreach rawLine [split [string trimleft $content \ufeff] "\n"] {
+            set line [::lyn::util::trim $rawLine]
             if {$line eq "" || [string index $line 0] eq "#"} { continue }
             if {[string match "export *" $line]} {
-                set line [string trim [string range $line 7 end]]
+                set line [::lyn::util::trim [string range $line 7 end]]
             }
             set eq [string first "=" $line]
             if {$eq <= 0} { continue }
-            set key [string trim [string range $line 0 [expr {$eq - 1}]]]
-            set val [string trim [string range $line [expr {$eq + 1}] end]]
+            set key [::lyn::util::trim [string range $line 0 [expr {$eq - 1}]]]
             if {![regexp {^[A-Za-z_][A-Za-z0-9_]*$} $key]} { continue }
-            set first [string index $val 0]
-            set last [string index $val end]
-            if {[string length $val] >= 2 && (($first eq "\"" && $last eq "\"") || ($first eq "'" && $last eq "'"))} {
-                set inner [string range $val 1 end-1]
-                if {$first eq "\""} {
-                    set inner [string map {"\\n" "\n" "\\r" "\r" "\\t" "\t" "\\\"" "\"" "\\\\" "\\"} $inner]
-                }
-                set val $inner
-            } else {
-                # Strip inline unquoted comment (` #...`)
-                set cidx [string first " #" $val]
-                if {$cidx >= 0} { set val [string trim [string range $val 0 [expr {$cidx - 1}]]] }
-            }
-            dict set out $key $val
+            dict set out $key [_value [string range $line [expr {$eq + 1}] end]]
         }
         return $out
     }
 
+    # What stands behind the = of a line: between quotes up to the one that closes, whatever is in it, else up to a comment. A
+    # comment begins at a # after white space, or after the closing quote. A quote with text behind it is an ordinary sign: it's
+    proc _value {raw} {
+        set val [::lyn::util::trim $raw]
+        if {[regexp {^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$} $val -> inner]} {
+            return [string map {"\\n" "\n" "\\r" "\r" "\\t" "\t" "\\\"" "\"" "\\\\" "\\"} $inner]
+        }
+        if {[regexp {^'([^']*)'\s*(?:#.*)?$} $val -> inner]} { return $inner }
+        if {[regexp {^"(.*)"$|^'(.*)'$} $val -> double single]} { return $double$single }
+        # (from the raw text: `COLOR=#fff` is a value, `COLOR= # none yet` isn't)
+        if {[regexp -indices {\s#} $raw at]} { return [::lyn::util::trim [string range $raw 0 [lindex $at 0]]] }
+        return $val
+    }
+
+    # Reads a .env file. One that isn't there is none; one that is there and can't be read as text is an error: without its
+    # APP_ENV=production a server would start as a developer's computer
     proc load {path {overrideExisting 0}} {
         variable overrides
-        if {![file isfile $path]} { return [dict create] }
-        set fh [open $path r]
-        fconfigure $fh -encoding utf-8
+        variable loaded
+        variable unreadable
+        set unreadable 0
+        set missing [catch {file lstat $path about} why opts]
+        if {$missing && [lindex [dict get $opts -errorcode] 1] in {ENOENT ENOTDIR}} { return [dict create] }
+        set unreadable 1
+        if {$missing} { error "The settings can't be read: $why" }
+        if {![file exists $path]} { error "$path is a link to a file that isn't there" }
+        if {[file isdirectory $path]} { error "$path is a folder, not a file with settings" }
+        if {[catch {open $path r} fh]} { error "The settings can't be read: $fh" }
+        ::lyn::util::text_file $fh
         set content [read $fh]
         close $fh
+        # (UTF-16 and UTF-32 have a NUL byte in every ASCII character)
+        if {[string first \x00 $content] >= 0} { error "$path isn't text in UTF-8: save it again with that encoding" }
+        set unreadable 0
         set parsed [parse $content]
         dict for {k v} $parsed {
+            dict set loaded $k $v
             if {$overrideExisting || [get $k ""] eq ""} {
                 dict set overrides $k $v
             }
@@ -82,7 +103,7 @@ namespace eval ::lyn::env {
     }
 
     proc bool {key {default 0}} {
-        set v [string tolower [string trim [get $key ""]]]
+        set v [string tolower [::lyn::util::trim [get $key ""]]]
         if {$v eq ""} { return $default }
         if {$v in {1 true yes on}} { return 1 }
         if {$v in {0 false no off}} { return 0 }
@@ -90,18 +111,29 @@ namespace eval ::lyn::env {
     }
 
     proc int {key {default 0}} {
-        set v [string trim [get $key ""]]
-        if {[string is integer -strict $v]} { return [expr {int($v)}] }
-        return $default
+        set n [::lyn::util::whole [get $key ""]]
+        return [if {$n eq ""} {set default} else {set n}]
     }
 
-    # H-02: fail-closed production detection
+    # H-02: fail-closed production detection. Settings that can't be read may say production, and so may a name that isn't known
+    # (staging, prodution)
     proc is_production {} {
+        variable unreadable
+        if {$unreadable} { return 1 }
         foreach k {APP_ENV LYN_ENV} {
-            set v [string tolower [string trim [get $k ""]]]
-            if {$v in {production prod}} { return 1 }
+            set v [string tolower [::lyn::util::trim [get $k ""]]]
+            if {$v in {"" development dev local test testing}} { continue }
+            if {$v ni {production prod}} { _tell_unknown $k [::lyn::util::trim [get $k]] }
+            return 1
         }
         return 0
+    }
+
+    proc _tell_unknown {key name} {
+        variable told
+        if {[list $key $name] in $told} { return }
+        lappend told [list $key $name]
+        catch {puts stderr "$key=[::lyn::mask::cut [regsub -all {[[:cntrl:]]+} $name " "] 100] isn't an environment that Lyn knows, so it counts as production. For development, write development, dev, local or test"}
     }
 
     # H-03: require >= 32 bytes for cryptographic signing secrets
@@ -120,22 +152,32 @@ namespace eval ::lyn::env {
         return 0
     }
 
-    # Masked env map for Studio (H-01: never expose secrets in Studio)
-    proc masked_dict {} {
-        variable overrides
-        variable unset_keys
-        set all [dict create]
-        foreach k [array names ::env] {
-            if {![dict exists $unset_keys $k]} { dict set all $k $::env($k) }
-        }
-        dict for {k v} $overrides { dict set all $k $v }
-        set out [dict create]
-        foreach k [lsort [dict keys $all]] {
-            if {[_is_sensitive_key $k]} {
-                dict set out $k "••••••••"
-            } else {
-                dict set out $k [dict get $all $k]
-            }
+    # The value of a variable that a .env file set, as the app has it now. The variables of the process itself (PATH, keys of
+    # other programs) are nobody's business here
+    proc loaded_value {key} {
+        variable loaded
+        if {![dict exists $loaded $key]} { return "" }
+        return [get $key [dict get $loaded $key]]
+    }
+    proc is_loaded {key} { variable loaded; return [dict exists $loaded $key] }
+
+    # A secret with its middle hidden, so that two of them can be told apart; a short one is hidden whole
+    proc mask_middle {value} {
+        set n [string length $value]
+        set dots "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
+        if {$n < 8} { return $dots }
+        set keep [expr {$n >= 16 ? 4 : 2}]
+        return "[string range $value 0 [expr {$keep - 1}]]$dots[string range $value end-[expr {$keep - 1}] end]"
+    }
+
+    # For Studio: {key value masked} of each variable that .env set
+    proc partly_masked {} {
+        variable loaded
+        set out [list]
+        foreach k [lsort [dict keys $loaded]] {
+            set v [loaded_value $k]
+            set secret [expr {[_is_sensitive_key $k] && $v ne ""}]
+            lappend out [dict create key $k value [if {$secret} {mask_middle $v} else {set v}] masked $secret]
         }
         return $out
     }
@@ -146,10 +188,11 @@ namespace eval ::lyn::env {
         catch {file attributes $dir -permissions 0700}
     }
 
+    # A file for its owner only. (A folder that was there keeps its permissions)
     proc write_private_file {path content} {
-        ensure_private_dir [file dirname $path]
-        set fh [open $path w]
-        fconfigure $fh -encoding utf-8
+        if {![file isdirectory [file dirname $path]]} { ensure_private_dir [file dirname $path] }
+        set fh [open $path {WRONLY CREAT TRUNC} 0600]
+        ::lyn::util::text_file $fh
         puts -nonewline $fh $content
         close $fh
         catch {file attributes $path -permissions 0600}

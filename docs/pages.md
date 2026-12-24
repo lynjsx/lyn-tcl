@@ -12,6 +12,8 @@
 | `layout.lynt` | no URL: around every page of its folder and those below |
 | `not_found.lynt` | shown for what isn't there |
 
+A page answers `GET` and `HEAD`, and `POST` for a form that is sent to its own page. For anything else make an [endpoint](endpoints.md).
+
 The page is the component of the file. Others beside it need a file in `ui/components`, or an address of their own with `@Route`:
 
 ```tcl
@@ -45,7 +47,8 @@ DROP TABLE products;
 ```
 
 - `{id}` is the parameter `id`. It is an `int`, so `/products/x` is a 404.
-- Other parameters come from the query: `/products/7?tab=price`.
+- Other parameters come from the query: `/products/7?tab=price`. A value that isn't of the parameter's type gives the default: for
+  `{page:int 1}`, `?page=x` is page 1.
 
 ## What a page says about itself
 
@@ -142,7 +145,7 @@ namespace eval shop::pages {
 }
 ```
 
-`"ssr"` leaves links to the browser.
+`"mpa"` leaves links to the browser: each loads a whole page. (`"ssr"` is an older name for it.)
 
 ## Static files
 

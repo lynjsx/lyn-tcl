@@ -6,7 +6,11 @@ namespace eval ::lyn::server {
     variable seq 0
     variable request_timeout_ms 30000   ;# to send the whole request head, and then between parts of the body
     variable write_timeout_ms 30000     ;# without the visitor taking any of the answer
+    variable linger_ms 30000            ;# to read on after an answer to a request that wasn't read to its end …
+    variable linger_bytes 268435456     ;# … and how much of it
     variable max_connections 1000
+    variable waiting [list]             ;# whole requests that weren't answered yet
+    variable answering 0
 
     # H-10: Hardened static file resolver (blocks .., double-encoded traversal, dotfiles except .well-known, escaping symlinks)
     proc serve_static_file {rawPath publicDir {headOnly 0}} {
@@ -38,7 +42,7 @@ namespace eval ::lyn::server {
             return ""
         }
         set fileReal [_realpath $candidate]
-        if {![string match "${rootReal}/*" $fileReal]} {
+        if {![::lyn::util::is_below $rootReal $fileReal]} {
             return ""
         }
         set fh [open $fileReal rb]
@@ -196,7 +200,7 @@ namespace eval ::lyn::server {
             set idx [string first "\r\n\r\n" $buf]
             if {$idx < 0} {
                 if {[string length $buf] > 65536 || [eof $chan]} {
-                    _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
+                    _refuse $chan 400 "Bad Request"
                     return
                 }
                 dict set conn_state $chan $st
@@ -206,19 +210,27 @@ namespace eval ::lyn::server {
             dict set st headerEnd $idx
             set hdrPart [string range $buf 0 [expr {$idx - 1}]]
             set cl 0
+            set given ""
             if {[regexp -nocase -line {^Transfer-Encoding:} $hdrPart]} {
                 # Better than taking a body in pieces for an empty one
-                _write_and_close $chan [::lyn::http::response_text "Send the body with a Content-Length" 411]
+                _refuse $chan 411 "Send the body with a Content-Length"
                 return
             }
+            set type ""
             foreach line [lrange [split $hdrPart "\n"] 1 end] {
-                if {[regexp -nocase {^Content-Length:\s*([0-9]+)} [string trim $line] -> val]} {
-                    set cl [expr {wide($val)}]
+                if {[regexp -nocase {^Content-Type:(.*)$} [::lyn::util::trim $line] -> type]} { continue }
+                if {![regexp -nocase {^Content-Length:(.*)$} [::lyn::util::trim $line] -> val]} { continue }
+                # One that isn't a number, or two that differ, would be read in one way here and in another by a proxy
+                if {![regexp {^\s*0*([0-9]+)$} $val -> val] || $given ni [list "" $val]} {
+                    _refuse $chan 400 "Bad Request"
+                    return
                 }
+                set given $val
+                set cl $val
             }
             # H-06: Reject oversized bodies immediately before buffering
-            if {$cl > $maxBody} {
-                _write_and_close $chan [::lyn::http::response_text "Payload Too Large" 413]
+            if {$cl > [::lyn::http::body_limit $type $maxBody]} {
+                _refuse $chan 413 "Payload Too Large"
                 return
             }
             dict set st contentLength $cl
@@ -241,65 +253,120 @@ namespace eval ::lyn::server {
         fileevent $chan readable {}
         after cancel [dict get $st timer]
         set rawHdr [string range $buf 0 [expr {$hdrEnd - 1}]]
-        set rawBody [expr {$cl > 0 ? [string range $buf $bodyStart [expr {$bodyStart + $cl - 1}]] : ""}]
+        set rawBody [if {$cl > 0} {string range $buf $bodyStart [expr {$bodyStart + $cl - 1}]}]
         set hdrLines [split $rawHdr "\n"]
-        set reqLine [string trim [lindex $hdrLines 0]]
+        set reqLine [::lyn::util::trim [lindex $hdrLines 0]]
         if {![regexp {^([A-Z]+)\s+(\S+)\s+HTTP/} $reqLine -> method uri]} {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
             return
         }
+        # A folded line, a name with a space and a second Host are read in one way here and in another by a proxy
         set hdrList [list]
+        set hosts 0
         foreach hl [lrange $hdrLines 1 end] {
-            # The rest of the line before it, in an old way of writing: it could be the address that a proxy added
-            if {[regexp {^[ \t]+\S} $hl]} {
+            if {![regexp {^([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\x00-\x08\x0a-\x1f\x7f]*)$} [string trimright $hl "\r"] -> name value]} {
                 _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
                 return
             }
-            set col [string first ":" $hl]
-            if {$col > 0} {
-                lappend hdrList [string trim [string range $hl 0 [expr {$col - 1}]]] \
-                                [string trim [string range $hl [expr {$col + 1}] end]]
-            }
+            if {[string tolower $name] eq "host"} { incr hosts }
+            lappend hdrList $name [string trim $value " \t"]
         }
-        if {[catch {::lyn::http::request_new $method $uri $hdrList $rawBody [dict get $st peerIp]} req]} {
+        if {$hosts > 1} {
             _write_and_close $chan [::lyn::http::response_text "Bad Request" 400]
             return
         }
-        set handler [dict get $srv handler]
+        if {[catch {::lyn::http::request_new $method $uri $hdrList $rawBody [dict get $st peerIp]} req opts]} {
+            # (a form with too many parts is a 413)
+            foreach {kind status} [dict get $opts -errorcode] break
+            if {$kind ne "LYN_HTTP"} { foreach {status req} {400 "Bad Request"} break }
+            _write_and_close $chan [::lyn::http::response_text $req $status]
+            return
+        }
+        variable waiting
+        lappend waiting [list $chan [dict get $srv handler] $req]
+        _answer_next
+    }
+
+    # Answers the requests one after another. Who is signed in, the session and an open transaction are the process's: when a
+    # handler waits for something with `vwait`, another visitor's request has to wait too, or it would run in the middle of it
+    proc _answer_next {} {
+        variable waiting; variable answering
+        if {$answering || ![llength $waiting]} { return }
+        foreach {chan handler req} [lindex $waiting 0] break
+        set waiting [lrange $waiting 1 end]
+        set answering 1
+        set method [dict get $req method]
         if {[catch {uplevel #0 [list {*}$handler $req]} res]} {
             catch {puts stderr "[::lyn::util::datetime_iso] 500 $method [dict get $req path]: $res"}
             set res [::lyn::http::response_text "Internal Server Error" 500]
         }
+        set answering 0
         _write_and_close $chan $res [expr {$method eq "HEAD"}]
+        if {[llength $waiting]} { after 0 ::lyn::server::_answer_next }
+    }
+
+    # Answers a request that wasn't read to its end. Closing at once would make the system throw away the answer, too, while the
+    # visitor is still sending: what comes is read for a while, and forgotten
+    proc _refuse {chan status text} {
+        variable conn_state
+        if {[dict exists $conn_state $chan]} { dict set conn_state $chan linger 0 }
+        fileevent $chan readable {}
+        _write_and_close $chan [::lyn::http::response_text $text $status]
+    }
+
+    proc _linger {chan} {
+        variable conn_state; variable linger_ms
+        dict set conn_state $chan buf ""
+        fileevent $chan writable {}
+        # Says that nothing more comes (Tcl 8.5 can't: there the Content-Length does)
+        catch {close $chan write}
+        fileevent $chan readable [list ::lyn::server::_on_rest $chan]
+        _set_timer $chan $linger_ms [list ::lyn::server::_close_chan $chan]
+    }
+
+    proc _on_rest {chan} {
+        variable conn_state; variable linger_bytes
+        if {![dict exists $conn_state $chan]} { catch {close $chan}; return }
+        if {[catch {string length [read $chan 65536]} n]} { _close_chan $chan; return }
+        set n [expr {$n + [dict get $conn_state $chan linger]}]
+        dict set conn_state $chan linger $n
+        if {[eof $chan] || $n > $linger_bytes} { _close_chan $chan }
     }
 
     proc _write_and_close {chan res {headOnly 0}} {
+        # (an app that puts its answer together itself has asked nobody whether its headers are any)
+        foreach pair [dict get $res headers] {
+            if {![catch {::lyn::html::check_header [lindex $pair 0] [lindex $pair 1]} why]} { continue }
+            catch {puts stderr "[::lyn::util::datetime_iso] 500: $why"}
+            set res [::lyn::http::response_text "Internal Server Error" 500]
+            break
+        }
         set status [dict get $res status]
         set reason [::lyn::http::status_text $status]
         set body [dict get $res body]
-        set ct [::lyn::http::get_header $res Content-Type ""]
-        # Text is written in UTF-8; a file from public/ and every other type are bytes already
-        set isText [expr {![dict exists $res bytes] && ($ct eq "" || [regexp -nocase {^text/|json|xml|javascript|x-www-form-urlencoded} $ct])}]
-        set bodyBytes [expr {$isText ? [::lyn::util::utf8 $body] : $body}]
+        set bodyBytes [if {[::lyn::http::is_text $res]} {::lyn::util::utf8 $body} else {set body}]
         set resp "HTTP/1.1 $status $reason\r\n"
         set hasLen 0
         foreach pair [dict get $res headers] {
             set k [lindex $pair 0]; set v [lindex $pair 1]
             if {[string tolower $k] eq "content-length"} { set hasLen 1 }
             # As bytes: a channel would write only the last byte of \u012f, which is a slash, and of \u010a, which ends the line
-            append resp "[::lyn::util::utf8 "$k: $v"]\r\n"
+            append resp "[::lyn::util::utf8 "$k: [::lyn::http::_header_value $k $v]"]\r\n"
         }
         if {!$hasLen} {
             append resp "Content-Length: [string length $bodyBytes]\r\n"
         }
         append resp "Connection: close\r\n\r\n"
-        _send $chan "$resp[expr {$headOnly ? "" : $bodyBytes}]" 0
+        _send $chan "$resp[if {$headOnly} {} else {set bodyBytes}]" 0
     }
 
     # Writes part by part, as the visitor takes it, and gives up on one that stops reading
     proc _send {chan data pos} {
-        variable write_timeout_ms
-        if {$pos >= [string length $data]} { _close_chan $chan; return }
+        variable write_timeout_ms; variable conn_state
+        if {$pos >= [string length $data]} {
+            if {[dict exists $conn_state $chan linger]} { _linger $chan } else { _close_chan $chan }
+            return
+        }
         if {[catch {
             puts -nonewline $chan [string range $data $pos [expr {$pos + 65535}]]
             flush $chan

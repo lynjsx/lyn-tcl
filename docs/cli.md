@@ -3,16 +3,22 @@
 `lynt` works on the app in the current folder, or in the one you name. Options are written `--port=3000` or `--port 3000`.
 
 ```bash
-lynt new hello                       # a new app: layout, page, component with a server function
-lynt serve hello                     # http://127.0.0.1:8080. lynt dev is the same command
-lynt serve hello --port=3000 --admin # with the admin console
+lynt new hello                       # a new app, in the layout of every Lyn port
+lynt new shop --name="Tea & Co"      # with a name of its own
+lynt new shop --ext=ltcl             # with source files that end in .ltcl instead of .lynt
+lynt serve hello                     # http://127.0.0.1:8080, or "port" in lyn.json. lynt dev is the same command
+lynt serve hello --port=3000
+lynt serve hello --admin             # with the admin console in production, too
 lynt serve hello --host=0.0.0.0      # reachable from other computers
+lynt serve hello --host=my-mac.local # Studio and the console answer to that name, too
 lynt serve hello --no-hot            # without hot reloading
-lynt check hello                     # compiles every .lynt file, reports what is wrong
+lynt check hello                     # compiles every .lynt and .ltcl file, reports what is wrong, also in lyn.json
 lynt list hello --json               # pages, endpoints, server functions
 lynt version
 lynt help
 ```
+
+`lynt new` doesn't touch a folder that has files in it. The [layout](project-structure.md) is the same in every Lyn port.
 
 `APP_ENV=production` decides whether `serve` runs [for production](building-and-deploying.md#what-production-mode-changes). `lynt build` is
 another name for `lynt check`: there is nothing to build.
@@ -20,16 +26,30 @@ another name for `lynt check`: there is nothing to build.
 ## Making files
 
 ```bash
-lynt make Price              # ui/Price.lynt
-lynt make:model Tea -m       # models/Tea.tcl, and a migration
-lynt make:crud Member        # ui/pages/members.lynt with list, form and server functions, and a migration
+lynt make Price              # ui/components/Price.lynt
+lynt make:model Tea -m       # app/models/Tea.tcl, and a migration
+lynt make:model Tea --fields=name:string,price:float -m
+lynt make:crud Member        # ui/pages/members.lynt: list, search, add, change and delete, and a migration
 lynt make:crud Member --auth # the same for signed-in users
+lynt make:crud Member --virtual # draws only the rows in view, for long lists
 lynt make:migration add_tags # database/migrations/<time>_add_tags.sql
-lynt ui:list                 # components to copy
-lynt ui:add DataTable        # ui/components/DataTable.lynt
 ```
 
-A file that is there already is never overwritten: the command stops.
+The files end in what [`"extension"`](project-structure.md#file-extensions) in `lyn.json` says, `lynt` or `ltcl`.
+
+A file that is there already, with either of the two, is never overwritten: the command stops, unless you add `--force`. For a table that exists, `make:crud` takes its
+columns, but not those that hold secrets or rights by their name (`password_hash`, `remember_token`, `api_key`, `role`, `is_admin`): the page has a comment that names them. With
+`--fields` you get the ones you name.
+
+## Components of the UI kit
+
+```bash
+lynt ui:list                                      # components to copy
+lynt ui:add DataTable                             # ui/components/DataTable.lynt
+lynt ui:export ui/components/Price.lynt --out=price.lyn-ui.json   # one of yours, to pass on
+lynt ui:install price.lyn-ui.json                 # and into another project
+lynt ui:verify                                    # what Studio's Online Explorer installed: still as it was?
+```
 
 ## Database and background work
 
@@ -64,5 +84,7 @@ lynt check --format=json       # for other tools
 tclsh tests/shop_test.tcl      # your tests: see the guide on testing
 ```
 
-`lynt` ends with a code other than 0 when something is wrong. `LYN_TRACE=1` prints where an error came from. `lynt test` runs the tests of
+`lynt` ends with a code other than 0 when it can't do what you asked, `lynt check` also when it found an error, and `lynt queue:retry 12` when no
+failed job has that number. `schedule:run` and `queue:work` end with 0 also when a task or a job failed: they say which on the terminal, and
+[the list of failed jobs](queue-and-schedule.md) keeps the jobs. `LYN_TRACE=1` prints where an error came from. `lynt test` runs the tests of
 Lyn itself.

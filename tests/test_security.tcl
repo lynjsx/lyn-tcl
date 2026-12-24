@@ -8,14 +8,17 @@ namespace eval ::lyntest {
         set strong [::lyn::crypto::random_hex 32]
         ::lyn::env::set_var APP_KEY $strong
         ::lyn::env::check_secret $strong APP_KEY
-        set masked [::lyn::env::masked_dict]
-        assert_not_contains [dict get $masked APP_KEY] [string range $strong 0 12] "secret must be masked"
+        lassign [make_app [list .env "APP_KEY=$strong\nAPP_NAME=Shop\n" ui/pages/index.lynt {proc Home {} { return (<p>x</p>) }}]] shop t
+        ::lyn::app::enable_studio $shop
+        set shown [::lyn::testing::get $t /_lyn/studio/api/overview {X-Lyn-Studio 1}]
+        assert_eq [dict get $shown status] 200
+        assert_contains [dict get $shown body] APP_KEY
+        assert_not_contains [dict get $shown body] [string range $strong 0 12] "secret must be masked"
 
         set tmpd [make_temp_dir sec_env]
         set privFile [file join $tmpd .env]
         ::lyn::env::write_private_file $privFile "APP_KEY=${strong}\n"
-        set perms [format %04o [expr {[file attributes $privFile -permissions] & 0777}]]
-        assert_eq $perms "0600" "private file permissions"
+        assert_eq [string range [file attributes $privFile -permissions] end-2 end] 600 "private file permissions"
         file delete -force $tmpd
 
         # Studio blocked in production and from non-loopback peer
@@ -86,6 +89,12 @@ namespace eval ::lyntest {
         assert_true {![::lyn::html::is_safe_redirect "//evil.com"]}
         assert_true {![::lyn::html::is_safe_redirect "https://evil.com/phish"]}
         assert_throws {::lyn::http::response_redirect "https://evil.com" 302 0} "redirect"
+        # Browsers take tabs and line ends out of an address, and read \ as /: each of these is //evil.example for them
+        foreach to [list "/\t/evil.example" "/\n/evil.example" "/\r/evil.example" "/\r\n/evil.example" "/\\evil.example" "/\t\\evil.example" "\t//evil.example" "\\\\evil.example" \
+            " //evil.example" "\x00//evil.example" "/ok\\..\\evil" "" "evil.example" "javascript:alert(1)"] {
+            assert_true {![::lyn::html::is_safe_redirect $to]} [::lyn::html::url_encode $to]
+            assert_throws {::lyn::http::response_redirect $to} "redirect"
+        }
 
         set tmpd [make_temp_dir static_sec]
         set pub [file join $tmpd public]
@@ -155,6 +164,97 @@ namespace eval ::lyntest {
         set tok2 [::lyn::auth::issue_token [dict create sub 99] 300 access $sec]
         ::lyn::auth::revoke_user_tokens 99
         assert_throws {::lyn::auth::verify_token $tok2 access 1 $sec} "revoked"
+    }
+
+    test_case "H-17: a revoked token stays revoked in another process, after a restart and when the list can't be read" {
+        set dir [make_temp_dir "sec revoked's"]
+        set file [file join $dir app.sqlite]
+        set key [::lyn::crypto::random_hex 32]
+        set tokens [dict create]
+        foreach {name claims} {one {sub 7} two {sub 7} other {sub 8} mail {email a@b.example}} { dict set tokens $name [::lyn::auth::issue_token $claims 300 access $key] }
+        # Another process of the app, from nothing: it says whether each token is good, and does what it is told first
+        set ask [list apply {{file key tokens root {first {}}} {
+            set script "source [list $root/lib/lyn/lyn.tcl]
+                ::lyn::db::connect [list sqlite:$file]
+                $first
+                foreach t [list [dict values $tokens]] { puts -nonewline \[expr {\[catch {::lyn::auth::verify_token \$t access 1 $key} why] ? {no } : {yes }}] }"
+            return [string trim [exec [info nameofexecutable] << $script 2>/dev/null]]
+        }} $file $key $tokens [::lyn::root_dir]]
+        set jti [apply {{t key} { dict get [::lyn::auth::verify_token $t access 0 $key] jti }} [dict get $tokens one] $key]
+        proc ::lyntest::which_are_good {tokens key} {
+            set out [list]
+            foreach t [dict values $tokens] { lappend out [expr {[catch {::lyn::auth::verify_token $t access 1 $key}] ? "no" : "yes"}] }
+            return $out
+        }
+
+        ::lyn::auth::reset
+        ::lyn::db::connect sqlite:$file
+        assert_eq [{*}$ask] "yes yes yes yes"
+        assert_true [expr {![file exists $file-revoked]}] "asking makes no file"
+        # In a transaction that is taken back, as when a page fails after the sign-out
+        ::lyn::db::execute BEGIN
+        ::lyn::auth::revoke_token $jti
+        ::lyn::db::execute ROLLBACK
+        assert_eq [::lyntest::which_are_good $tokens $key] "no yes yes yes"
+        assert_eq [{*}$ask] "no yes yes yes" "another process"
+        assert_eq [string range [file attributes $file-revoked -permissions] end-2 end] 600
+        assert_eq [glob -tails -directory $dir app.sqlite-revoked*] app.sqlite-revoked "nothing beside it"
+        # Revoked there: here at once
+        assert_eq [{*}$ask {::lyn::auth::revoke_user_tokens 7}] "no no yes yes"
+        assert_eq [::lyntest::which_are_good $tokens $key] "no no yes yes"
+        # Several at once lose none
+        set running [list]
+        foreach p {1 2 3 4} {
+            set script "source [list [::lyn::root_dir]/lib/lyn/lyn.tcl]
+                ::lyn::auth::configure -revocationFile [list $dir/many]
+                for {set i 0} {\$i < 25} {incr i} { ::lyn::auth::revoke_token $p-\$i }"
+            lappend running [open |[list [info nameofexecutable] << $script 2>@1] r]
+        }
+        foreach ch $running { set said [read $ch]; close $ch; assert_eq $said "" }
+        ::lyn::auth::configure -revocationFile $dir/many
+        set found 0
+        foreach p {1 2 3 4} { for {set i 0} {$i < 25} {incr i} { if {[::lyn::auth::_revoked jti:$p-$i] ne ""} { incr found } } }
+        assert_eq $found 100
+        # What has expired goes, what goes for a user stays
+        ::lyn::auth::revoke_user_tokens u
+        ::lyn::auth::revoke_token old 5
+        ::lyn::auth::revoke_token new
+        assert_eq [list [::lyn::auth::_revoked jti:old] [expr {[::lyn::auth::_revoked jti:new] ne ""}] [expr {[::lyn::auth::_revoked user:u] ne ""}]] {{} 1 1}
+        ::lyn::auth::configure -revocationFile ""
+
+        # A list that is there and can't be read refuses all that could be in it, and isn't replaced
+        set whole [apply {f { set ch [open $f rb]; set b [read $ch]; close $ch; return $b }} $file-revoked]
+        foreach {what bytes} [list empty "" text "revoked tokens" half [string range $whole 0 4999] "without its table" table folder folder unreadable $whole] {
+            file delete -force $file-revoked
+            if {$what eq "folder"} { file mkdir $file-revoked } elseif {$what eq "without its table"} {
+                sqlite3 other $file-revoked; other eval {CREATE TABLE x (a)}; other close
+            } else { set ch [open $file-revoked wb]; puts -nonewline $ch $bytes; close $ch }
+            if {$what eq "unreadable"} { file attributes $file-revoked -permissions 0; if {![catch {close [open $file-revoked]}]} continue }
+            assert_eq [::lyntest::which_are_good $tokens $key] "no no no no" $what
+            assert_eq [{*}$ask] "no no no no" "$what, another process"
+            assert_throws {::lyn::auth::revoke_token $jti} "wasn't revoked"
+            # (who signs out hears of it, and is signed out in the browser all the same)
+            ::lyn::session::start [::lyn::http::request_new GET / {Host a.example}]
+            ::lyn::auth::login {id 7 name Ann}
+            set ::lyn::auth::active_jti $jti
+            assert_eq [dict get [::lyn::auth::user] id] 7
+            assert_throws {::lyn::auth::logout} "wasn't revoked"
+            assert_eq [::lyn::auth::user] ""
+            assert_eq [::lyntest::which_are_good $tokens $key] "no no no no" "$what stays"
+        }
+        file delete -force $file-revoked
+        assert_eq [::lyntest::which_are_good $tokens $key] "yes yes yes yes" "without a list nothing is revoked"
+        # An app without a database file: this process only
+        foreach db {"" sqlite::memory:} {
+            ::lyn::auth::reset
+            ::lyn::db::reset
+            if {$db ne ""} { ::lyn::db::connect $db }
+            ::lyn::auth::revoke_token $jti
+            assert_eq [::lyntest::which_are_good $tokens $key] "no yes yes yes" "database '$db'"
+        }
+        rename ::lyntest::which_are_good ""
+        ::lyn::auth::reset
+        file delete -force $dir
     }
 
     test_case "H-18: ServiceMesh HMAC + Ed25519 signing, replay protection & hop cap" {

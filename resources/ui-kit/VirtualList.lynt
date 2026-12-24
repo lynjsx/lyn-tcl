@@ -1,0 +1,34 @@
+namespace eval ui {
+    # A long list, of which only the rows in view (and a few around them) are in the page. rows: objects with an id; columns:
+    # objects with key and label
+    proc VirtualList {rows columns {row_height:int 40} {height:int 460} {overscan:int 6} {placeholder:string "Filter rows"}} {
+        set top [state 0]
+        set search [state ""]
+        set picked [state ""]
+        set found [derived {$rows.filter(r => $search.trim() === "" || $columns.some(c => String(r[c.key] ?? "").toLowerCase().includes($search.trim().toLowerCase())))}]
+        set first [derived {Math.max(0, $top - $overscan)}]
+        set shown [derived {$found.slice($first, $top + Math.ceil($height / $row_height) + $overscan + 1)}]
+        return (
+            <section style="font:13px/1.4 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+                    <input type="search" value={$search} placeholder={$placeholder} aria-label={$placeholder} onInput={e => { $search = e.target.value; $top = 0; }} style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;min-width:220px" />
+                    <span style="color:#64748b">{$found.length === 0 ? "0 rows" : ($first + 1) + " to " + ($first + $shown.length) + " of " + $found.length}</span>
+                </div>
+                <div style="display:flex;padding:8px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-weight:600;color:#475569">
+                    {$columns.map(c => <div key={c.key} style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px">{c.label}</div>)}
+                </div>
+                <div onScroll={e => $top = Math.floor(e.target.scrollTop / $row_height)} style={"overflow-y:auto;position:relative;height:" + $height + "px"}>
+                    <div style={"position:relative;height:" + $found.length * $row_height + "px"}>
+                        <div style={"transform:translateY(" + $first * $row_height + "px)"}>
+                            {$shown.map((r, i) => (
+                                <div key={r.id ?? i} onClick={() => $picked = String(r.id ?? "")} style={"display:flex;align-items:center;padding:0 14px;box-sizing:border-box;border-bottom:1px solid #f1f5f9;cursor:pointer;height:" + $row_height + "px;background:" + ($picked !== "" && String(r.id ?? "") === $picked ? "#ecfdf5" : "#fff")}>
+                                    {$columns.map(c => <div key={c.key} style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px">{String(r[c.key] ?? "")}</div>)}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            </section>
+        )
+    }
+}

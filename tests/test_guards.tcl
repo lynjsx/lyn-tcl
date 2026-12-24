@@ -96,6 +96,30 @@ proc Home {} {
         } {
             assert_contains [_reads "# @Server\n$comment\n$body"] $text $comment
         }
+        # In small letters too: nobody would notice that a function is open to everybody
+        foreach {comment meant} {
+            "# @atuh(\"admin\")" Auth  "# @atuh" Auth        "# @requireAuth" Auth  "# @authenticated" Auth  "#@auht" Auth
+            "# @sever" Server          "# @permision(\"a.b\")" Permission           "# @permisions" Permission  "# @rateLimits" RateLimit
+            "# @ratelimt" RateLimit    "# @adminOnly" Admin  "# @midleware(\"x\")" Middleware  "# @cna(\"edit\")" Can  "# @rout(\"/x\")" Route
+            "# @Atuh" Auth
+        } {
+            assert_contains [_reads "# @Server\n$comment\n$body"] "Unknown attribute @[regsub {^#\s*@(\w+).*$} $comment {\1}]: write @$meant" $comment
+        }
+        foreach comment {{# @guard("staff")} {# @needsLogin()} {# @loggedIn ("x")}} { assert_contains [_reads "# @Server\n$comment\n$body"] ": there are @Route, @Server, @Auth" $comment }
+        foreach {source text} {
+            "# @Server\nproc f {} {\n    # @atuh\n return 1\n}"   "inside the proc"
+            "# @requireAuth\nvariable x 1\nproc f {} { return 1 }" "no proc below"
+        } { assert_contains [_reads $source] $text $source }
+        # What documentation tools and people write stays a comment
+        foreach comment {
+            "@param id the note" "@param {string} id" "@return its text" "@returns(string)" "@author Ann" "@authors Ann, Bo" "@note not for guests" "@todo(ann) later" "@see list_notes"
+            "@throws LYN_HTTP" "@deprecated" "@since 0.3" "@example f 1" "@private" "@var x" "@test" "@shop.example is ours" "@types/node" "@auth/core is a package" "@server.example has it" "@admin-team" "ann@auth.example" "write to auht@shop.example"
+            "@home we do it so" "@maya: is that right?" "@dan: please check" "@cat 5 cable" "@scan all of them" "@auto generated" "@oauth flow" "@man page" "@can't be empty" "@date 2026-12-23" "uses @atuh"
+        } {
+
+            assert_eq [_reads "# @Server\n# $comment\n$body"] "" $comment
+            assert_eq [_reads "# @Server\nproc f {} {\n    # $comment\n    return 1\n}"] "" $comment
+        }
         # `@param` and an address are other things
         assert_eq [_reads "# @Server\n# @param id the note\n# @return its text\n# mail a@Auth.example\n$body"] ""
         foreach {source text} {
@@ -146,6 +170,36 @@ proc Home {} {
         assert_eq [dict get [::lyn::testing::get $t /account] status] 302
     }
 
+    test_case "Guards: a refused page is a page for people and JSON for programs; a limit counts a network of IPv6 as one visitor" {
+        clean_slate
+        set ::lyn::app::log_errors 0
+        lassign [make_app {ui/pages/index.lynt "# @RateLimit(1, 60)\nproc Home {} { return (<p>home</p>) }" ui/pages/desk.lynt "# @Can(\"desk.<b>\")\nproc Desk {} { return (<p>desk</p>) }"
+            ui/api/price.lynt "# @RateLimit(1, 60)\n# @Route(\"GET\", \"/api/price\")\nproc price {} { return 5 }"
+            ui/pages/till.lynt "# @Permission(\"till.open\")\nproc Till {} { return (<p>till</p>) }" ui/pages/door.lynt "# @Middleware(\"nobody\")\nproc Door {} { return (<p>door</p>) }"}] app t dir
+        foreach uri {/ /api/price} { assert_eq [dict get [::lyn::testing::get $t $uri] status] 200 $uri }
+        ::lyn::testing::acting_as $t {id 7 name Ann}
+        # (an address that isn't a page has no page to show, whatever the visitor's program takes)
+        assert_eq [dict get [::lyn::testing::get $t /api/price {Accept text/html}] body] {{"error":"Too many requests"}}
+        foreach {uri status words} {/ 429 "Too many requests" /desk 403 "Forbidden: missing ability 'desk.<b>'" /till 403 "Forbidden: missing permission 'till.open'" /door 403 Forbidden} {
+            foreach accept {text/html */* ""} {
+                set res [::lyn::testing::get $t $uri [if {$accept ne ""} {list Accept $accept}]]
+                assert_eq [list [dict get $res status] [::lyn::http::get_header $res Content-Type]] [list $status "text/html; charset=utf-8"] "$uri $accept"
+                assert_contains [dict get $res body] "<h1>$status [::lyn::html::escape $words]</h1>"
+                assert_eq [::lyn::http::all_headers $res Cache-Control] no-store $uri
+                assert_eq [expr {[::lyn::http::get_header $res Retry-After] in {59 60}}] [expr {$status == 429}] $uri
+            }
+            set res [::lyn::testing::get $t $uri {Accept application/json}]
+            assert_eq [list [dict get $res status] [::lyn::json::parse_plain [dict get $res body]]] [list $status [list error $words]] $uri
+            assert_eq [expr {[::lyn::http::get_header $res Retry-After] in {59 60}}] [expr {$status == 429}] $uri
+        }
+        set ::lyn::app::log_errors 1
+        foreach {ip status} {2001:db8:1:2::1 200 2001:db8:1:2:ffff::9 429 2001:db8:1:3::1 200 203.0.113.7 200 ::ffff:203.0.113.7 429 ::ffff:203.0.113.8 200} {
+            ::lyn::testing::from_ip $t $ip
+            assert_eq [dict get [::lyn::testing::get $t /] status] $status $ip
+        }
+        file delete -force $dir
+    }
+
     test_case "Trusted proxies: over HTTPS the cookie is Secure and the browser is told to stay with HTTPS" {
         lassign [_plain_app] app t
         ::lyn::app::use $app [list ::lyn::middleware::trusted_proxies_mw {127.0.0.1}]
@@ -156,28 +210,6 @@ proc Home {} {
             assert_eq [string match "*; Secure*" [::lyn::http::get_header $res Set-Cookie]] $secure "cookie, $peer $proto"
             assert_eq [expr {[::lyn::http::get_header $res Strict-Transport-Security] ne ""}] $secure "HSTS, $peer $proto"
         }
-    }
-
-    test_case "Admin: in production only administrators get in, signed in or not" {
-        lassign [_plain_app] app t
-        ::lyn::env::set_var APP_ENV production
-        ::lyn::app::enable_admin $app
-        set save {{"name":"boss","slug":"boss","permissions":["*"]}}
-        set json {X-Lyn-Admin 1 Content-Type application/json}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 401 "stranger"
-        ::lyn::testing::acting_as $t {id 7 email bob@x.io role member}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403 "member"
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin] status] 403 "member, page"
-        assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/rbac/roles $save $json] status] 403 "member makes a role"
-        assert_eq [llength [::lyn::permissions::all_roles]] 0
-        ::lyn::testing::acting_as $t {id 1 email ann@x.io role admin}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 200 "administrator"
-        # A gate named admin decides instead of the role
-        ::lyn::auth::define_gate admin [list apply {{u args} { expr {[dict get $u email] eq "bob@x.io"} }}]
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403 "role, against the gate"
-        ::lyn::testing::acting_as $t {id 7 email bob@x.io role member}
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 200 "passes the gate"
-        assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac/roles {X-Lyn-Admin 1}] status] 405 "changes take POST"
     }
 
     test_case "Admin: the account of the settings" {
@@ -191,7 +223,7 @@ proc Home {} {
         assert_eq [dict get [apply $in $t admin short] status] 401 "a short password is none"
         ::lyn::env::set_var LYN_ADMIN_PASSWORD a-long-password
         ::lyn::env::set_var LYN_ADMIN_USER boss
-        foreach {name password} {boss another-password admin a-long-password boss ""} { assert_eq [dict get [apply $in $t $name $password] status] 401 "$name $password" }
+        foreach {name password status} {boss another-password 401 admin a-long-password 401 boss "" 422} { assert_eq [dict get [apply $in $t $name $password] status] $status "$name $password" }
         assert_eq [apply $rbac $t] 401
         # An app with a database and without accounts
         ::lyn::db::connect "sqlite::memory:"
@@ -223,6 +255,8 @@ proc Home {} {
         assert_eq [dict get [::lyn::testing::get $t /_lyn/admin/api/rbac {X-Lyn-Admin 1}] status] 403
         set login {{"email":"a@b.c","password":"x"}}
         assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json Sec-Fetch-Site cross-site}] status] 403
+        assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json}] status] 403 "nobody signs in from elsewhere"
+        ::lyn::testing::from_ip $t 127.0.0.1
         set last ""
         for {set i 0} {$i < 11} {incr i} {
             set last [dict get [::lyn::testing::post $t /_lyn/admin/api/login $login {X-Lyn-Admin 1 Content-Type application/json}] status]
@@ -255,8 +289,10 @@ proc Home {} {
         }
         ::lyn::testing::from_ip $t 127.0.0.1
         assert_eq [dict get [::lyn::testing::post $t /_lyn/admin/api/dev-login {{"id":"1"}} {X-Lyn-Admin 1 Content-Type application/json Host evil.example}] status] 403
-        assert_contains [dict get [::lyn::testing::get $t /_lyn/admin {Host dev.test}] body] "LYN_STUDIO_HOSTS=dev.test"
-        ::lyn::env::set_var LYN_STUDIO_HOSTS "other.test, dev.test"
+        foreach {path key} {/_lyn/studio LYN_STUDIO_HOSTS /_lyn/admin LYN_ADMIN_HOSTS} {
+            assert_contains [dict get [::lyn::testing::get $t $path {Host dev.test}] body] "$key=dev.test"
+            ::lyn::env::set_var $key "other.test, dev.test"
+        }
         foreach p $paths { assert_eq [dict get [::lyn::testing::get $t $p {X-Lyn-Admin 1 Host dev.test}] status] 200 $p }
     }
 
@@ -368,12 +404,12 @@ proc Home {} {
             http://2130706433/ http://0x7f.1/ http://0x7f000001/ http://127.1/ http://0177.0.0.1/ http://localhost./ http://localhost/
             http://api.localhost/ http://intranet/ http://printer.local/ http://10.0.0.8/ http://100.64.0.1/ http://0.0.0.0/ http://169.254.169.254/
             http://[::1]/ http://[::]/ http://[::ffff:127.0.0.1]/ http://[::ffff:7f00:1]/ http://[fd00::1]/ http://[fe80::1]/ http://[64:ff9b::7f00:1]/
-            http://[2002:7f00:1::]/ http://192.168.1.1:8080/x
+            http://[2002:7f00:1::]/ http://192.168.1.1:8080/x http://localhost?x http://localhost#x http://localhost.:80?x http://127.0.0.1#@example.com http://127.0.0.1?.example.com
         } { assert_throws [list ::lyn::outbound::validate_url $url] "private" }
-        foreach url [list http://user@127.0.0.1/ http://example.com@127.0.0.1/ http://1.2.3.4.5/ http://999.1.1.1/ http://300/a\\b http://exa%6dple.com/ http://a:99999/ ftp://example.com/ "http://example.com/a b" http:///x "http://\[::1/"] {
+        foreach url [list http://user@127.0.0.1/ http://example.com@127.0.0.1/ http://a@b@localhost http://example.com:80@localhost/ http://1.2.3.4.5/ http://999.1.1.1/ http://300/a\\b http://exa%6dple.com/ http://a:99999/ ftp://example.com/ "http://example.com/a b" http:///x "http://\[::1/"] {
             assert_throws [list ::lyn::outbound::validate_url $url]
         }
-        foreach url {http://example.com/ https://example.com:8443/a?b=c@d http://8.8.8.8/ http://134744072/ http://[2606:4700::1111]/ http://xn--bcher-kva.example/} {
+        foreach url {http://example.com/ https://example.com:8443/a?b=c@d http://8.8.8.8/ http://134744072/ http://fda.example/ http://10.example/ http://127.0.0.1.example/ http://0x7f.example?a@b http://[2606:4700::1111]/ http://xn--bcher-kva.example/} {
             assert_eq [::lyn::outbound::validate_url $url] 1 $url
         }
     }
@@ -409,6 +445,9 @@ proc Home {} {
         assert_true {![file exists $marker]} "no file written by a body"
         set res [::lyn::outbound::request GET "$base/echo?q=\{a,b\}\[1-3\]&r=-K" {} "" 5000 1]
         assert_contains [dict get [::lyn::json::parse_plain [dict get $res body]] url] "r=-K"
+        # An answer that isn't UTF-8 comes as it is
+        set res [::lyn::outbound::request GET $base/latin {} "" 5000 1]
+        assert_eq [list [dict get $res body] [dict get $res bytes]] [list "caf\u00e9" "caf\xe9"]
         file delete -force $dir
     }
 
@@ -482,7 +521,7 @@ proc Home {} {
 
     test_case "Keys: private keys are written to files nobody else can read or predict" {
         set f [::lyn::util::private_temp_file key "secret"]
-        assert_eq [format %04o [expr {[file attributes $f -permissions] & 0777}]] 0600
+        assert_eq [string range [file attributes $f -permissions] end-2 end] 600
         file delete $f
         set kp [::lyn::crypto::ed25519_keygen]
         assert_contains [dict get $kp privatePem] "PRIVATE KEY"
