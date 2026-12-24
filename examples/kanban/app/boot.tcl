@@ -607,7 +607,7 @@ namespace eval ::app::kanban {
         if {$r eq ""} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Attachment not found"]] 404] }
         set data [::lyn::storage::get [dict get $r storage_path] local]
         if {$data eq ""} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "File missing"]] 404] }
-        return [::lyn::http::response 200 [list [list Content-Type [dict get $r mime_type]] [list Content-Disposition "attachment; filename=\"[dict get $r file_name]\""] [list Cache-Control no-store]] $data]
+        return [dict merge [::lyn::http::response 200 [list [list Content-Type [dict get $r mime_type]] [list Content-Disposition "attachment; filename=\"[dict get $r file_name]\""] [list Cache-Control no-store]] $data] {bytes 1}] ;# (what is stored is bytes already)
     }
     proc _ep_download_export {req params} {
         set jid [::lyn::util::as_int [expr {[dict exists $params jobId] ? [dict get $params jobId] : 0}]]
@@ -616,7 +616,7 @@ namespace eval ::app::kanban {
         if {$prog eq "" || [dict get $prog status] ne "completed"} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Export not ready"]] 404] }
         set res [::lyn::json::parse_plain [dict get $prog result]]
         set data [::lyn::storage::get [dict get $res storagePath] local]
-        return [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_export_${jid}.csv\""] [list Cache-Control no-store]] $data]
+        return [dict merge [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_export_${jid}.csv\""] [list Cache-Control no-store]] $data] {bytes 1}] ;# (what is stored is bytes already)
     }
 }
 

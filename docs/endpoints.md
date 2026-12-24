@@ -89,6 +89,7 @@ namespace eval shop::api {
 | `[::lyn::http::response_html $html]` | HTML as it is. Escape what comes from visitors with `::lyn::html::escape`, or better, make it a page |
 | `[::lyn::http::response_redirect /login]` | 302. Other sites only with `[::lyn::http::response_redirect $url 302 1]` |
 | `[::lyn::http::response 204]` | Any status, with headers and a body: `response 200 {{Content-Type image/png}} $bytes` |
+| `[dict merge [::lyn::http::response 200 $headers $bytes] {bytes 1}]` | A stored file whose type is text, such as a CSV: without `bytes 1` Lyn encodes a body of a text type as UTF-8 again |
 | `[::lyn::http::set_header $res Cache-Control no-store]` | The same response with a header |
 
 Stop with `::lyn::throw_http 409 "Somebody was faster"`: the answer is `{"error": "Somebody was faster"}`.

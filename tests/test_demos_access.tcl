@@ -171,9 +171,14 @@ namespace eval ::lyntest {
             assert_true {$status in {401 404}} "$p: $status"
         }
         result $t switch_user {int 4}
+        ::lyn::db::execute {UPDATE tasks SET title = 'Zoë' WHERE id = 1}
         set jid [dict get [result $t dispatch_project_export {int 1}] jobId]
         result $t process_kanban_jobs {int 3}
         ::lyn::testing::assert_ok [::lyn::testing::get $t /jobs/$jid]
+        # The file was stored as bytes: what is sent are the same bytes, not encoded once more
+        set file [::lyn::testing::assert_ok [::lyn::testing::get $t /api/exports/$jid/download]]
+        assert_eq [::lyn::http::is_text $file] 0
+        assert_contains [encoding convertfrom utf-8 [dict get $file body]] ",Zoë,"
         result $t switch_user {int 5}
         ::lyn::testing::assert_status [::lyn::testing::get $t /jobs/$jid] 404
         ::lyn::testing::assert_status [call $t job_progress [list int $jid]] 404
