@@ -247,27 +247,39 @@ namespace eval ::app::kanban {
         ::lyn::queue::update_progress $jid completed 100 "Balanced $assigned task(s)" [::lyn::json::obj assigned [::lyn::json::jint $assigned] summary [::lyn::json::jstr "Auto-balanced $assigned task(s)"]]
     }
 
+    # A cell of a CSV file. A spreadsheet runs a text that starts like a formula: the apostrophe makes it a text there
+    proc _csv_cell {value} {
+        if {[regexp {^\s*[=+@-]|^[\t\r\n]} $value] && ![regexp {^[+-]?\d+(\.\d+)?$} $value]} { set value "'$value" }
+        return [::lyn::csv::escape $value]
+    }
+
+    # A project's tasks as CSV, and how many they are
+    proc _project_csv {projectId} {
+        set tasks [::lyn::db::query {SELECT t.*, c.name AS col_name FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? ORDER BY t.id ASC} [list $projectId]]
+        set csv "Code,Title,Column,Priority,Type,Points,Due Date,Labels\n"
+        foreach t $tasks {
+            set cells [list]
+            foreach k {code title col_name priority type story_points due_date labels} { lappend cells [_csv_cell [dict get $t $k]] }
+            append csv "[join $cells ,]\n"
+        }
+        return [list $csv [llength $tasks]]
+    }
+
     proc _job_export_csv {payload jobCtx} {
         set jid [dict get $jobCtx id]
         set pid [expr {[dict exists $payload project_id] ? [dict get $payload project_id] : 1}]
         set actor [expr {[dict exists $payload actor] ? [dict get $payload actor] : "Member"}]
         set proj [lindex [::lyn::db::query {SELECT * FROM projects WHERE id = ?} [list $pid]] 0]
         set code [expr {$proj ne "" ? [dict get $proj code] : "SFL"}]
-        set tasks [::lyn::db::query {SELECT t.*, c.name AS col_name FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? ORDER BY t.id ASC} [list $pid]]
-        set csv "Code,Title,Column,Priority,Type,Points,Due Date,Labels\n"
-        foreach t $tasks {
-            set cols [list [dict get $t code] [dict get $t title] [dict get $t col_name] [dict get $t priority] [dict get $t type] [dict get $t story_points] [dict get $t due_date] [dict get $t labels]]
-            set esc [list]; foreach c $cols { lappend esc [::lyn::csv::escape $c] }
-            append csv "[join $esc ,]\n"
-        }
+        foreach {csv n} [_project_csv $pid] {}
         set relPath "exports/kanban_${code}_${jid}.csv"
         ::lyn::storage::put $relPath [encoding convertto utf-8 $csv] local
-        log_activity $pid __LYN_NULL__ $actor export_csv "Exported [llength $tasks] tasks for $code"
-        ::lyn::queue::update_progress $jid completed 100 "Exported [llength $tasks] tasks" [::lyn::json::obj \
+        log_activity $pid __LYN_NULL__ $actor export_csv "Exported $n tasks for $code"
+        ::lyn::queue::update_progress $jid completed 100 "Exported $n tasks" [::lyn::json::obj \
             projectCode [::lyn::json::jstr $code] \
             storagePath [::lyn::json::jstr $relPath] \
             downloadUrl [::lyn::json::jstr "/api/exports/${jid}/download"] \
-            summary [::lyn::json::jstr "Exported [llength $tasks] tasks from $code"] \
+            summary [::lyn::json::jstr "Exported $n tasks from $code"] \
         ]
     }
 
@@ -550,6 +562,9 @@ namespace eval ::app::kanban {
 
         # 5. GET /api/exports/{jobId}/download
         ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/exports/{jobId}/download" name download_export attributes {requireAuth 1} params [list [dict create name jobId type int]] sourceFile app/boot.tcl handler ::app::kanban::_ep_download_export]
+
+        # 6. GET /api/projects/{code}/export.csv, the board's CSV button: for everybody who is signed in, as the board is
+        ::lyn::routing::add_endpoint tbl [dict create method GET pattern "/api/projects/{code}/export.csv" name export_project_tasks attributes {requireAuth 1} params [list [dict create name code type string]] sourceFile app/boot.tcl handler ::app::kanban::_ep_export_project]
     }
 
     proc _ep_health {req params} {
@@ -559,6 +574,13 @@ namespace eval ::app::kanban {
     proc _ep_metrics {req params} {
         set code [expr {[dict exists $params project] ? [::lyn::json::unwrap [dict get $params project]] : "SFL"}]
         return [::lyn::http::response_json [project_metrics_jval $code]]
+    }
+    proc _ep_export_project {req params} {
+        set code [string toupper [::lyn::json::unwrap [dict get $params code]]]
+        set proj [lindex [::lyn::db::query {SELECT id, code FROM projects WHERE UPPER(code) = ?} [list $code]] 0]
+        if {$proj eq ""} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Project not found"]] 404] }
+        set name [regsub -all {[^A-Za-z0-9_-]} [string tolower [dict get $proj code]] _]
+        return [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_${name}_tasks.csv\""] [list Cache-Control no-store]] [lindex [_project_csv [dict get $proj id]] 0]]
     }
     proc _ep_upload {req params} {
         set u [current_user]
@@ -585,7 +607,7 @@ namespace eval ::app::kanban {
         if {$r eq ""} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Attachment not found"]] 404] }
         set data [::lyn::storage::get [dict get $r storage_path] local]
         if {$data eq ""} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "File missing"]] 404] }
-        return [::lyn::http::response 200 [list [list Content-Type [dict get $r mime_type]] [list Content-Disposition "attachment; filename=\"[dict get $r file_name]\""] [list Cache-Control no-store]] $data]
+        return [dict merge [::lyn::http::response 200 [list [list Content-Type [dict get $r mime_type]] [list Content-Disposition "attachment; filename=\"[dict get $r file_name]\""] [list Cache-Control no-store]] $data] {bytes 1}] ;# (what is stored is bytes already)
     }
     proc _ep_download_export {req params} {
         set jid [::lyn::util::as_int [expr {[dict exists $params jobId] ? [dict get $params jobId] : 0}]]
@@ -594,7 +616,7 @@ namespace eval ::app::kanban {
         if {$prog eq "" || [dict get $prog status] ne "completed"} { return [::lyn::http::response_json [::lyn::json::obj error [::lyn::json::jstr "Export not ready"]] 404] }
         set res [::lyn::json::parse_plain [dict get $prog result]]
         set data [::lyn::storage::get [dict get $res storagePath] local]
-        return [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_export_${jid}.csv\""] [list Cache-Control no-store]] $data]
+        return [dict merge [::lyn::http::response 200 [list [list Content-Type "text/csv; charset=utf-8"] [list Content-Disposition "attachment; filename=\"sprintflow_export_${jid}.csv\""] [list Cache-Control no-store]] $data] {bytes 1}] ;# (what is stored is bytes already)
     }
 }
 

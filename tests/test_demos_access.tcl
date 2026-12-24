@@ -171,9 +171,14 @@ namespace eval ::lyntest {
             assert_true {$status in {401 404}} "$p: $status"
         }
         result $t switch_user {int 4}
+        ::lyn::db::execute {UPDATE tasks SET title = 'Zoë' WHERE id = 1}
         set jid [dict get [result $t dispatch_project_export {int 1}] jobId]
         result $t process_kanban_jobs {int 3}
         ::lyn::testing::assert_ok [::lyn::testing::get $t /jobs/$jid]
+        # The file was stored as bytes: what is sent are the same bytes, not encoded once more
+        set file [::lyn::testing::assert_ok [::lyn::testing::get $t /api/exports/$jid/download]]
+        assert_eq [::lyn::http::is_text $file] 0
+        assert_contains [encoding convertfrom utf-8 [dict get $file body]] ",Zoë,"
         result $t switch_user {int 5}
         ::lyn::testing::assert_status [::lyn::testing::get $t /jobs/$jid] 404
         ::lyn::testing::assert_status [call $t job_progress [list int $jid]] 404
@@ -188,6 +193,30 @@ namespace eval ::lyntest {
         refused $t toggle_employee_active {int 1} "your own account"
         ::lyn::db::execute {UPDATE employees SET active = 0 WHERE id = 4}
         refused $t sign_in_employee {str devon@shiftgrid.io str demo1234} "Invalid email"
+    }
+
+    test_case "Kanban: the board's CSV button gives the project's tasks to everybody who is signed in, and no cell is a formula" {
+        set t [demo kanban]
+        ::lyn::testing::assert_status [::lyn::testing::get $t /api/projects/SFL/export.csv] 401
+        result $t switch_user {int 5}
+        ::lyn::testing::assert_see [::lyn::testing::get $t /] {/export.csv}
+        set id 0
+        foreach title [list {=HYPERLINK("http://x.example","Pay")} {+1+1} {-2+3} {@SUM(A1)} { =1} "\t=1" {Zoë, "quoted"} {-5}] {
+            ::lyn::db::execute {UPDATE tasks SET title = ? WHERE id = ?} [list $title [incr id]]
+        }
+        set r [::lyn::testing::assert_ok [::lyn::testing::get $t /api/projects/sfl/export.csv]]
+        assert_contains [::lyn::http::get_header $r Content-Type] text/csv
+        assert_contains [::lyn::http::get_header $r Content-Disposition] {filename="sprintflow_sfl_tasks.csv"}
+        set lines [split [dict get $r body] "\n"]
+        assert_eq [lindex $lines 0] {Code,Title,Column,Priority,Type,Points,Due Date,Labels}
+        set id 0
+        foreach cell [list {"'=HYPERLINK(""http://x.example"",""Pay"")"} '+1+1 '-2+3 '@SUM(A1) {' =1} "'\t=1" {"Zoë, ""quoted"""} -5] {
+            assert_contains [lindex $lines [incr id]] ",$cell," "line $id"
+        }
+        # The other project's tasks aren't in it
+        assert_not_contains [dict get $r body] "\nAPI-"
+        assert_contains [dict get [::lyn::testing::get $t /api/projects/API/export.csv] body] "\nAPI-"
+        ::lyn::testing::assert_status [::lyn::testing::get $t /api/projects/NONE/export.csv] 404
     }
 
     test_case "The shared component: form, answer, form again, in all four demos" {
