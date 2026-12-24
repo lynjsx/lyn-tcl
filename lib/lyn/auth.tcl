@@ -718,13 +718,26 @@ namespace eval ::lyn::auth {
         return [if {$path ne ":memory:"} {set beside "$path-revoked"}]
     }
 
-    # The SQLite command for the file, which whoever asks for it closes again
-    proc _open_revocations {path} {
-        # (one that is empty was cut off: a new one is there with its table or not at all)
-        if {[file size $path] == 0} { error "it is empty" }
-        sqlite3 ::lyn::auth::_revocation_list [::lyn::db::_native_path $path] -create false
-        _revocation_list timeout 5000
-        return ::lyn::auth::_revocation_list
+    # Does $script, which has the file open as the SQLite command $list. What it does can be done twice: macOS's SQLite gives a
+    # file up ("disk I/O error") when a name of it goes while it is open, as the first name of a new list does.
+    proc _with_revocations {path script} {
+        upvar 1 list list
+        set list ::lyn::auth::_revocation_list
+        foreach left {2 1 0} {
+            set code 0
+            set bad [catch {
+                # (one that is empty was cut off: a new one is there with its table or not at all)
+                if {[file size $path] == 0} { error "it is empty" }
+                sqlite3 $list [::lyn::db::_native_path $path] -create false
+                $list timeout 5000
+                uplevel 1 $script
+            } said]
+            catch {set code [expr {[$list errorcode] & 255}]}
+            catch {$list close}
+            if {!$bad} { return $said }
+            if {$code != 10 || !$left} { error $said }
+            after 10
+        }
     }
 
     # Until when what $name says is revoked, or for a user's tokens when they were; "" when nothing was. Where the file is
@@ -735,8 +748,7 @@ namespace eval ::lyn::auth {
         if {$path eq ""} { return [if {[dict exists $revocations $name]} {dict get $revocations $name}] }
         # (only a clear "no such file" says that there is none)
         if {[catch {file lstat $path there} why opts] && [lrange [dict get $opts -errorcode] 0 1] eq {POSIX ENOENT}} { return "" }
-        set bad [catch {[_open_revocations $path] onecolumn {SELECT until FROM revoked WHERE name = $name}} until]
-        catch {_revocation_list close}
+        set bad [catch {_with_revocations $path {$list onecolumn {SELECT until FROM revoked WHERE name = $name}}} until]
         if {$bad} {
             catch {puts stderr "[::lyn::util::datetime_iso] Tokens are refused, because $path says which were revoked and can't be read: $until"}
             ::lyn::throw_http 401 "Token can't be checked (H-17)"
@@ -759,13 +771,13 @@ namespace eval ::lyn::auth {
         }
         set bad [catch {
             if {[catch {file lstat $path there}]} { _make_revocations $path }
-            set list [_open_revocations $path]
-            $list eval {BEGIN IMMEDIATE}
-            $list eval {DELETE FROM revoked WHERE name LIKE 'jti:%' AND until < $now}
-            $list eval {INSERT OR REPLACE INTO revoked (name, until) VALUES ($name, $until)}
-            $list eval {COMMIT}
+            _with_revocations $path {
+                $list eval {BEGIN IMMEDIATE}
+                $list eval {DELETE FROM revoked WHERE name LIKE 'jti:%' AND until < $now}
+                $list eval {INSERT OR REPLACE INTO revoked (name, until) VALUES ($name, $until)}
+                $list eval {COMMIT}
+            }
         } why]
-        catch {_revocation_list close}
         if {$bad} { error "The token wasn't revoked, because $path can't be written: $why" }
         return
     }
