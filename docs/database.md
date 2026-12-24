@@ -72,6 +72,8 @@ namespace eval shop {
 
 Table and column names are checked: only letters, digits and `_`.
 
+`qb_update` and `qb_delete` change every row that the conditions match. After `qb_limit` or `qb_offset` they are an error and change nothing: pick the rows first with `qb_get`, then change each by its id.
+
 ## Transactions
 
 ```tcl

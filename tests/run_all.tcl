@@ -204,6 +204,7 @@ set _suites {
     test_compiler_reactivity.tcl
     test_components.tcl
     test_batteries.tcl
+    test_bulk_writes.tcl
     test_requests.tcl
     test_guards.tcl
     test_visitor.tcl
