@@ -44,7 +44,7 @@ It doesn't know `.ltcl` files yet: add `"files.associations": {"*.ltcl": "lynt"}
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lynt lsp
-# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyn-tcl-lsp","version":"0.3.0"},…
+# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyn-tcl-lsp","version":"0.3.1"},…
 ```
 
 ## What it doesn't do
