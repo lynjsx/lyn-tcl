@@ -166,6 +166,31 @@ namespace eval ::lyn::ssr {
         return ""
     }
 
+    # The keys and values of an object in the order that JavaScript lists them: whole numbers first, by size, then the others as
+    # they were added. A dict of Tcl keeps the order it was written in, and markup would show another one than the browser
+    proc js_order {pairs} {
+        set numbers [list]
+        set others [list]
+        foreach {k v} $pairs {
+            if {[string is digit -strict $k] && [string length $k] < 11 && ($k eq "0" || [string index $k 0] ne "0") && $k < 4294967295} {
+                lappend numbers [list $k $v]
+            } else { lappend others $k $v }
+        }
+        if {![llength $numbers]} { return $pairs }
+        return [concat {*}[lsort -integer -index 0 $numbers] $others]
+    }
+
+    # The same for a value and all that is in it
+    proc js_ordered {v} {
+        set out [list]
+        switch -- [lindex $v 1] {
+            object { foreach {k x} [js_order [lindex $v 2]] { lappend out $k [js_ordered $x] } }
+            array { foreach x [lindex $v 2] { lappend out [js_ordered $x] } }
+            default { return $v }
+        }
+        return [list [lindex $v 0] [lindex $v 1] $out]
+    }
+
     proc string_value {v} { return [::lyn::json::jstr [str $v]] }
 
     # What the browser shows for a value in markup and attributes (php.strval in lyn.js)
@@ -359,7 +384,7 @@ namespace eval ::lyn::ssr {
                         }
                     }
                 }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
             fn {
                 # (one with a name of its own can call itself)
@@ -542,7 +567,7 @@ namespace eval ::lyn::ssr {
                 if {[lindex $pattern 3] ne ""} {
                     set rest [dict create]
                     if {[lindex $value 1] eq "object"} { foreach {k x} [lindex $value 2] { if {$k ni $used} { dict set rest $k $x } } }
-                    bind [lindex $pattern 3] [list $::lyn::json::tag object $rest] vars $sc
+                    bind [lindex $pattern 3] [list $::lyn::json::tag object [js_order $rest]] vars $sc
                 }
             }
             arrpat {
@@ -773,7 +798,7 @@ namespace eval ::lyn::ssr {
             }
             Object.keys - Object.values - Object.entries {
                 set out [list]
-                set pairs [expr {[lindex $a 1] eq "object" ? [lindex $a 2] : [list]}]
+                set pairs [expr {[lindex $a 1] eq "object" ? [js_order [lindex $a 2]] : [list]}]
                 if {[lindex $a 1] eq "array"} { set k -1; foreach it [lindex $a 2] { lappend pairs [incr k] $it } }
                 foreach {k v} $pairs {
                     set jk [::lyn::json::jstr $k]
@@ -784,15 +809,15 @@ namespace eval ::lyn::ssr {
             Object.assign {
                 set d [expr {[lindex $a 1] eq "object" ? [lindex $a 2] : [dict create]}]
                 foreach o [lrange $args 1 end] { if {[lindex $o 1] eq "object"} { foreach {k v} [lindex $o 2] { dict set d $k $v } } }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
             Object.fromEntries {
                 set d [dict create]
                 foreach it [items $a [list $inst 0] $at] { dict set d [str [member $it 0]] [member $it 1] }
-                return [list $::lyn::json::tag object $d]
+                return [list $::lyn::json::tag object [js_order $d]]
             }
-            JSON.stringify { return [::lyn::json::jstr [::lyn::json::encode $a]] }
-            JSON.parse { return [::lyn::json::parse [str $a]] }
+            JSON.stringify { return [::lyn::json::jstr [::lyn::json::encode [js_ordered $a]]] }
+            JSON.parse { return [js_ordered [::lyn::json::parse [str $a]]] }
         }
         fail $inst $at "The server can't work out $object.$name\(): use it in a handler, or work the value out above the return"
     }
@@ -1087,7 +1112,7 @@ namespace eval ::lyn::ssr {
                 if {[lindex $o 1] eq "object"} {
                     set d [lindex $o 2]
                     dict set d $key $value
-                    store [lindex $target 2] [list $::lyn::json::tag object $d] $sc
+                    store [lindex $target 2] [list $::lyn::json::tag object [js_order $d]] $sc
                     return
                 }
                 if {[lindex $o 1] eq "array" && [string is integer -strict $key]} {

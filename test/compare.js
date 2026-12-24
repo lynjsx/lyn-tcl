@@ -33,7 +33,7 @@ const { installBrowser, settle } = require('./fake-browser.js');
     const runtime = window.__lyn;
     window.__lyn = { ...runtime, register: (name, s) => { comp = s; } };
     try { (0, eval)(c.js); } finally { window.__lyn = runtime; }
-    const st = JSON.parse(c.html.match(/data-pe-state="[^"]*">(.*?)<\/script>/s)[1]);
+    const st = php.parseJson(c.html.match(/data-pe-state="[^"]*">(.*?)<\/script>/s)[1]);
     if (comp.blocks) return show(Object.values(comp.blocks)[0](st.state, st.props)).replace(/^<p>|<\/p>$/g, '');
     if (comp.texts) return show({ txt: Object.values(comp.texts)[0](st.state, st.props) });
     // No state in it: the compiler sends no code for such a value, so the expression itself is compared

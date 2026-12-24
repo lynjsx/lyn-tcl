@@ -78,6 +78,10 @@ namespace eval tour::pages {
 `uploadFile` sends the file as the field `file` and gives the JSON of the answer: [Uploads](uploads-and-storage.md). Calls to it and to server
 functions wait by themselves, so there is no `await` to write.
 
+Markup is JavaScript, so an object lists its keys as JavaScript does, on the server too: whole numbers first, by size, then the others in
+the order they were added. For the dict `10 a 9 b`, `Object.keys` gives `9` and `10`. When rows need an order of their own, pass a list
+(`jarr`) instead of an object with numbers as keys.
+
 ## Tcl that follows state
 
 A line of Tcl that reads state is translated, if the browser can work it out:
@@ -89,6 +93,9 @@ A line of Tcl that reads state is translated, if the browser can work it out:
 | `string` | `length`, `trim`, `trimleft`, `trimright`, `tolower`, `toupper`, `totitle`, `first`, `last`, `index`, `range`, `match`, `equal`, `compare`, `repeat`, `reverse` |
 | Lists and dicts | `llength`, `lindex`, `join`, `dict get`, `dict exists` |
 | Others | `append`, `incr`, text in quotes, `jstr`, `jint`, `jdouble`, `jbool`, `jarr`, `obj` |
+
+The text of a list or a dict is the same as Tcl's, on the server and in the browser: the keys of a dict in the order they were added, and
+braces around an element with spaces.
 
 Other commands run once, on the server. Using their result where it would have to follow state is an error, not a stale value.
 

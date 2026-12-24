@@ -314,7 +314,7 @@ proc P {} {
         set named 0
         foreach line $lines {
             set tcl [regexp {^tcl (.*)$} $line -> command]
-            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n"
+            set source "proc P {} \{\n set s \[state \"a,b\"\]\n set n \[state 3\]\n set f \[state 2.5\]\n set e \[state \"\"\]\n set l \[state \[jarr \[list \[jint 3\] \[jint 1\] \[jint 2\]\]\]\]\n set o \[state \[obj a \[jint 1\] b \[jstr x\]\]\]\n set m \[state \[obj b \[jint 1\] 10 \[jint 2\] 9 \[jint 3\] 010 \[obj 2 \[jint 4\] 1 \[jint 5\]\]\]\]\n"
             if {$tcl} { append source " set b \[state true\]\n set list {a a,b}\n set shown \[$command\]\n" }
             set start $source
             append source " return (<p>\{[if {$tcl} {format %s {$shown}} else {set line}]\}</p>)\n\}"
@@ -327,7 +327,7 @@ proc P {} {
             }
             # (how often Tcl itself counts a character beyond \uffff depends on its version: markup counts two, like the browser)
             if {$tcl && ![regexp {^j(?:str|int|double|bool) } $command] && [string first $tea $command] < 0} {
-                set real [apply {{command s n f e l o b list} { eval $command }} $command a,b 3 2.5 "" {3 1 2} {a 1 b x} 1 {a a,b}]
+                set real [apply {{command s n f e l o m b list} { eval $command }} $command a,b 3 2.5 "" {3 1 2} {a 1 b x} {b 1 10 2 9 3 010 {2 4 1 5}} 1 {a a,b}]
                 # (a whole number has no .0 in the browser)
                 if {[string is double -strict $real]} { regsub {\.0$} $real "" real }
                 regsub -all {<!--.*?-->} $html "" text

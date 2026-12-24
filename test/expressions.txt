@@ -624,3 +624,21 @@ tcl expr {[string range "🍵$s" 0 1] eq "🍵"}
 (function up(k) { return k ? k + up(k - 1) : 0 })(4)
 ({ a: 1, twice(x) { return x * 2 } }).twice(4)
 [1, 2].map(function (x) { return x + 1 }).join()
+Object.keys($m).join()
+Object.values({...$m, 8: 7, "010": null}).join()
+Object.entries($m).map(([k, v]) => k + "=" + v).join("&")
+JSON.stringify($m)
+JSON.stringify({b: 1, 10: [{2: 1, 1: 2}], 9: 3, "-1": 4, 4294967295: 5, 4294967294: 6})
+JSON.stringify(JSON.parse('{"b": 1, "10": 2, "9": {"2": 1, "1": 2}}'))
+Object.keys(Object.assign({}, $m, {3: 1})).join()
+JSON.stringify(Object.fromEntries([["b", 1], [10, 2], [9, 3]]))
+(() => { const o = {b: 1, 10: 2}; o[9] = 3; return Object.keys(o).join() })()
+(() => { const {b, ...rest} = $m; return Object.keys(rest).join() })()
+(() => { let t = ""; for (const k in $m) t += k + " "; return t })()
+tcl join $m ,
+tcl string length $m
+tcl lindex $m 2
+tcl string length [list $m "" "a b" x]
+tcl string range [list "#x" $l "{ " "a ]" {"q} {x"y} {a;b}] 0 end
+tcl string range [list $l "#x" {[x} {a{b}c} {$x} "" "a}b{" {p\ q} "p\\" "x{\"" {]} "a\nb" "{\n"] 0 end
+tcl llength $m
