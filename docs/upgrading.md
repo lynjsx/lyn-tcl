@@ -1,6 +1,6 @@
 # Upgrading
 
-## After 0.3.1
+## From 0.3 to 0.4
 
 - **New pages of `lynt make:crud`** are for people who are signed in, and the page of the `users` table is for those whom the gate `admin` lets
   in. They were open to everybody without `--auth`. Add `--public` for that. Pages that are there stay as they are.
