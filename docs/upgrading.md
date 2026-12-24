@@ -1,6 +1,6 @@
 # Upgrading
 
-## After 0.2.3
+## 0.3.0
 
 An app from before starts as it is, unless it has one of the mistakes that are [errors now](#what-is-an-error-now). `lyn.json` and the folders are now [the same in every Lyn port](project-structure.md); where yours has an
 old name, `lynt` says once what the new one is.
