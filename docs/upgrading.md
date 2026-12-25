@@ -1,5 +1,13 @@
 # Upgrading
 
+## From 0.4.0 to 0.4.1
+
+- **A value that the server's part of a condition refuses** [isn't sent to the browser](components.md#what-goes-to-the-browser) any more:
+  `{$may && $open ? $code : ""}` had `$code` in the page's source also when `$may` was false. The same for properties that nothing on the page
+  reads. If a script of your own reads the JSON of a component from the page, give it the value another way.
+  Look for such places in your app: what stood there may have been read.
+- What only another address shows (`{[Page::path] eq "/staff" ? $phone : ""}`) is still sent on every page. Leave it out in an `if` above the markup.
+
 ## From 0.3 to 0.4
 
 - **New pages of `lynt make:crud`** are for people who are signed in, and the page of the `users` table is for those whom the gate `admin` lets
