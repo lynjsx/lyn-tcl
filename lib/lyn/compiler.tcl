@@ -2905,7 +2905,7 @@ namespace eval ::lyn::compiler {
             dict set typed $n $v
             lappend vals [::lyn::ssr::plain $v]
         }
-        array set I [list $inst,comp $spec $inst,vals [dict create] $inst,props $typed $inst,live [dict create]]
+        array set I [list $inst,comp $spec $inst,vals [dict create] $inst,props $typed $inst,live [dict create] $inst,steady *]
         if {[string trim [dict get $spec script] " ;\n"] eq "return"} { return $inst }
         set space "::[expr {[dict get $spec ns] eq "" ? "lynapp" : [dict get $spec ns]}]"
         _ensure_namespace $space
@@ -2952,8 +2952,8 @@ namespace eval ::lyn::compiler {
             }
             set inst [_start $spec $props]
             if {[dict get $spec isInteractive]} {
-                dict set ctx state $I($inst,vals)
-                set shown $I($inst,props)
+                foreach {vals shown _} [::lyn::sent::of $spec $inst] {}
+                dict set ctx state $vals
                 if {[dict exists $shown children]} { dict unset shown children }
                 dict set ctx props $shown
                 dict for {name l} $I($inst,live) { _live_spec ctx $name $l }
@@ -2989,18 +2989,22 @@ namespace eval ::lyn::compiler {
     }
 
     # A component inside markup that the browser renders again: {html shape}. One with state takes it along in
-    # data-pe-s on its root element.
-    proc render_inside {name props} {
+    # data-pe-s on its root element. steady: the names of its properties that nothing in the browser changes; place: where
+    # it is noted which ones it uses
+    proc render_inside {name props {steady {}} {place needs}} {
         upvar #0 ::lyn::ssr::I I
         set entry [::lyn::component::get $name]
         if {![dict exists $entry spec]} { error "<$name /> isn't from a .lynt file, so it can't stand in markup that changes" }
         set spec [dict get $entry spec]
         ::lyn::component::need_js $name
         set inst [_start $spec $props]
+        set I($inst,steady) $steady
         foreach {html shape} [::lyn::ssr::tree [dict get $spec insideTree] $inst] {}
         if {![info exists html]} { set html ""; set shape nothing }
+        foreach {vals _ used} [::lyn::sent::of $spec $inst] {}
+        set I($place) [dict merge [expr {[info exists I($place)] ? $I($place) : ""}] $used]
         if {![dict get $spec stateful]} { return [list $html $shape] }
-        set state " data-pe-s=\"[::lyn::html::escape [::lyn::json::encode [::lyn::json::jobj $I($inst,vals)]]]\""
+        set state " data-pe-s=\"[::lyn::html::escape [::lyn::json::encode [::lyn::json::jobj $vals]]]\""
         if {$shape eq "one" && [regexp {^<[A-Za-z][A-Za-z0-9:.\-]*} $html start]} {
             return [list "$start$state[string range $html [string length $start] end]" many]
         }

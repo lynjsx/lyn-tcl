@@ -349,7 +349,33 @@ namespace eval shop::components {
 State, `[context]` and `[live]` go as they are. Of other variables only what the markup and the handlers read goes: `{$user.name}` sends the
 name, not the rest of the row. Keep a whole row with secrets out of `[state]`.
 
-- `{$admin ? $code : ""}` reads `$code`, so it goes along whether it shows or not. Set such a value below an `if` that returns, as above.
+What a condition refuses doesn't go, as long as no state can change that:
+
+```tcl
+# ui/components/salary.lynt
+namespace eval shop::ui {
+    proc Salary {amount:int {may_see:bool false}} {
+        set open [state false]
+        return (
+            <p>
+                <button onClick={() => $open = !$open}>Salary</button>
+                {$may_see && $open ? <b>{fmtMoney($amount)}</b> : null}
+            </p>
+        )
+    }
+}
+```
+
+For somebody who may not see it, `$amount` isn't in the page: not in its text, and not in its source either. It doesn't matter where the condition
+stands (`$open && $may_see`, an attribute, an `if` above the markup, a variable that holds it, a `fn`). Whoever may see it gets the amount with the
+page, since the browser shows it without asking again. These go also when a condition hides them:
+
+- What only state hides: `{$open ? $amount : ""}`. Everybody can look into the page's source.
+- What the condition itself reads before it comes to the server's part: write `$may_see && $note !== ""`, not the other way round.
+- The rows of a list that the browser draws, whole, with all their fields. Leave out on the server what isn't for everybody. (A value from outside
+  the list goes if at least one row may show it.)
+- A property that is an object, whole, when something reads a field of it.
+- With `for`, `while` and `switch` in a function, and with conditions on rows that are held in state, everything that stands behind them.
 - A component with state or handlers brings its code, and that is the same for everybody: the words and handlers of every branch are in it.
   Secrets belong in values, not in the text of the markup.
 
