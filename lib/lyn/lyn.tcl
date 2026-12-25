@@ -29,6 +29,7 @@ foreach _mod {
     places.tcl
     ssr.tcl
     compiler.tcl
+    sent.tcl
     routing.tcl
     rpc.tcl
     project.tcl

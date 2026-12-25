@@ -1510,7 +1510,7 @@ namespace eval ::lyn::ssr {
             foreach ch [dict get $node children] { lappend parts [render $ch $sc] }
             dict set props children [html_value {*}[join_html $parts]]
         }
-        if {$reactive} { return [::lyn::compiler::render_inside $name $props] }
+        if {$reactive} { return [::lyn::compiler::render_inside $name $props [::lyn::sent::steady_props $node $sc] [list needs [lindex $sc 0] [dict get $node pos]]] }
         return [list [::lyn::component::render_component $name $props] many]
     }
 

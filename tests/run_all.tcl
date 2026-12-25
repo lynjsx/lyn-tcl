@@ -205,6 +205,15 @@ proc Home {} {
         return [string trim [regsub -all {\s+} $html " "]]
     }
 
+    proc shown {source {name P} {props {}}} {
+        ::lyn::component::reset
+        set compiled [::lyn::compiler::compile_source $source]
+        set routes [::lyn::routing::new_table]
+        ::lyn::compiler::register_compiled_file $compiled routes
+        ::lyn::component::begin_request
+        return [::lyn::component::render_component $name $props]
+    }
+
     proc rpc_json {res} { return [::lyn::json::parse_plain [dict get $res body]] }
 }
 
@@ -213,6 +222,7 @@ set _suites {
     test_secrets.tcl
     test_compiler_reactivity.tcl
     test_components.tcl
+    test_refused_values.tcl
     test_language.tcl
     test_batteries.tcl
     test_bulk_writes.tcl
