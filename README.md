@@ -6,7 +6,7 @@ HTML. Event handlers run in the browser, and a handler that calls a server funct
 
 **[Lyn Tcl on lynjsx.com](https://lynjsx.com/tcl)** · [Guides](https://lynjsx.com/tcl/docs) · [Live demos](https://lynjsx.com/tcl/demo)
 
-Version 0.4.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.4.1 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Tcl belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
