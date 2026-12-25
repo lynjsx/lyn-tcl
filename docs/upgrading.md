@@ -6,7 +6,9 @@
   `{$may && $open ? $code : ""}` had `$code` in the page's source also when `$may` was false. The same for properties that nothing on the page
   reads. If a script of your own reads the JSON of a component from the page, give it the value another way.
   Look for such places in your app: what stood there may have been read.
-- What only another address shows (`{[Page::path] eq "/staff" ? $phone : ""}`) is still sent on every page. Leave it out in an `if` above the markup.
+- What only another address shows (`{Page::path() == "/staff" ? $phone : ""}`, or an `if` with the address and a `return`) is still sent on every
+  page, because the browser decides it when it follows a link. Give the value only there:
+  `set phone ""; if {[Page::path] eq "/staff"} { set phone $number }`.
 
 ## From 0.3 to 0.4
 
